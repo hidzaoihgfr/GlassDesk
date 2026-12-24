@@ -152,6 +152,19 @@ mod real {
         r.map(|_| true)
     }
 
+    /// Renomme un fichier, même si l'antivirus le tient un court instant.
+    fn rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        let mut r = std::fs::rename(from, to);
+        for _ in 0..40 {
+            if r.is_ok() || !from.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            r = std::fs::rename(from, to);
+        }
+        r
+    }
+
     /// Windows permet de renommer un programme ouvert, pas de l'écraser.
     fn swap(version: &str, sum: &str) -> Result<()> {
         let (exe, new, old) = (depot::exe()?, waiting()?, depot::home()?.join("GlassDesk.ancien.exe"));
@@ -162,9 +175,9 @@ mod real {
             bail!("son fichier a changé depuis sa vérification");
         }
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(&exe, &old).context("l'ancienne version n'a pas pu être mise de côté")?;
-        if let Err(e) = std::fs::rename(&new, &exe) {
-            let _ = std::fs::rename(&old, &exe);
+        rename(&exe, &old).context("l'ancienne version n'a pas pu être mise de côté")?;
+        if let Err(e) = rename(&new, &exe) {
+            let _ = rename(&old, &exe);
             return Err(e).context("la nouvelle version n'a pas pu être mise en place");
         }
         Ok(())
@@ -189,6 +202,26 @@ mod real {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn waits_for_a_busy_file() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let d = std::env::temp_dir().join(format!("glassdesk-renommer-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let (a, b) = (d.join("a.exe"), d.join("b.exe"));
+            std::fs::write(&a, b"MZ").unwrap();
+            // Comme un antivirus : ouvert en lecture, sans laisser personne le renommer.
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&a).unwrap();
+            assert!(std::fs::rename(&a, &b).is_err());
+            let j = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                drop(held);
+            });
+            rename(&a, &b).unwrap();
+            j.join().unwrap();
+            assert!(b.exists() && rename(&a, &b).is_err());
+            let _ = std::fs::remove_dir_all(d);
+        }
 
         #[test]
         fn reads_the_web() {

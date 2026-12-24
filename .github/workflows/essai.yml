@@ -4,7 +4,7 @@ name: Essai sous Windows
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", ".github/workflows/publier.yml"]
 permissions:
   contents: write
 concurrency:
@@ -241,10 +241,4 @@ jobs:
         if: startsWith(github.event.head_commit.message, 'Publier')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          awk -v v="$v" '/^## /{on=index($0,"## " v " | ")==1; next} on && /^- /' NOUVEAUTES.md > points.md
-          h=$(sha256sum sortie/GlassDesk.exe | cut -d' ' -f1)
-          printf '{"version":"%s","url":"https://github.com/hidzaoihgfr/GlassDesk/releases/download/v%s/GlassDesk.exe","sha256":"%s"}' "$v" "$v" "$h" > sortie/version.json
-          gh release delete essai --cleanup-tag --yes 2>/dev/null || true
-          gh release create "v$v" sortie/GlassDesk.exe sortie/version.json --target "$GITHUB_SHA" --title "GlassDesk $v" --notes-file points.md
+        run: .github/essai/publier.sh

@@ -14,7 +14,7 @@ mod liens {
 use ilot::Island;
 use liens::*;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,8 +78,14 @@ struct Piece {
 struct Here {
     window: HWND,
     pieces: HashMap<u64, Rc<Piece>>,
-    /// Éléments qui appartiennent au fond de la barre.
-    inside: HashSet<u64>,
+    /// Annoncés, mais pas encore accrochés à une barre : c'est le cas quand un écran se branche.
+    waiting: Vec<Waiting>,
+}
+struct Waiting {
+    key: u64,
+    kind: Kind,
+    what: UIElement,
+    tries: u32,
 }
 thread_local!(static HERE: RefCell<Here> = RefCell::default());
 
@@ -167,6 +173,57 @@ pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
     }
 }
 
+/// Ce fond est-il celui d'une barre des tâches ? Les vignettes des fenêtres en ont un qui porte le même nom.
+fn is_of_bar(what: &UIElement) -> bool {
+    ilot::above(what, "Taskbar.TaskbarBackground").and_then(|b| ilot::above(&b, "Taskbar.TaskbarFrame")).is_ok()
+}
+
+/// Retient ce morceau tel que Windows l'a fait, puis l'habille.
+fn adopt(key: u64, kind: Kind, what: UIElement) {
+    let p = Rc::new(Piece {
+        key,
+        kind,
+        fill: if kind == Kind::Fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None },
+        opacity: what.Opacity().unwrap_or(1.0),
+        round: what.cast::<Border>().and_then(|b| b.CornerRadius()).unwrap_or_default(),
+        what,
+        ours: RefCell::new(None),
+        island: RefCell::new(None),
+    });
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.pieces.insert(key, p.clone());
+        }
+    });
+    let _ = p.apply(state());
+    if kind == Kind::Fill {
+        window();
+    }
+}
+
+/// Reprend les morceaux qui attendaient. Ceux qui n'ont rejoint aucune barre en trois secondes sont oubliés.
+fn adopt_waiting(hwnd: HWND) {
+    let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.waiting)).unwrap_or_default());
+    let mut rest = vec![];
+    for mut w in all {
+        w.tries += 1;
+        if is_of_bar(&w.what) {
+            adopt(w.key, w.kind, w.what);
+        } else if w.tries < 75 {
+            rest.push(w);
+        }
+    }
+    let none = HERE.with(|h| {
+        h.try_borrow_mut().is_ok_and(|mut h| {
+            h.waiting.append(&mut rest);
+            h.waiting.is_empty()
+        })
+    });
+    if none {
+        let _ = unsafe { KillTimer(Some(hwnd), 1) };
+    }
+}
+
 /// Rien n'est tenu pendant qu'on change un élément : Windows peut rappeler cette bibliothèque avant d'avoir fini.
 fn apply_here() {
     let s = state();
@@ -201,8 +258,8 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             LEFT.store(true, Ordering::Relaxed);
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: 0, veil: 0, owner: 0 };
             apply_here();
-            // Gardés jusqu'à la fin de cette ligne : les libérer peut rappeler cette bibliothèque.
-            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.window), std::mem::take(&mut h.inside))).ok());
+            // Libérés hors de l'emprunt : cela peut rappeler cette bibliothèque.
+            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
             if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let all = Shared((service, watcher));
                 std::thread::spawn(move || {
@@ -212,6 +269,10 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             let _ = DestroyWindow(hwnd);
             LRESULT(1)
+        }
+        WM_TIMER => {
+            adopt_waiting(hwnd);
+            LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
@@ -244,6 +305,21 @@ fn me() -> HINSTANCE {
     HINSTANCE(m.0)
 }
 
+/// La fenêtre invisible de ce fil, ouverte la première fois.
+fn window() -> HWND {
+    let h = HERE.with(|h| h.try_borrow().map(|h| h.window).unwrap_or_default());
+    if !h.0.is_null() {
+        return h;
+    }
+    let w = unsafe { open_window() };
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.window = w;
+        }
+    });
+    w
+}
+
 unsafe fn open_window() -> HWND {
     let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me(), lpszClassName: CLASS, ..Default::default() };
     RegisterClassW(&class);
@@ -258,67 +334,51 @@ struct Watcher {
 }
 
 impl Watcher_Impl {
-    fn seen(&self, link: &ParentChildRelation, e: &VisualElement, gone: bool) {
+    fn seen(&self, _link: &ParentChildRelation, e: &VisualElement, gone: bool) {
         if LEFT.load(Ordering::Relaxed) {
             return;
         }
         #[cfg(feature = "essai")]
-        note(link, &e.Type.to_string(), &e.Name.to_string(), gone);
+        note(_link, e, gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
         let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
         // Ce morceau est-il à habiller ?
-        let (kind, old) = HERE.with(|h| {
-            let Ok(mut h) = h.try_borrow_mut() else { return (None, None) };
-            if gone {
-                h.inside.remove(&e.Handle);
-                return (None, h.pieces.remove(&e.Handle));
+        let edge = is(&e.Name, "ScreenEdgeStroke");
+        let kind = if gone {
+            None
+        } else if is(&e.Name, "BackgroundFill") {
+            Some(Kind::Fill)
+        } else if edge || is(&e.Name, "BackgroundStroke") {
+            Some(Kind::Line)
+        } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
+            Some(Kind::Pill)
+        } else {
+            None
+        };
+        if gone {
+            let old = HERE.with(|h| {
+                let Ok(mut h) = h.try_borrow_mut() else { return None };
+                let at = h.waiting.iter().position(|w| w.key == e.Handle);
+                Some((h.pieces.remove(&e.Handle), at.map(|i| h.waiting.swap_remove(i))))
+            });
+            // Un écran débranché emporte sa barre, et son îlot.
+            if let Some(i) = old.and_then(|(p, _)| p).and_then(|p| p.island.try_borrow_mut().ok().and_then(|mut i| i.take())) {
+                i.end();
             }
-            // Le fond de la barre, et le trait au bord de l'écran, rangé ailleurs.
-            let edge = is(&e.Name, "ScreenEdgeStroke");
-            let inside = is(&e.Type, "Taskbar.TaskbarBackground") || h.inside.contains(&link.Parent);
-            if inside {
-                h.inside.insert(e.Handle);
-            }
-            let kind = if inside && is(&e.Name, "BackgroundFill") {
-                Some(Kind::Fill)
-            } else if edge || inside && is(&e.Name, "BackgroundStroke") {
-                Some(Kind::Line)
-            } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
-                Some(Kind::Pill)
-            } else {
-                None
-            };
-            (kind, None)
-        });
-        // Un écran débranché emporte sa barre, et son îlot.
-        if let Some(i) = old.and_then(|p| p.island.try_borrow_mut().ok().and_then(|mut i| i.take())) {
-            i.end();
         }
         let Some(kind) = kind else { return };
         let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
-        let p = Rc::new(Piece {
-            key: e.Handle,
-            kind,
-            fill: if kind == Kind::Fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None },
-            opacity: what.Opacity().unwrap_or(1.0),
-            round: what.cast::<Border>().and_then(|b| b.CornerRadius()).unwrap_or_default(),
-            what,
-            ours: RefCell::new(None),
-            island: RefCell::new(None),
+        if edge || kind == Kind::Pill || is_of_bar(&what) {
+            return adopt(e.Handle, kind, what);
+        }
+        let added = HERE.with(|h| {
+            h.try_borrow_mut().is_ok_and(|mut h| {
+                h.waiting.push(Waiting { key: e.Handle, kind, what, tries: 0 });
+                true
+            })
         });
-        let first = HERE.with(|h| {
-            let Ok(mut h) = h.try_borrow_mut() else { return false };
-            h.pieces.insert(e.Handle, p.clone());
-            h.window.0.is_null() && kind == Kind::Fill
-        });
-        let _ = p.apply(state());
-        if first {
-            let w = unsafe { open_window() };
-            HERE.with(|h| {
-                if let Ok(mut h) = h.try_borrow_mut() {
-                    h.window = w;
-                }
-            });
+        if added {
+            let _ = unsafe { SetTimer(Some(window()), 1, 40, None) };
         }
     }
 }
@@ -335,21 +395,14 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
     }
 }
 
-/// Note l'arbre de la barre dans un fichier, pour les essais.
+/// Note dans un fichier tout ce que Windows annonce, pour les essais.
 #[cfg(feature = "essai")]
-fn note(link: &ParentChildRelation, kind: &str, name: &str, gone: bool) {
+fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
     use std::io::Write;
-    static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
-    thread_local!(static DEPTH: RefCell<HashMap<u64, usize>> = RefCell::default());
-    let depth = DEPTH.with(|d| {
-        let mut d = d.borrow_mut();
-        let n = d.get(&link.Parent).map(|n| n + 1).unwrap_or(0);
-        d.insert(link.Child, n);
-        n
-    });
+    static FILE: Mutex<Option<(std::fs::File, std::time::Instant)>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let f = f.get_or_insert_with(|| std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"));
-    let _ = writeln!(f, "{}{}{kind}{}{name}", "  ".repeat(depth), if gone { "- " } else { "" }, if name.is_empty() { "" } else { " #" });
+    let (f, t) = f.get_or_insert_with(|| (std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"), std::time::Instant::now()));
+    let _ = writeln!(f, "{} {:?} {} {:x} dans {:x} {} #{}", t.elapsed().as_millis(), std::thread::current().id(), if gone { "-" } else { "+" }, e.Handle, link.Parent, *e.Type, *e.Name);
 }
 
 // ---------------- Chargement par l'explorateur ----------------

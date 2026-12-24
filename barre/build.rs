@@ -31,6 +31,9 @@ Windows.Win32.UI.WindowsAndMessaging.RegisterClassW
 Windows.Win32.UI.WindowsAndMessaging.PostMessageW
 Windows.Win32.UI.WindowsAndMessaging.HWND_MESSAGE
 Windows.Win32.UI.WindowsAndMessaging.WM_APP
+Windows.Win32.UI.WindowsAndMessaging.WM_TIMER
+Windows.Win32.UI.WindowsAndMessaging.SetTimer
+Windows.Win32.UI.WindowsAndMessaging.KillTimer
 Windows.UI.Color
 Windows.UI.Xaml.DependencyObject
 Windows.UI.Xaml.UIElement

@@ -271,6 +271,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let r = match what {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
+        "--essai-sonde" => args.first().context("bibliothèque").and_then(|f| probe(Path::new(f))),
         "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
         "--essai-image" => args.first().context("fichier").and_then(|f| fonds::still(Path::new(f)).map(|i| println!("image {}x{}", i.width(), i.height()))),
         _ => Err(anyhow::anyhow!("essai inconnu")),
@@ -301,6 +302,48 @@ fn next(library: &Path) -> Result<()> {
     pause(1500);
     check(t.is_some(), &format!("la suivante est en place en {t:?}"));
     photo("31-suivante");
+    Ok(())
+}
+
+/// Détache un écran, comme quand on le débranche.
+fn detach([x, y, w, h]: [f32; 4]) {
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: (x + w / 2.0) as i32, y: (y + h / 2.0) as i32 }, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(m, &mut i.monitorInfo);
+        // Une taille nulle détache l'écran.
+        let none = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
+        let _ = ChangeDisplaySettingsExW(PCWSTR(i.szDevice.as_ptr()), Some(&none), None, CDS_UPDATEREGISTRY | CDS_NORESET, None);
+        let _ = ChangeDisplaySettingsExW(None, None, None, CDS_TYPE(0), None);
+    }
+}
+
+/// Ce que Windows annonce quand un écran part puis revient, noté par une bibliothèque bavarde.
+fn probe(library: &Path) -> Result<()> {
+    let log = "C:\\Users\\Public\\glassdesk-arbre.txt";
+    let lines = || std::fs::read_to_string(log).map(|t| t.lines().count()).unwrap_or(0);
+    let all = crate::systeme::screens();
+    until(20, || barre::explorer().is_some());
+    barre::load(library, 3, 0)?;
+    until(10, barre::is_loaded);
+    pause(2500);
+    println!("sonde | au départ : {} lignes, {} écrans", lines(), all.len());
+    if let Some(s) = all.get(1) {
+        detach(s.at);
+        pause(4000);
+        println!("sonde | écran parti : {} lignes", lines());
+        let _ = std::process::Command::new("DisplaySwitch.exe").arg("/extend").status();
+        pause(7000);
+        println!("sonde | écran revenu : {} lignes", lines());
+    }
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    for (n, l) in text.lines().enumerate() {
+        if ["TaskbarFrame", "TaskbarBackground", "BackgroundFill", "BackgroundStroke", "ScreenEdgeStroke", "XamlSource", "RootGrid"].iter().any(|k| l.contains(k)) {
+            println!("sonde | {n} {l}");
+        }
+    }
+    photo("32-sonde");
     Ok(())
 }
 
@@ -373,17 +416,7 @@ fn screens() -> Result<()> {
 
     // L'ordinateur portable se déconnecte d'Écho, puis revient : sa barre s'en va avec l'écran, sans gêner l'explorateur.
     let shell = barre::explorer();
-    let [x, y, w, h] = all[1].at;
-    unsafe {
-        let m = MonitorFromPoint(POINT { x: (x + w / 2.0) as i32, y: (y + h / 2.0) as i32 }, MONITOR_DEFAULTTONEAREST);
-        let mut i = MONITORINFOEXW::default();
-        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        let _ = GetMonitorInfoW(m, &mut i.monitorInfo);
-        // Une taille nulle détache l'écran.
-        let none = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
-        let _ = ChangeDisplaySettingsExW(PCWSTR(i.szDevice.as_ptr()), Some(&none), None, CDS_UPDATEREGISTRY | CDS_NORESET, None);
-        let _ = ChangeDisplaySettingsExW(None, None, None, CDS_TYPE(0), None);
-    }
+    detach(all[1].at);
     let count = || crate::systeme::screens().len();
     let t = until(15, || count() == 1);
     pause(3500);

@@ -46,6 +46,10 @@ jobs:
             cargo build --locked --release -p barre --features suivante
             if ($LASTEXITCODE) { exit 1 }
             Copy-Item target\release\barre.dll barre\suivante.dll
+            # Une autre, qui note tout ce que Windows lui annonce.
+            cargo build --locked --release -p barre --features essai
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\barre.dll barre\bavarde.dll
           }
           cargo build --locked --release -p barre
           if ($LASTEXITCODE) { exit 1 }
@@ -154,6 +158,8 @@ jobs:
           target\release\glassdesk.exe --essai-ecrans
           $c = $LASTEXITCODE
           Get-Content essai\reglages2\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          # Un échec ici se comprend en regardant ce que Windows annonce.
+          if ($c) { Stop-Process -Name explorer -Force; Start-Sleep 12; target\release\glassdesk.exe --essai-sonde "$pwd\barre\bavarde.dll" }
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos

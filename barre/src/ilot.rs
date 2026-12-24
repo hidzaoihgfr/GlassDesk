@@ -138,7 +138,7 @@ fn class(e: &DependencyObject) -> String {
     e.cast::<IInspectable>().and_then(|i| i.GetRuntimeClassName()).map(|n| n.to_string()).unwrap_or_default()
 }
 /// Le premier parent de ce genre.
-fn above(e: &UIElement, kind: &str) -> Result<UIElement> {
+pub(crate) fn above(e: &UIElement, kind: &str) -> Result<UIElement> {
     let mut at: DependencyObject = e.cast()?;
     loop {
         at = VisualTreeHelper::GetParent(&at)?;

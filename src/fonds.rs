@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn names_are_readable() {
-        assert_eq!(title(Path::new("/x/mclaren_750s-spider.4k.mp4")), "Mclaren 750s spider 4k");
+        assert_eq!(title(Path::new("/x/ville_la-nuit.4k.mp4")), "Ville la nuit 4k");
         assert_eq!(title(Path::new("élan.mp4")), "Élan");
         assert!(title(Path::new(&format!("{}.mp4", "a".repeat(80)))).chars().count() == 34);
     }

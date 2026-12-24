@@ -76,6 +76,9 @@ jobs:
       - name: Essais du code
         if: matrix.partie == 'version' || matrix.nom == 'arm'
         run: cargo test --locked --release --features essai -- --nocapture
+      - name: Essais de la partie qui habille la barre
+        if: matrix.partie == 'version'
+        run: cargo test --locked --release -p barre
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
@@ -102,9 +105,12 @@ jobs:
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
           target\release\glassdesk.exe --essai-bureau
           $c = $LASTEXITCODE
           Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          # Ce que Windows range avec les applications, sur cette machine.
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           exit $c
       - name: Cinq démarrages de l'explorateur
         if: matrix.partie == 'bureau' && !cancelled()

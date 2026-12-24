@@ -6,6 +6,7 @@
 //! Si GlassDesk se ferme, même brutalement, la barre redevient normale.
 #![cfg(windows)]
 
+mod groupe;
 mod ilot;
 #[allow(warnings)]
 mod liens {
@@ -25,9 +26,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre2");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre3");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre4");
 /// Nouveau réglage : l'aspect (premier octet) et le voile (deuxième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.

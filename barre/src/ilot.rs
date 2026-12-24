@@ -1,7 +1,9 @@
 //! L'îlot : une barre en verre qui flotte, comme celle de Pulse. Elle entoure seulement les applications, et grandit
 //! avec elles. Un halo suit la souris.
+use crate::groupe::{is_app, span, Item};
 use crate::liens::*;
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows_core::{IInspectable, Interface, Result};
 use windows_numerics::Vector2;
@@ -163,6 +165,20 @@ fn below(e: &DependencyObject, name: &str, depth: u32) -> Option<UIElement> {
     None
 }
 
+/// Si Windows a rangé autre chose avec les applications, il l'écrit une fois à côté des réglages : de quoi comprendre un îlot mal placé.
+fn note(items: &[Item], wide: f32) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if items.iter().all(is_app) || DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some(d) = std::env::var_os("LOCALAPPDATA") else { return };
+    let mut t = format!("barre de {wide:.0} points\r\n");
+    for i in items {
+        t += &format!("{} {:.0}-{:.0} {}\r\n", if is_app(i) { "+" } else { "-" }, i.left, i.right, i.kind);
+    }
+    let _ = std::fs::write(std::path::Path::new(&d).join("GlassDesk").join("barre.txt"), t);
+}
+
 impl Island {
     pub fn new(key: u64, fill: &UIElement) -> Result<Island> {
         let rect: Rectangle = fill.cast()?;
@@ -226,13 +242,9 @@ impl Island {
     fn extent(&self) -> Option<(f32, f32)> {
         let icons: DependencyObject = self.icons()?.cast().ok()?;
         let wide = self.back.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).ok()? as f32;
-        let (mut l, mut r) = (f32::MAX, f32::MIN);
+        let mut items = vec![];
         for i in 0..VisualTreeHelper::GetChildrenCount(&icons).ok()? {
             let Ok(c) = VisualTreeHelper::GetChild(&icons, i) else { continue };
-            // La météo vit à l'autre bout de la barre.
-            if class(&c) == "Taskbar.AugmentedEntryPointButton" {
-                continue;
-            }
             let Ok(e) = c.cast::<UIElement>() else { continue };
             let w = c.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).unwrap_or(0.0) as f32;
             if w < 8.0 || e.Visibility() != Ok(Visibility::Visible) {
@@ -243,9 +255,10 @@ impl Island {
             if p.X < -1.0 || p.X + w > wide + 1.0 {
                 continue;
             }
-            (l, r) = (l.min(p.X), r.max(p.X + w));
+            items.push(Item { kind: class(&c), left: p.X, right: p.X + w });
         }
-        (r > l).then_some((l, r))
+        note(&items, wide);
+        span(&items)
     }
 
     /// Les applications ont-elles bougé ?

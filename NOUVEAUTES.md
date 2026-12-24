@@ -1,5 +1,8 @@
 # Nouveautés
 
+## 0.3.1 | 2026-12-24
+- L'îlot de verre s'arrête bien après vos applications, sur tous vos écrans.
+
 ## 0.3.0 | 2026-12-24
 - Nouvel aspect pour la barre, « Îlot de verre » : le verre entoure seulement vos applications, et s'agrandit quand vous en ouvrez une autre.
 - Un halo suit la souris, comme dans Pulse.

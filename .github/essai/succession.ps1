@@ -18,6 +18,9 @@ $avant = @(Get-Process explorer).Id
 Start-Process $exe
 verifier "celle-ci la remplace, la barre reste habillée" (attendre 40 { (lignes "barre des tâches habillée") -ge 2 })
 verifier "sans relancer l'explorateur" (@($avant | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -eq $avant.Count)
+# Une version qui sait partir laisse tout de suite la place à celle-ci, dans le même explorateur.
+$neuve = (Get-ChildItem "$env:LOCALAPPDATA\GlassDesk\barre-*.dll" | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+verifier "la nouvelle bibliothèque est entrée" ((attendre 15 { (Get-Process explorer).Modules.ModuleName -contains $neuve }) -or $v -in "v0.1.0", "v0.2.0") $neuve
 verifier "bon numéro de version" ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlassDesk").DisplayVersion -ne $v.TrimStart("v"))
 # Le nouvel aspect : au besoin, la barre est à relancer une fois.
 Get-Process | Where-Object { $_.Path -eq $place } | Stop-Process -Force; Start-Sleep 2

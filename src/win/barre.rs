@@ -9,8 +9,18 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Les mêmes que dans `barre/src/lib.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
-/// Chaque version de la bibliothèque, et l'aspect le plus récent qu'elle connaît. La première est celle livrée ici.
-const KNOWN: [(PCWSTR, u8); 2] = [(w!("GlassDeskBarre2"), 3), (w!("GlassDeskBarre1"), 2)];
+/// Une version de la bibliothèque : sa fenêtre, l'aspect le plus récent qu'elle connaît, et si elle sait céder sa place.
+struct Known {
+    class: PCWSTR,
+    most: u8,
+    leaves: bool,
+}
+/// La première est celle livrée ici.
+const KNOWN: [Known; 3] = [
+    Known { class: w!("GlassDeskBarre3"), most: 3, leaves: true },
+    Known { class: w!("GlassDeskBarre2"), most: 3, leaves: true },
+    Known { class: w!("GlassDeskBarre1"), most: 2, leaves: false },
+];
 const SET: u32 = WM_APP + 1;
 const LEAVE: u32 = WM_APP + 3;
 
@@ -28,13 +38,13 @@ fn doors(class: PCWSTR) -> Vec<HWND> {
 }
 /// La bibliothèque de cette version est-elle en place ?
 pub fn is_loaded() -> bool {
-    !doors(KNOWN[0].0).is_empty()
+    !doors(KNOWN[0].class).is_empty()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reach {
     Done,
-    /// Une ancienne bibliothèque tient la barre, et ne connaît pas cet aspect.
+    /// Une ancienne bibliothèque tient la barre, et doit être remplacée.
     Old,
     Missing,
 }
@@ -64,17 +74,17 @@ fn send(h: HWND, msg: u32, w: usize) -> bool {
 /// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre, 3 îlot ; `veil` : voile noir.
 pub fn set(look: u8, veil: u8) -> Reach {
     let mut old = false;
-    for (class, most) in KNOWN {
-        let doors = doors(class);
+    for (i, k) in KNOWN.iter().enumerate() {
+        let doors = doors(k.class);
         if doors.is_empty() {
             continue;
         }
-        // À défaut, une ancienne version montre au moins la barre transparente.
-        let known = look <= most;
+        // En attendant mieux, une ancienne version montre au moins la barre transparente.
+        let known = look <= k.most;
         for h in doors {
             send(h, SET, if known { look } else { 1 } as usize | (veil as usize) << 8);
         }
-        if known {
+        if known && (i == 0 || !k.leaves) {
             return Reach::Done;
         }
         old = true;
@@ -84,22 +94,22 @@ pub fn set(look: u8, veil: u8) -> Reach {
 
 /// Rend la barre à Windows. `false` : l'explorateur, trop occupé, n'a pas répondu.
 fn give_back() -> bool {
-    KNOWN.iter().flat_map(|(c, _)| doors(*c)).fold(true, |all, h| send(h, SET, 0) && all)
+    KNOWN.iter().flat_map(|k| doors(k.class)).fold(true, |all, h| send(h, SET, 0) && all)
 }
 
 /// Demande aux anciennes versions de céder leur place. `true` : c'est fait.
 pub fn clear_old() -> bool {
-    KNOWN[1..].iter().flat_map(|(c, _)| doors(*c)).fold(true, |all, h| send(h, LEAVE, 0) && all)
+    KNOWN[1..].iter().flat_map(|k| doors(k.class)).fold(true, |all, h| send(h, LEAVE, 0) && all)
 }
 
 /// Essais : fait partir la bibliothèque livrée ici, comme le ferait la version d'après.
 #[cfg(feature = "essai")]
 pub fn give_way() -> bool {
-    doors(KNOWN[0].0).into_iter().fold(true, |all, h| send(h, LEAVE, 0) && all)
+    doors(KNOWN[0].class).into_iter().fold(true, |all, h| send(h, LEAVE, 0) && all)
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre3")).is_empty()
+    !doors(w!("GlassDeskBarre4")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;

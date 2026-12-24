@@ -58,6 +58,8 @@ jobs:
           Start-Sleep 10
           # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
           (New-Object -ComObject Shell.Application).MinimizeAll()
+          # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
       - name: Barre et fond d'écran
         timeout-minutes: 6

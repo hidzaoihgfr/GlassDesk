@@ -1,0 +1,144 @@
+name: Essai sous Windows
+
+# Compile GlassDesk, puis l'essaie sur le vrai bureau de deux Windows : l'un pour PC ordinaire, l'autre plus récent, pour PC ARM.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+permissions:
+  contents: write
+concurrency:
+  group: essai-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  essai:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: x64, os: windows-latest }
+          - { nom: arm, os: windows-11-arm }
+    name: essai (${{ matrix.nom }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Outils vidéo de Windows
+        if: matrix.nom == 'x64'
+        shell: pwsh
+        # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire.
+        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
+      - name: La partie qui habille la barre
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p barre
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\barre.dll barre\barre.dll
+      - name: Essais du code
+        run: cargo test --locked --release --features essai -- --nocapture
+      - name: Compiler
+        run: cargo build --locked --release --features essai
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          # Thème sombre et transparence, comme chez la plupart des joueurs. Sur ARM, l'accueil de Windows cache encore le bureau.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 10
+          # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Start-Sleep 2
+      - name: Barre et fond d'écran
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages"
+          target\release\glassdesk.exe --essai-bureau
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $c
+      - name: Photos
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName.Split("-")[0]; "photo $n : $($_.BaseName)"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }
+      - name: Installation, icône, mise à jour, retrait
+        if: matrix.nom == 'x64' && !cancelled()
+        shell: pwsh
+        run: .github\essai\installation.ps1
+      # La version à donner : la même, sans les commandes d'essai.
+      - name: Version à installer
+        if: matrix.nom == 'x64'
+        shell: pwsh
+        run: |
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force sortie | Out-Null
+          Copy-Item target\release\glassdesk.exe sortie\GlassDesk.exe
+          "taille : $([Math]::Round((Get-Item sortie\GlassDesk.exe).Length / 1MB, 1)) Mo"
+      # Un programme sans signature, qui s'installe et touche à la barre des tâches, peut inquiéter l'antivirus : autant le savoir ici.
+      - name: Antivirus de Windows
+        if: matrix.nom == 'x64'
+        shell: pwsh
+        run: |
+          $av = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $av)) { "absent de cette machine"; exit 0 }
+          & $av -SignatureUpdate | Select-Object -Last 2
+          $mal = 0
+          foreach ($f in "sortie\GlassDesk.exe", "barre\barre.dll") {
+            $dit = & $av -Scan -ScanType 3 -File "$pwd\$f" -DisableRemediation | Out-String
+            $dit
+            if ($dit -match "LIST OF DETECTED THREATS") { $mal = 1 }
+          }
+          exit $mal
+      - uses: actions/upload-artifact@v4
+        if: matrix.nom == 'x64'
+        with:
+          name: GlassDesk
+          path: sortie/GlassDesk.exe
+
+  # Seulement si tout a réussi, sur les deux Windows.
+  deposer:
+    needs: essai
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GlassDesk
+          path: sortie
+      # Construction du moment, pour l'essayer avant de la publier.
+      - name: Déposer la version d'essai
+        if: ${{ !startsWith(github.event.head_commit.message, 'Publier') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete essai --cleanup-tag --yes 2>/dev/null || true
+          gh release create essai sortie/GlassDesk.exe --target "$GITHUB_SHA" --prerelease --title "GlassDesk, version d'essai" --notes "Construction du moment, pas encore publiée. Prenez plutôt la dernière version."
+      # Une version que les GlassDesk installés iront chercher : seulement quand l'envoi s'appelle « Publier… ».
+      - name: Publier
+        if: startsWith(github.event.head_commit.message, 'Publier')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          awk -v v="$v" '/^## /{on=index($0,"## " v " | ")==1; next} on && /^- /' NOUVEAUTES.md > points.md
+          h=$(sha256sum sortie/GlassDesk.exe | cut -d' ' -f1)
+          printf '{"version":"%s","url":"https://github.com/hidzaoihgfr/GlassDesk/releases/download/v%s/GlassDesk.exe","sha256":"%s"}' "$v" "$v" "$h" > sortie/version.json
+          gh release delete essai --cleanup-tag --yes 2>/dev/null || true
+          gh release create "v$v" sortie/GlassDesk.exe sortie/version.json --target "$GITHUB_SHA" --title "GlassDesk $v" --notes-file points.md

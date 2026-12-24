@@ -39,6 +39,9 @@ pub struct Gpu {
     mix: ID3D11PixelShader,
     linear: ID3D11SamplerState,
     numbers: ID3D11Buffer,
+    end: ID3D11Query,
+    /// Pas de vraie carte graphique : le processeur dessine à sa place.
+    pub soft: bool,
 }
 
 /// L'image nouvelle par-dessus l'ancienne, chacune agrandie pour couvrir l'écran.
@@ -98,9 +101,15 @@ impl Gpu {
             device.CreateSamplerState(&d, Some(&mut linear))?;
             let d = D3D11_BUFFER_DESC { ByteWidth: 48, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             device.CreateBuffer(&d, None, Some(&mut numbers))?;
+            let mut end = None;
+            device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut end))?;
+            let about = adapter.GetDesc()?;
             Ok(Gpu {
                 factory: adapter.GetParent()?,
-                name: super::text(&adapter.GetDesc()?.Description),
+                name: super::text(&about.Description),
+                // Le dessin par le processeur se présente toujours sous ce numéro.
+                soft: about.VendorId == 0x1414 && about.DeviceId == 0x8c,
+                end: end.context("repère absent")?,
                 scene: scene.context("programme absent")?,
                 quad: quad.context("programme absent")?,
                 mix: mix.context("programme absent")?,
@@ -115,6 +124,22 @@ impl Gpu {
     /// La carte répond-elle encore ? Une mise à jour de son pilote la fait disparaître.
     pub fn is_alive(&self) -> bool {
         unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
+    }
+
+    /// Marque la fin de ce qui vient d'être demandé.
+    pub fn mark(&self) {
+        unsafe {
+            self.ctx.End(&self.end);
+            self.ctx.Flush();
+        }
+    }
+    /// Tout ce qui précède la marque est-il dessiné ? Répond tout de suite.
+    pub fn passed(&self) -> bool {
+        let mut done = windows::core::BOOL(0);
+        unsafe {
+            let _ = self.ctx.GetData(&self.end, Some(&mut done as *mut _ as *mut _), 4, 0);
+        }
+        done.as_bool()
     }
 
     pub fn layer(&self, w: u32, h: u32, pixels: Option<&[u8]>) -> Result<Layer> {
@@ -150,11 +175,10 @@ impl Gpu {
         t.context("texture absente")
     }
 
-    /// Lit une image. Rouge, vert, bleu, transparence.
-    pub fn read(&self, l: &Layer, through: &ID3D11Texture2D) -> Result<Vec<u8>> {
-        let (w, h) = (l.size.0 as usize, l.size.1 as usize);
+    /// Lit une image copiée plus tôt. Rouge, vert, bleu, transparence.
+    pub fn read(&self, through: &ID3D11Texture2D, size: (u32, u32)) -> Result<Vec<u8>> {
+        let (w, h) = (size.0 as usize, size.1 as usize);
         unsafe {
-            self.ctx.CopyResource(through, &l.texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(through, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             let mut v = Vec::with_capacity(w * h * 4);

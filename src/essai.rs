@@ -73,17 +73,22 @@ fn photo(name: &str) -> image::RgbImage {
 }
 /// Couleur moyenne de la barre des tâches, à un endroit sans icône ; et celle du fond juste au-dessus.
 fn bar_and_above(i: &image::RgbImage) -> ([f32; 3], [f32; 3]) {
+    bar_of(i, w!("Shell_TrayWnd"))
+}
+fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
     let mut r = RECT::default();
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
+        if let Ok(h) = FindWindowW(class, None) {
             let _ = GetWindowRect(h, &mut r);
         }
+        // La photo commence au coin du premier des écrans.
+        let _ = OffsetRect(&mut r, -GetSystemMetrics(SM_XVIRTUALSCREEN), -GetSystemMetrics(SM_YVIRTUALSCREEN));
     }
     let mean = |y0: i32, y1: i32| {
         let mut s = [0f32; 3];
         let mut n = 0f32;
         for y in y0..y1 {
-            for x in r.left + 150..r.left + 210 {
+            for x in r.left + 70..r.left + 130 {
                 if let Some(p) = i.get_pixel_checked(x as u32, y as u32) {
                     (0..3).for_each(|k| s[k] += p.0[k] as f32);
                     n += 1.0;
@@ -218,6 +223,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     crate::journal::open(crate::config::folder());
     let r = match what {
         "--essai-bureau" => desk(),
+        "--essai-ecrans" => screens(),
         "--essai-image" => args.first().context("fichier").and_then(|f| fonds::still(Path::new(f)).map(|i| println!("image {}x{}", i.width(), i.height()))),
         _ => Err(anyhow::anyhow!("essai inconnu")),
     };
@@ -227,6 +233,48 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let n = WRONG.load(Ordering::Relaxed);
     println!("échecs : {n}");
     n.min(100) as i32
+}
+
+/// Avec l'écran virtuel d'Écho : deux barres, deux fonds, et celui d'Écho reste fixe.
+fn screens() -> Result<()> {
+    let n = unsafe { GetSystemMetrics(SM_CMONITORS) };
+    check(n == 2, &format!("{n} écrans"));
+    let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
+    {
+        let mut c = shared.config.lock();
+        (c.look, c.choice) = (Look::Clear, Some(Choice::Scene("aurore".into())));
+    }
+    let desk = Desk::start(shared.clone());
+    let t = until(40, || *shared.bar.lock() == Bar::Dressed && desk.status() == Status::Playing);
+    pause(2500);
+    let a = photo("21-deux-ecrans");
+    check(t.is_some() && desk.fond.counts.screens.load(Ordering::Relaxed) == 2, &format!("fond sur les deux écrans en {t:?}"));
+    for (class, name) in [(w!("Shell_TrayWnd"), "premier"), (w!("Shell_SecondaryTrayWnd"), "deuxième")] {
+        let (bar, above) = bar_of(&a, class);
+        check(apart(bar, above) < 30.0, &format!("{name} écran, on voit à travers la barre : {bar:.0?}, au-dessus {above:.0?}"));
+    }
+    pause(2500);
+    let b = photo("22-deux-ecrans-plus-tard");
+    // Où l'image a-t-elle bougé ? Partout sur le premier, nulle part sur celui d'Écho.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
+    let left = -unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) } as u32;
+    let mut moved = [0u32; 2];
+    for (x, y, p) in a.enumerate_pixels() {
+        let first = x >= left && x < left + w;
+        // Sans les barres, dont l'horloge avance.
+        if y + 60 < if first { h } else { a.height() } && b.get_pixel_checked(x, y).is_some_and(|q| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 6)) {
+            moved[if first { 0 } else { 1 }] += 1;
+        }
+    }
+    check(moved[0] > 2000 && moved[1] == 0, &format!("points qui ont bougé : {} sur le premier écran, {} sur celui d'Écho", moved[0], moved[1]));
+    shared.config.lock().everywhere = false;
+    desk.everywhere();
+    let t = until(5, || desk.fond.counts.screens.load(Ordering::Relaxed) == 1);
+    check(t.is_some(), "seulement sur le premier écran, quand on le demande");
+    pause(1200);
+    photo("23-un-seul-fond");
+    desk.close();
+    Ok(())
 }
 
 fn desk() -> Result<()> {

@@ -20,7 +20,7 @@ jobs:
           - { nom: arm, os: windows-11-arm }
     name: essai (${{ matrix.nom }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -60,6 +60,7 @@ jobs:
           (New-Object -ComObject Shell.Application).MinimizeAll()
           Start-Sleep 2
       - name: Barre et fond d'écran
+        timeout-minutes: 6
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -67,6 +68,37 @@ jobs:
           target\release\glassdesk.exe --essai-bureau
           $c = $LASTEXITCODE
           Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $c
+      # Le deuxième écran d'Écho : un vrai écran pour Windows, sans rien de branché.
+      - uses: actions/checkout@v4
+        if: matrix.nom == 'x64' && !cancelled()
+        with:
+          repository: hidzaoihgfr/echo
+          path: echo
+      - name: Deux écrans
+        if: matrix.nom == 'x64' && !cancelled()
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Push-Location echo; pilote\obtenir.ps1; Pop-Location
+          $c = (Get-AuthenticodeSignature echo\pilote\MttVDD.cat).SignerCertificate
+          $s = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add($c); $s.Close()
+          gh release download v0.3.0 -R hidzaoihgfr/echo -p Echo.exe -D echo --clobber
+          $p = Start-Process echo\Echo.exe "--installer-pilote" -Wait -PassThru
+          "installation de l'écran virtuel : code $($p.ExitCode)"
+          # Une barre des tâches sur chaque écran.
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" MMTaskbarEnabled 1 -Type DWord
+          DisplaySwitch.exe /extend; Start-Sleep 5
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages2"
+          target\release\glassdesk.exe --essai-ecrans
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages2\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
         if: always()

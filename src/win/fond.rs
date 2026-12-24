@@ -1,7 +1,7 @@
 //! Le fond d'écran animé : une fenêtre par écran, posée derrière les icônes du bureau.
 //!
-//! Tout se passe dans un seul fil, qui ne doit jamais traîner : ses fenêtres vivent dans celle de l'explorateur, et un
-//! retard gèlerait le bureau. Ce qui est long (ouvrir une image) se fait donc à côté.
+//! Ces fenêtres vivent dans celle de l'explorateur : si leur fil traînait, tout le bureau gèlerait. Un fil ne fait donc que
+//! les tenir, un autre dessine, et ce qui est long (ouvrir une image) se fait encore à côté.
 use super::bureau::{self, Place};
 use super::carte::{Gpu, Layer, Moment};
 use super::veille::{self, View};
@@ -50,9 +50,26 @@ pub struct Counts {
     pub screens: std::sync::atomic::AtomicU64,
 }
 
+/// Réveille le fil qui dessine.
+#[derive(Clone)]
+struct Bell(Arc<Mutex<isize>>);
+impl Bell {
+    fn new() -> Bell {
+        Bell(Arc::new(Mutex::new(unsafe { CreateEventW(None, false, false, None) }.map(|h| h.0 as isize).unwrap_or(0))))
+    }
+    fn handle(&self) -> HANDLE {
+        HANDLE(*self.0.lock() as *mut _)
+    }
+    fn ring(&self) {
+        unsafe {
+            let _ = SetEvent(self.handle());
+        }
+    }
+}
+
 pub struct Engine {
     tell: Sender<Order>,
-    thread: u32,
+    bell: Bell,
     join: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub status: Arc<Mutex<Status>>,
     #[cfg_attr(not(feature = "essai"), allow(dead_code))]
@@ -63,22 +80,17 @@ pub struct Engine {
 impl Engine {
     pub fn start() -> Engine {
         let (tell, orders) = channel();
-        let (id, got) = channel();
+        let bell = Bell::new();
         let (status, counts) = (Arc::new(Mutex::new(Status::Off)), Arc::new(Counts::default()));
         let mirror = Arc::new(Mirror::default());
         let (s, c, m) = (status.clone(), counts.clone(), mirror.clone());
-        let join = std::thread::spawn(move || {
-            let _ = id.send(unsafe { GetCurrentThreadId() });
-            run(orders, s, c, m);
-        });
-        Engine { tell, thread: got.recv().unwrap_or(0), join: Mutex::new(Some(join)), status, counts, mirror }
+        let b = bell.clone();
+        let join = std::thread::spawn(move || run(orders, b, s, c, m));
+        Engine { tell, bell, join: Mutex::new(Some(join)), status, counts, mirror }
     }
     pub fn order(&self, o: Order) {
         let _ = self.tell.send(o);
-        // Il dort peut-être : ce message vide le réveille.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_NULL, WPARAM(0), LPARAM(0));
-        }
+        self.bell.ring();
     }
 }
 impl Engine {
@@ -193,9 +205,13 @@ struct Screen {
     /// Ce qui était montré juste avant, pour passer de l'un à l'autre en douceur.
     old: Option<Layer>,
     fade: f32,
+    /// Au premier fond, la fenêtre se révèle peu à peu : de 0 à 1.
+    seen: f32,
     mouse: [f32; 2],
     /// Écran d'un autre PC (Écho) : l'image y reste fixe, sinon elle occuperait le réseau en permanence.
     fixed: bool,
+    /// Une première image a été demandée, puis finie : la fenêtre peut alors se montrer.
+    drawn: bool,
     shown: bool,
 }
 impl Screen {
@@ -205,9 +221,7 @@ impl Screen {
 }
 impl Drop for Screen {
     fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyWindow(self.window);
-        }
+        close(self.window);
     }
 }
 
@@ -244,6 +258,11 @@ fn monitors() -> Vec<Monitor> {
     v
 }
 
+/// Demande à une fenêtre de se fermer : seul le fil qui la tient peut le faire.
+const CLOSE: u32 = WM_APP + 1;
+/// Une fenêtre est à créer.
+const MAKE: u32 = WM_APP + 2;
+
 unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_ERASEBKGND => LRESULT(1),
@@ -252,16 +271,78 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             let _ = ValidateRect(Some(h), None);
             LRESULT(0)
         }
+        CLOSE => {
+            let _ = DestroyWindow(h);
+            LRESULT(0)
+        }
         _ => DefWindowProcW(h, m, w, l),
     }
 }
 
-fn window() -> Result<HWND> {
+fn close(h: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(h), CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn window(place: Place, r: RECT) -> Result<HWND> {
     unsafe {
         let me = GetModuleHandleW(None)?;
         let c = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me.into(), lpszClassName: w!("GlassDeskFond"), ..Default::default() };
         RegisterClassW(&c);
-        Ok(CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, w!("GlassDeskFond"), w!("GlassDesk"), WS_POPUP, 0, 0, 16, 16, None, None, Some(me.into()), None)?)
+        let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, w!("GlassDeskFond"), w!("GlassDesk"), WS_POPUP, 0, 0, 16, 16, None, None, Some(me.into()), None)?;
+        if let Err(e) = bureau::settle(h, place, r) {
+            let _ = DestroyWindow(h);
+            return Err(e);
+        }
+        Ok(h)
+    }
+}
+
+struct Wish {
+    place: (isize, Option<isize>),
+    r: RECT,
+    answer: Sender<Result<isize>>,
+}
+/// Le fil qui tient les fenêtres du bureau. Il ne fait rien d'autre, donc il répond toujours à l'explorateur.
+struct Host {
+    ask: Sender<Wish>,
+    thread: u32,
+}
+impl Host {
+    fn start() -> Host {
+        let (ask, asked) = channel::<Wish>();
+        let (id, got) = channel();
+        std::thread::spawn(move || unsafe {
+            let mut m = MSG::default();
+            // Crée la file de messages avant de donner son numéro.
+            let _ = PeekMessageW(&mut m, None, WM_USER, WM_USER, PM_NOREMOVE);
+            let _ = id.send(GetCurrentThreadId());
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.hwnd.is_invalid() && m.message == MAKE {
+                    while let Ok(w) = asked.try_recv() {
+                        let place = Place { host: HWND(w.place.0 as *mut _), icons: w.place.1.map(|i| HWND(i as *mut _)) };
+                        let _ = w.answer.send(window(place, w.r).map(|h| h.0 as isize));
+                    }
+                }
+                DispatchMessageW(&m);
+            }
+        });
+        Host { ask, thread: got.recv().unwrap_or(0) }
+    }
+    fn open(&self, place: Place, r: RECT) -> Result<HWND> {
+        let (answer, got) = channel();
+        self.ask.send(Wish { place: (place.host.0 as isize, place.icons.map(|i| i.0 as isize)), r, answer }).ok().context("fenêtres arrêtées")?;
+        unsafe { PostThreadMessageW(self.thread, MAKE, WPARAM(0), LPARAM(0))? };
+        Ok(HWND(got.recv_timeout(Duration::from_secs(5)).context("l'explorateur ne répond pas")?? as *mut _))
+    }
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        // En s'arrêtant, ce fil emporte ses fenêtres.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -290,15 +371,27 @@ struct Show {
     idle: Option<Instant>,
     /// Redessiner même si rien ne bouge.
     fresh: bool,
+    /// Un fond est déjà en place : après un changement d'écran, il revient d'un coup.
+    known: bool,
+    /// Le fond de Windows est redemandé : celui-ci s'efface.
+    leaving: bool,
+    host: Host,
+    /// Image demandée à la carte, pas encore finie. Jamais plus d'une à la fois.
+    sent: Option<Instant>,
+    /// Part des images finies trop tard, et taille de dessin choisie en conséquence.
+    slow: f32,
+    scale: f32,
+    lightened: bool,
     status: Arc<Mutex<Status>>,
     counts: Arc<Counts>,
     mirror: Arc<Mirror>,
     /// Où l'image du miroir est dessinée, puis lue. La dernière date de ce moment.
     glass: Option<(Layer, ID3D11RenderTargetView, ID3D11Texture2D)>,
     reflected: Instant,
+    copied: bool,
 }
 
-fn run(orders: Receiver<Order>, status: Arc<Mutex<Status>>, counts: Arc<Counts>, mirror: Arc<Mirror>) {
+fn run(orders: Receiver<Order>, bell: Bell, status: Arc<Mutex<Status>>, counts: Arc<Counts>, mirror: Arc<Mirror>) {
     if let Err(e) = super::init_thread() {
         crate::journal!("fond : {e:#}");
     }
@@ -307,15 +400,37 @@ fn run(orders: Receiver<Order>, status: Arc<Mutex<Status>>, counts: Arc<Counts>,
         CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).or_else(|_| CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0)).ok()
     };
     let now = Instant::now();
-    let mut s = Show { gpu: None, what: None, everywhere: true, hold: false, place: None, screens: vec![], content: None, view: View::default(), looked: None, checked: now, clock: 20.0, last: now, idle: None, fresh: true, status, counts, mirror, glass: None, reflected: now };
+    let mut s = Show {
+        gpu: None,
+        what: None,
+        everywhere: true,
+        hold: false,
+        place: None,
+        screens: vec![],
+        content: None,
+        view: View::default(),
+        looked: None,
+        checked: now,
+        clock: 20.0,
+        last: now,
+        idle: None,
+        fresh: true,
+        known: false,
+        leaving: false,
+        host: Host::start(),
+        sent: None,
+        slow: 0.0,
+        scale: 1.0,
+        lightened: false,
+        status,
+        counts,
+        mirror,
+        glass: None,
+        reflected: now,
+        copied: false,
+    };
     let mut told = String::new();
     loop {
-        unsafe {
-            let mut m = MSG::default();
-            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                DispatchMessageW(&m);
-            }
-        }
         loop {
             match orders.try_recv() {
                 Ok(Order::Show(w)) => s.show(w),
@@ -357,11 +472,13 @@ fn run(orders: Receiver<Order>, status: Arc<Mutex<Status>>, counts: Arc<Counts>,
             }
         };
         unsafe {
-            if let Some(t) = timer {
-                let _ = SetWaitableTimer(t, &-(wait.as_nanos() as i64 / 100).max(1), 0, None, None, false);
-                MsgWaitForMultipleObjectsEx(Some(&[t]), 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            } else {
-                MsgWaitForMultipleObjectsEx(None, wait.as_millis() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let most = wait.as_millis().min(3_600_000) as u32 + 100;
+            match timer {
+                Some(t) => {
+                    let _ = SetWaitableTimer(t, &-(wait.as_nanos() as i64 / 100).max(1), 0, None, None, false);
+                    WaitForMultipleObjects(&[bell.handle(), t], false, most);
+                }
+                None => drop(WaitForSingleObject(bell.handle(), wait.as_millis() as u32)),
             }
         }
     }
@@ -380,26 +497,32 @@ impl Show {
     fn forget(&mut self) {
         self.screens.clear();
         self.content = None;
-        self.glass = None;
+        (self.glass, self.sent, self.copied) = (None, None, false);
         self.gpu = None;
         *self.mirror.image.lock() = None;
     }
 
     fn show(&mut self, what: Option<What>) {
+        if what.is_none() {
+            self.leaving = self.what.is_some();
+            self.say(Status::Off);
+            return;
+        }
+        self.leaving = false;
         if what == self.what && self.content.is_some() {
             return;
         }
         // Garder l'image actuelle, pour passer doucement à la suivante.
-        if what.is_some() {
-            for i in 0..self.screens.len() {
-                if let Ok(Some(l)) = self.snapshot(i) {
-                    self.screens[i].old = Some(l);
-                    self.screens[i].fade = 0.0;
-                }
+        for i in 0..self.screens.len() {
+            if let Ok(Some(l)) = self.snapshot(i) {
+                self.screens[i].old = Some(l);
+                self.screens[i].fade = 0.0;
             }
         }
         self.content = None;
         self.what = what;
+        // Une autre scène est peut-être plus légère : on lui redonne sa chance.
+        (self.slow, self.scale) = (0.0, (self.scale * 1.6).min(1.0));
         self.fresh = true;
         self.looked = None;
     }
@@ -430,20 +553,17 @@ impl Show {
         let place = bureau::place()?;
         let mut v = vec![];
         for m in monitors().into_iter().filter(|m| self.everywhere || m.main) {
-            let window = window()?;
+            let window = self.host.open(place, m.all)?;
             let (w, h) = ((m.all.right - m.all.left) as u32, (m.all.bottom - m.all.top) as u32);
             let made = || -> Result<(IDXGISwapChain1, ID3D11RenderTargetView)> {
-                bureau::settle(window, place, m.all)?;
                 let chain = g.chain(window, w, h)?;
                 let t = g.target(&unsafe { chain.GetBuffer::<ID3D11Texture2D>(0) }?)?;
                 Ok((chain, t))
             };
             match made() {
-                Ok((chain, target)) => v.push(Screen { window, all: m.all, work: m.work, chain, target, small: None, old: None, fade: 1.0, mouse: [0.5, 0.5], fixed: m.fixed, shown: false }),
+                Ok((chain, target)) => v.push(Screen { window, all: m.all, work: m.work, chain, target, small: None, old: None, fade: 1.0, seen: if self.known { 1.0 } else { 0.0 }, mouse: [0.5, 0.5], fixed: m.fixed, drawn: false, shown: false }),
                 Err(e) => {
-                    unsafe {
-                        let _ = DestroyWindow(window);
-                    }
+                    close(window);
                     return Err(e);
                 }
             }
@@ -501,9 +621,21 @@ impl Show {
     fn tick(&mut self) -> Result<Duration> {
         let now = Instant::now();
         let dt = now.duration_since(std::mem::replace(&mut self.last, now)).as_secs_f64().min(0.1);
+        if self.leaving {
+            for s in &mut self.screens {
+                s.seen -= dt as f32 / 0.5;
+                bureau::reveal(s.window, s.seen);
+            }
+            if self.screens.iter().any(|s| s.shown && s.seen > 0.0) {
+                return Ok(Duration::from_millis(16));
+            }
+            (self.leaving, self.known, self.what) = (false, false, None);
+        }
         let Some(what) = self.what.clone() else {
             self.forget();
-            self.say(Status::Off);
+            if !matches!(&*self.status.lock(), Status::Failed(_)) {
+                self.say(Status::Off);
+            }
             return Ok(Duration::from_secs(3600));
         };
         if self.gpu.is_none() {
@@ -542,8 +674,36 @@ impl Show {
         } else {
             None
         };
+        // La carte n'a pas fini l'image précédente : on ne lui en demande pas d'autre.
+        if let Some(t) = self.sent {
+            let g = self.gpu.as_ref().context("carte graphique")?;
+            let spent = t.elapsed();
+            if !g.passed() {
+                if spent > Duration::from_millis(100) && !std::mem::replace(&mut self.lightened, true) {
+                    self.lighten();
+                }
+                if spent > Duration::from_secs(6) {
+                    self.forget();
+                    anyhow::bail!("la carte graphique ne répond plus");
+                }
+                return Ok(Duration::from_millis(2));
+            }
+            (self.sent, self.lightened) = (None, false);
+            self.slow += ((spent > Duration::from_millis(26)) as u8 as f32 - self.slow) * 0.06;
+            if self.slow > 0.6 {
+                self.slow = 0.0;
+                self.lighten();
+            }
+            for s in self.screens.iter_mut().filter(|s| s.drawn && !s.shown) {
+                s.shown = true;
+                bureau::reveal(s.window, s.seen);
+            }
+            if std::mem::take(&mut self.copied) {
+                self.reflect()?;
+            }
+        }
         // Un écran jamais dessiné l'est au moins une fois : sinon, l'ancien fond apparaîtrait en réduisant une fenêtre.
-        let first = self.screens.iter().any(|s| !s.shown);
+        let first = self.screens.iter().any(|s| !s.drawn);
         if let Some(why) = stop.filter(|_| !first) {
             let since = *self.idle.get_or_insert(now);
             if let Some(Content::Video(p)) = &self.content {
@@ -584,7 +744,9 @@ impl Show {
             Err(e) if self.gpu.as_ref().is_some_and(|g| g.is_alive()) => return Ok(self.fail(e)),
             Err(e) => return Err(e),
         };
-        let fading = self.screens.iter().any(|s| s.fade < 1.0);
+        let covered = |i: usize| self.view.full || self.view.hidden.get(i).copied().unwrap_or(false);
+        // Un écran caché finira son fondu quand on le reverra.
+        let fading = self.screens.iter().enumerate().any(|(i, s)| !covered(i) && (s.fade < 1.0 || s.seen < 1.0));
         if moved || self.fresh || fading || first {
             let mut mouse = POINT::default();
             unsafe {
@@ -594,7 +756,7 @@ impl Show {
             for i in 0..self.screens.len() {
                 let hidden = self.view.hidden.get(i).copied().unwrap_or(false) || self.view.full;
                 let s = &mut self.screens[i];
-                if s.shown && (hidden || s.fixed && s.fade >= 1.0 && !self.fresh) {
+                if s.drawn && (hidden || s.fixed && s.fade >= 1.0 && s.seen >= 1.0 && !self.fresh) {
                     continue;
                 }
                 let (w, h) = s.size();
@@ -604,7 +766,8 @@ impl Show {
                     *m += (to.clamp(0.0, 1.0) - *m) * k;
                 }
                 if let Some(Content::Scene { most, .. }) = &self.content {
-                    let small = (w.max(1) > *most).then(|| (*most, (h * *most / w).max(1))).or((s.fade < 1.0).then_some((w, h)));
+                    let to = ((w.min(*most) as f32 * self.scale) as u32).max(w.min(400));
+                    let small = (w > to).then(|| (to, (h * to / w).max(1))).or((s.fade < 1.0).then_some((w, h)));
                     if s.small.as_ref().map(|(l, _)| l.size) != small {
                         s.small = match (&self.gpu, small) {
                             (Some(g), Some((w, h))) => {
@@ -624,11 +787,11 @@ impl Show {
                 }
                 painted = true;
                 let s = &mut self.screens[i];
-                unsafe {
-                    s.chain.Present(0, DXGI_PRESENT(0)).ok()?;
-                    if !std::mem::replace(&mut s.shown, true) {
-                        let _ = ShowWindow(s.window, SW_SHOWNOACTIVATE);
-                    }
+                unsafe { s.chain.Present(0, DXGI_PRESENT(0)).ok()? };
+                s.drawn = true;
+                if s.shown && s.seen < 1.0 {
+                    s.seen = (s.seen + dt as f32 / FADE).min(1.0);
+                    bureau::reveal(s.window, s.seen * s.seen * (3.0 - 2.0 * s.seen));
                 }
                 if s.fade < 1.0 {
                     s.fade = (s.fade + dt as f32 / FADE).min(1.0);
@@ -638,11 +801,15 @@ impl Show {
                 }
             }
             if painted {
-                self.fresh = false;
+                (self.fresh, self.known) = (false, true);
                 self.counts.images.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if crate::ui::is_open() && self.reflected.elapsed() > Duration::from_millis(30) {
                     self.reflected = now;
-                    self.reflect()?;
+                    self.copy()?;
+                }
+                if let Some(g) = &self.gpu {
+                    g.mark();
+                    self.sent = Some(Instant::now());
                 }
                 self.say(Status::Playing);
             }
@@ -650,8 +817,16 @@ impl Show {
         Ok(if fading { wait.min(Duration::from_millis(16)) } else { wait })
     }
 
-    /// Dessine le fond en petit, et le donne à la fenêtre de GlassDesk.
-    fn reflect(&mut self) -> Result<()> {
+    /// Cette carte peine : la scène est dessinée plus petite.
+    fn lighten(&mut self) {
+        if matches!(self.content, Some(Content::Scene { .. })) && self.scale > 0.2 {
+            self.scale *= 0.6;
+            crate::journal!("scène allégée : dessinée à {:.0} %", self.scale * 100.0);
+        }
+    }
+
+    /// Dessine le fond en petit, pour la fenêtre de GlassDesk.
+    fn copy(&mut self) -> Result<()> {
         let (Some(g), Some(c), Some(s)) = (&self.gpu, &self.content, self.screens.first()) else { return Ok(()) };
         let (w, h) = s.size();
         let size = (SMALL, (SMALL * h / w.max(1)).max(1));
@@ -670,7 +845,16 @@ impl Show {
             },
             _ => return Ok(()),
         }
-        let b = g.read(l, r)?;
+        unsafe { g.ctx.CopyResource(r, &l.texture) };
+        self.copied = true;
+        Ok(())
+    }
+
+    /// Donne cette petite image à la fenêtre, une fois finie.
+    fn reflect(&mut self) -> Result<()> {
+        let (Some(g), Some((l, _, r))) = (&self.gpu, &self.glass) else { return Ok(()) };
+        let size = l.size;
+        let b = g.read(r, size)?;
         let mut m = self.mirror.image.lock();
         let n = m.as_ref().map(|(n, ..)| n + 1).unwrap_or(1);
         *m = Some((n, [size.0 as usize, size.1 as usize], b));
@@ -683,7 +867,7 @@ impl Show {
     fn fail(&mut self, e: anyhow::Error) -> Duration {
         crate::journal!("fond impossible : {e:#}");
         self.forget();
-        self.what = None;
+        (self.what, self.known, self.leaving) = (None, false, false);
         self.say(Status::Failed(format!("{e:#}")));
         Duration::from_secs(3600)
     }
@@ -691,7 +875,7 @@ impl Show {
     /// Passe à l'image suivante. Renvoie si elle a changé, et quand regarder de nouveau.
     fn advance(&mut self, now: Instant, dt: f64) -> Result<(bool, Duration)> {
         let g = self.gpu.as_ref().context("carte graphique")?;
-        let pace = if self.view.battery { Duration::from_micros(33_333) } else { Duration::from_micros(16_667) };
+        let pace = Duration::from_micros(if g.soft { 66_667 } else if self.view.battery { 33_333 } else { 16_667 });
         let mut again = None;
         let mut ready = None;
         let r = match self.content.as_mut().context("rien à montrer")? {

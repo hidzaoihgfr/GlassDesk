@@ -14,6 +14,7 @@ use liens::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::Mutex;
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR};
 
@@ -45,13 +46,15 @@ struct Piece {
     what: UIElement,
     fill: Option<Brush>,
     opacity: f64,
+    /// Le pinceau posé par GlassDesk, et pour quel réglage.
+    ours: RefCell<Option<(State, Brush)>>,
 }
 
 /// Ce que chaque fil d'affichage de l'explorateur connaît : ces objets ne se touchent que depuis leur fil.
 #[derive(Default)]
 struct Here {
     window: HWND,
-    pieces: HashMap<u64, Piece>,
+    pieces: HashMap<u64, Rc<Piece>>,
     /// Éléments qui appartiennent au fond de la barre.
     inside: HashSet<u64>,
 }
@@ -60,21 +63,31 @@ thread_local!(static HERE: RefCell<Here> = RefCell::default());
 impl Piece {
     fn apply(&self, s: State) -> Result<()> {
         let plain = s.look == 0;
+        // Rien n'a changé : le même pinceau reste, sinon la barre clignoterait. Windows l'a peut-être remplacé, en changeant de thème.
+        let ours = self.ours.try_borrow().ok().and_then(|o| o.clone());
+        if let Some((_, b)) = ours.filter(|(o, _)| (o.look, o.veil) == (s.look, s.veil)) {
+            let shape = self.what.cast::<Shape>()?;
+            return if shape.Fill().is_ok_and(|f| f == b) { Ok(()) } else { shape.SetFill(&b) };
+        }
         match (self.what.cast::<Shape>(), &self.fill) {
             // Le fond lui-même : on change son pinceau.
             (Ok(shape), Some(fill)) => {
                 let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
-                match s.look {
-                    0 => shape.SetFill(fill)?,
+                let b: Brush = match s.look {
+                    0 => fill.clone(),
                     2 => {
                         let b = AcrylicBrush::new()?;
                         b.SetBackgroundSource(AcrylicBackgroundSource::HostBackdrop)?;
                         b.SetTintColor(black(255))?;
                         b.SetTintOpacity(0.10 + 0.75 * s.veil as f64 / 255.0)?;
                         b.SetFallbackColor(black(120))?;
-                        shape.SetFill(&b)?;
+                        b.cast()?
                     }
-                    _ => shape.SetFill(&SolidColorBrush::CreateInstanceWithColor(black(s.veil))?)?,
+                    _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
+                };
+                shape.SetFill(&b)?;
+                if let Ok(mut o) = self.ours.try_borrow_mut() {
+                    *o = Some((s, b));
                 }
                 self.what.SetOpacity(self.opacity)
             }
@@ -84,13 +97,13 @@ impl Piece {
     }
 }
 
+/// Rien n'est tenu pendant qu'on change un élément : Windows peut rappeler cette bibliothèque avant d'avoir fini.
 fn apply_here() {
     let s = state();
-    HERE.with(|h| {
-        for p in h.borrow().pieces.values() {
-            let _ = p.apply(s);
-        }
-    });
+    let all: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().cloned().collect()).unwrap_or_default());
+    for p in all {
+        let _ = p.apply(s);
+    }
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -164,34 +177,39 @@ impl Watcher_Impl {
         note(link, &e.Type.to_string(), &e.Name.to_string(), gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
         let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
-        HERE.with(|h| {
-            let mut h = h.borrow_mut();
+        // Ce morceau est-il à habiller ? `Some(true)` : c'est le fond lui-même.
+        let (fill, _gone) = HERE.with(|h| {
+            let Ok(mut h) = h.try_borrow_mut() else { return (None, None) };
             if gone {
-                h.pieces.remove(&e.Handle);
                 h.inside.remove(&e.Handle);
-                return;
+                return (None, h.pieces.remove(&e.Handle));
             }
             // Le fond de la barre, et le trait au bord de l'écran, rangé ailleurs.
             let edge = is(&e.Name, "ScreenEdgeStroke");
             let inside = is(&e.Type, "Taskbar.TaskbarBackground") || h.inside.contains(&link.Parent);
-            if !inside && !edge {
-                return;
-            }
             if inside {
                 h.inside.insert(e.Handle);
             }
-            let fill = is(&e.Name, "BackgroundFill");
-            if !fill && !edge && !is(&e.Name, "BackgroundStroke") {
-                return;
-            }
-            let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
-            let p = Piece { fill: if fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None }, opacity: what.Opacity().unwrap_or(1.0), what };
-            let _ = p.apply(state());
-            h.pieces.insert(e.Handle, p);
-            if h.window.0.is_null() {
-                h.window = unsafe { open_window() };
-            }
+            let fill = inside && is(&e.Name, "BackgroundFill");
+            ((fill || edge || inside && is(&e.Name, "BackgroundStroke")).then_some(fill), None)
         });
+        let Some(fill) = fill else { return };
+        let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
+        let p = Rc::new(Piece { fill: if fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None }, opacity: what.Opacity().unwrap_or(1.0), what, ours: RefCell::new(None) });
+        let _ = p.apply(state());
+        let first = HERE.with(|h| {
+            let Ok(mut h) = h.try_borrow_mut() else { return false };
+            h.pieces.insert(e.Handle, p);
+            h.window.0.is_null()
+        });
+        if first {
+            let w = unsafe { open_window() };
+            HERE.with(|h| {
+                if let Ok(mut h) = h.try_borrow_mut() {
+                    h.window = w;
+                }
+            });
+        }
     }
 }
 

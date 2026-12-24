@@ -49,13 +49,20 @@ pub fn place() -> Result<Place> {
     }
 }
 
-/// Pose une fenêtre à sa place, sur ce rectangle du bureau.
+/// Rend une fenêtre du bureau plus ou moins visible, de 0 à 1.
+pub fn reveal(window: HWND, how: f32) {
+    unsafe {
+        let _ = SetLayeredWindowAttributes(window, COLORREF(0), (how.clamp(0.0, 1.0) * 255.0) as u8, LWA_ALPHA);
+    }
+}
+
+/// Pose une fenêtre à sa place, sur ce rectangle du bureau. Elle est d'abord invisible.
 pub fn settle(window: HWND, at: Place, r: RECT) -> Result<()> {
     unsafe {
         SetWindowLongPtrW(window, GWL_STYLE, (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize);
         // Sans cette couche, le bureau de Windows 11 récent ne montrerait pas la fenêtre.
         SetWindowLongPtrW(window, GWL_EXSTYLE, (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).0 as isize);
-        SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
+        SetLayeredWindowAttributes(window, COLORREF(0), 0, LWA_ALPHA)?;
         SetParent(window, Some(at.host))?;
         let mut o = [POINT { x: r.left, y: r.top }];
         windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(at.host), &mut o);

@@ -85,6 +85,12 @@ jobs:
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
           Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          # La recherche : en toutes lettres sur une machine, en icône sur l'autre, où elle se replierait toute seule.
+          if ("${{ matrix.nom }}" -eq "arm") {
+            $r = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Search"
+            New-Item $r -Force -ErrorAction SilentlyContinue | Out-Null
+            Set-ItemProperty $r SearchboxTaskbarMode 1 -Type DWord
+          }
           Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
           Start-Sleep 4

@@ -99,17 +99,48 @@ fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
     };
     (mean(r.top + 6, r.bottom - 6), mean(r.top - 40, r.top - 8))
 }
+/// Largeur de ce qui a changé dans une barre entre deux photos, et largeur de cette barre.
+fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, usize) {
+    let mut r = RECT::default();
+    unsafe {
+        if let Ok(h) = FindWindowW(class, None) {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        let _ = OffsetRect(&mut r, -GetSystemMetrics(SM_XVIRTUALSCREEN), -GetSystemMetrics(SM_YVIRTUALSCREEN));
+    }
+    // Le haut de la barre, au-dessus des icônes et de l'horloge.
+    let other = |x: i32| (r.top + 2..r.top + 6).any(|y| a.get_pixel_checked(x as u32, y as u32).zip(b.get_pixel_checked(x as u32, y as u32)).is_some_and(|(p, q)| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 7)));
+    ((r.left..r.right).filter(|x| other(*x)).count(), (r.right - r.left) as usize)
+}
+/// Photographie l'îlot tel qu'il est, puis la même barre transparente. Le fond d'écran doit être immobile.
+fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) {
+    let look = |l| {
+        shared.config.lock().look = l;
+        desk.dress();
+        pause(1500);
+    };
+    let b = photo(name);
+    look(Look::Clear);
+    let a = screen();
+    look(Look::Island);
+    for (class, who) in bars {
+        let beside = apart(bar_of(&a, *class).0, bar_of(&b, *class).0);
+        let (wide, all) = changed(&a, &b, *class);
+        check(beside < 3.0 && wide > 120 && wide < all * 9 / 10, &format!("{who} : îlot de {wide} points sur {all}, et rien à côté ({beside:.1})"));
+    }
+}
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
 }
 
-/// Une vraie souris, qui traverse la barre en partant de `from`, compté depuis le milieu de l'écran.
-fn sweep(from: i32, step: i32, times: i32) {
+/// Une vraie souris, qui va d'un point à un autre, comptés depuis le milieu du bas de l'écran.
+fn mouse(from: (i32, i32), to: (i32, i32)) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let to = |v: i32, m: i32| v * 65535 / m.max(1);
-    for x in 0..times {
-        let mi = MOUSEINPUT { dx: to(w / 2 + from + x * step, w), dy: to(h - 22, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() };
+    let at = |v: i32, m: i32| (v * 65536 + 32768) / m.max(1);
+    for n in 0..=24 {
+        let mid = |a: i32, b: i32| a + (b - a) * n / 24;
+        let mi = MOUSEINPUT { dx: at(w / 2 + mid(from.0, to.0), w), dy: at(h + mid(from.1, to.1), h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() };
         unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32) };
         pause(16);
     }
@@ -329,30 +360,40 @@ fn screens() -> Result<()> {
     check(t.is_some(), &format!("de nouveau le même partout : {t:?}"));
     photo("25-les-deux");
 
-    // Un îlot sur chaque barre, et rien à côté des applications.
+    // Un îlot sur chaque barre, et rien à côté des applications. Sur un fond immobile, pour comparer.
+    let both = [(w!("Shell_TrayWnd"), "premier écran"), (w!("Shell_SecondaryTrayWnd"), "écran d'Écho")];
     shared.config.lock().look = Look::Island;
     desk.dress();
-    pause(2500);
-    let a = photo("26-deux-ilots");
-    for (class, name) in [(w!("Shell_TrayWnd"), "premier"), (w!("Shell_SecondaryTrayWnd"), "deuxième")] {
-        let (bar, above) = bar_of(&a, class);
-        check(apart(bar, above) < 34.0, &format!("îlot du {name} écran, rien à côté des applications : {bar:.0?}, au-dessus {above:.0?}"));
-        let mut r = RECT::default();
-        unsafe {
-            if let Ok(h) = FindWindowW(class, None) {
-                let _ = GetWindowRect(h, &mut r);
-            }
-        }
-        // Le liseré du haut : une ligne claire, bien plus courte que la barre.
-        let y = (r.top as f32 - left[1]) as u32 + 2;
-        let line: Vec<f32> = (r.left..r.right).filter_map(|x| {
-            let x = (x as f32 - left[0]) as u32;
-            let l = |y| a.get_pixel_checked(x, y).map(|p| p.0.iter().map(|v| *v as f32).sum::<f32>() / 3.0);
-            Some(l(y)? - l(y - 5)?)
-        }).collect();
-        let long = line.iter().filter(|v| **v > 18.0).count();
-        check(long > 120 && long < line.len() * 9 / 10, &format!("îlot du {name} écran : liseré de {long} points sur {}", line.len()));
+    pause(1500);
+    photo("26-deux-ilots");
+    shared.config.lock().choose(None, None);
+    desk.show();
+    pause(1500);
+    islands(&shared, &desk, "29-deux-ilots-fond-de-windows", &both);
+
+    // L'ordinateur portable se déconnecte d'Écho, puis revient : sa barre s'en va avec l'écran, sans gêner l'explorateur.
+    let shell = barre::explorer();
+    let [x, y, w, h] = all[1].at;
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: (x + w / 2.0) as i32, y: (y + h / 2.0) as i32 }, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let _ = GetMonitorInfoW(m, &mut i.monitorInfo);
+        // Une taille nulle détache l'écran.
+        let none = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmFields: DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
+        let _ = ChangeDisplaySettingsExW(PCWSTR(i.szDevice.as_ptr()), Some(&none), None, CDS_UPDATEREGISTRY | CDS_NORESET, None);
+        let _ = ChangeDisplaySettingsExW(None, None, None, CDS_TYPE(0), None);
     }
+    let count = || crate::systeme::screens().len();
+    let t = until(15, || count() == 1);
+    pause(3500);
+    check(t.is_some() && barre::explorer() == shell && *shared.bar.lock() == Bar::Dressed, &format!("écran d'Écho parti en {t:?}, l'explorateur tient bon"));
+    islands(&shared, &desk, "27-ecran-parti", &both[..1]);
+    let _ = std::process::Command::new("DisplaySwitch.exe").arg("/extend").status();
+    let t = until(20, || count() == 2);
+    pause(6000);
+    check(t.is_some() && barre::explorer() == shell && *shared.bar.lock() == Bar::Dressed, &format!("écran d'Écho revenu en {t:?}, l'explorateur tient bon"));
+    islands(&shared, &desk, "28-ecran-revenu", &both);
     desk.close();
     Ok(())
 }
@@ -407,47 +448,48 @@ fn desk() -> Result<()> {
     shared.config.lock().veil = 0;
     desk.dress();
     pause(1500);
-    let i = photo("10-ilot");
-    let (bar, above) = bar_and_above(&i);
-    check(apart(bar, above) < 34.0, &format!("îlot : rien à côté des applications : {bar:.0?}, au-dessus {above:.0?}"));
+    photo("10-ilot");
     let apps: Vec<_> = ["charmap.exe", "notepad.exe", "mspaint.exe"].iter().filter_map(|a| std::process::Command::new(a).spawn().ok()).collect();
     pause(4500);
-    sweep(-90, 4, 30);
+    mouse((-90, -22), (30, -22));
     pause(700);
     photo("11-ilot-agrandi");
-    // Le halo, sans fond qui bouge derrière : la même barre, avec puis sans la souris.
+
+    // Sur un fond immobile : la même barre sans la souris, avec, puis de nouveau sans.
     shared.config.lock().choice = None;
     desk.show();
-    pause(1500);
-    unsafe {
-        let _ = SetCursorPos(500, 300);
-    }
-    pause(1500);
-    let dark = photo("13-sans-souris");
-    sweep(-20, 2, 12);
-    pause(900);
-    let lit = photo("14-avec-souris");
-    let mean = |i: &image::RgbImage, x0: u32, x1: u32| {
-        // Tout en haut de l'îlot, au-dessus des icônes.
-        let y = i.height() - 45;
-        (x0..x1).map(|x| i.get_pixel(x, y).0.iter().map(|v| *v as f32).sum::<f32>() / 3.0).sum::<f32>() / (x1 - x0) as f32
+    let away = || {
+        mouse((30, -22), (30, -300));
+        pause(1500);
     };
-    let mid = lit.width() / 2;
-    let (near, before) = (mean(&lit, mid - 25, mid + 25), mean(&dark, mid - 25, mid + 25));
-    check(near > before + 4.0, &format!("halo sous la souris : {before:.0} puis {near:.0}"));
-    shared.config.lock().choice = Some(Choice::Scene("verre".into()));
-    desk.show();
+    away();
+    let dark = photo("13-sans-souris");
+    mouse((-60, -22), (10, -22));
+    pause(1100);
+    let lit = photo("14-avec-souris");
+    away();
+    let gone = screen();
+    let near = |i: &image::RgbImage| {
+        // Tout en haut de l'îlot, au-dessus des icônes.
+        let (m, y) = (i.width() / 2, i.height() - 45);
+        (m - 25..m + 25).map(|x| i.get_pixel(x, y).0.iter().map(|v| *v as f32).sum::<f32>() / 3.0).sum::<f32>() / 50.0
+    };
+    let [a, b, c] = [&dark, &lit, &gone].map(near);
+    check(b > a + 12.0 && (c - a).abs() < 3.0, &format!("halo sous la souris : {a:.0}, puis {b:.0}, et {c:.0} quand elle s'en va"));
+    islands(&shared, &desk, "15-ilot-seul", &[(w!("Shell_TrayWnd"), "avec trois applications de plus")]);
+    let wide = |i: &image::RgbImage, j: &image::RgbImage| changed(i, j, w!("Shell_TrayWnd")).0;
     for mut a in apps {
         let _ = a.kill();
     }
     let _ = std::process::Command::new("taskkill").args(["/f", "/im", "Notepad.exe", "/im", "mspaint.exe", "/im", "charmap.exe"]).output();
-    unsafe {
-        let _ = SetCursorPos(500, 300);
-    }
     pause(2500);
-    photo("12-ilot-reduit");
+    let small = photo("12-ilot-reduit");
     shared.config.lock().look = Look::Clear;
     desk.dress();
+    pause(1500);
+    let bare = screen();
+    let (after, before) = (wide(&bare, &small), wide(&bare, &gone));
+    check(after > 120 && after + 60 < before, &format!("îlot de {before} points avec les applications, {after} une fois fermées"));
 
     // Chaque scène tourne.
     for s in &SCENES {

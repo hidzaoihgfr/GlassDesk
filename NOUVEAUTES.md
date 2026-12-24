@@ -3,6 +3,8 @@
 ## 0.3.0 | 2026-12-24
 - Nouvel aspect pour la barre, « Îlot de verre » : le verre entoure seulement vos applications, et s'agrandit quand vous en ouvrez une autre.
 - Un halo suit la souris, comme dans Pulse.
+- Quand l'écran d'Écho se rebranche, sa barre est habillée elle aussi.
+- La barre de Windows revient toujours quand GlassDesk se ferme.
 
 ## 0.2.0 | 2026-12-24
 - Un fond différent sur chaque écran, ou le même partout : cliquez sur l'écran à changer.

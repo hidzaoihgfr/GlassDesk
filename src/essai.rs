@@ -327,7 +327,7 @@ fn restarts() -> Result<()> {
         barre::restart_explorer();
         until(20, || barre::explorer().is_some_and(|p| Some(p) != old));
         // Tout de suite, puis un peu plus tard à chaque fois.
-        let t = until(30, dressed);
+        let t = until(40, dressed);
         pause(300 * n);
         let clear = look();
         wear(Look::Plain);
@@ -571,7 +571,8 @@ fn desk() -> Result<()> {
         (m - 25..m + 25).map(|x| i.get_pixel(x, y).0.iter().map(|v| *v as f32).sum::<f32>() / 3.0).sum::<f32>() / 50.0
     };
     let [a, b, c] = [&dark, &lit, &gone].map(near);
-    check(b > a + 12.0 && (c - a).abs() < 3.0, &format!("halo sous la souris : {a:.0}, puis {b:.0}, et {c:.0} quand elle s'en va"));
+    // Un peu de jeu : sur ARM, la zone de recherche se déplie parfois entre deux photos.
+    check(b > a + 20.0 && (c - a).abs() < 8.0, &format!("halo sous la souris : {a:.0}, puis {b:.0}, et {c:.0} quand elle s'en va"));
     let main = |who| [(w!("Shell_TrayWnd"), who)];
     let before = islands(&shared, &desk, "15-ilot-seul", &main("avec des applications de plus"))[0];
     for mut a in apps {

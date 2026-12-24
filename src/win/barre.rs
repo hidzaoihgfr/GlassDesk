@@ -183,7 +183,7 @@ impl Keeper {
     pub fn start(shared: Arc<Shared>) -> Keeper {
         let (tell, asked) = channel::<()>();
         let join = std::thread::spawn(move || {
-            let mut tried: Option<(u32, Instant, u32)> = None;
+            let mut tried = Tried::default();
             loop {
                 let wait = step(&shared, &mut tried);
                 match asked.recv_timeout(wait) {
@@ -226,8 +226,18 @@ fn say(shared: &Shared, b: Bar) {
     }
 }
 
-/// Une vérification. `tried` : l'explorateur déjà essayé, quand, et combien de fois.
-fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
+/// Ce qui a déjà été tenté avec cet explorateur.
+#[derive(Default)]
+struct Tried {
+    explorer: u32,
+    since: Option<Instant>,
+    times: u32,
+    /// La bibliothèque est entrée, et attend que Windows dessine la barre.
+    inside: Option<Instant>,
+}
+
+/// Une vérification. Renvoie le temps à attendre avant la suivante.
+fn step(shared: &Shared, tried: &mut Tried) -> Duration {
     let (look, veil) = {
         let c = shared.config.lock();
         (match c.look {
@@ -240,6 +250,8 @@ fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
     let calm = Duration::from_secs(4);
     let old = match set(look, veil) {
         Reach::Done => {
+            // Relancé plus tard, l'explorateur aura droit à de nouveaux essais.
+            *tried = Tried::default();
             say(shared, if look == 0 { Bar::Plain } else { Bar::Dressed });
             return calm;
         }
@@ -259,43 +271,41 @@ fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
         say(shared, Bar::Working);
         return Duration::from_secs(1);
     };
-    let now = Instant::now();
-    let (since, times) = match tried {
-        Some((p, t, n)) if *p == pid => (*t, *n),
-        _ => {
-            *tried = Some((pid, now, 0));
-            (now, 0)
-        }
-    };
-    // Certaines versions de Windows nomment autrement cette partie de la barre : après 25 secondes, on essaie quand même.
-    if !is_drawn() && now.duration_since(since) < Duration::from_secs(25) {
-        say(shared, Bar::Working);
-        return Duration::from_millis(700);
+    if tried.explorer != pid {
+        *tried = Tried { explorer: pid, ..Default::default() };
     }
-    if times >= 3 {
+    // Elle habille la barre toute seule, dès que Windows la dessine. Un explorateur qui démarre peut prendre son temps.
+    if let Some(t) = tried.inside {
+        if t.elapsed() < Duration::from_secs(20) {
+            return Duration::from_millis(150);
+        }
+        tried.inside = None;
+        if tried.times >= 3 {
+            say(shared, Bar::Failed("l'explorateur n'a pas répondu".into()));
+        }
+    }
+    if tried.times >= 3 {
         return calm;
     }
     say(shared, Bar::Working);
-    if let Some(t) = tried {
-        t.2 += 1;
+    // Certaines versions de Windows nomment autrement cette partie de la barre : après 25 secondes, on essaie quand même.
+    let since = *tried.since.get_or_insert_with(Instant::now);
+    if !is_drawn() && since.elapsed() < Duration::from_secs(25) {
+        return Duration::from_millis(700);
     }
-    let r = library().and_then(|l| load(&l, look, veil));
-    let until = Instant::now() + Duration::from_secs(6);
-    while r.is_ok() && Instant::now() < until {
-        if is_loaded() {
-            // Relancée plus tard, elle aura droit à de nouveaux essais.
-            *tried = None;
-            return Duration::ZERO;
+    tried.times += 1;
+    match library().and_then(|l| load(&l, look, veil)) {
+        Ok(()) => {
+            tried.inside = Some(Instant::now());
+            Duration::from_millis(100)
         }
-        std::thread::sleep(Duration::from_millis(100));
+        Err(e) => {
+            if tried.times >= 3 {
+                say(shared, Bar::Failed(format!("{e:#}")));
+            }
+            Duration::from_secs(5)
+        }
     }
-    if times + 1 >= 3 {
-        say(shared, Bar::Failed(match r {
-            Err(e) => format!("{e:#}"),
-            Ok(()) => "l'explorateur n'a pas répondu".into(),
-        }));
-    }
-    Duration::from_secs(5)
 }
 
 /// Relance l'explorateur : le dernier recours quand la barre refuse de changer.

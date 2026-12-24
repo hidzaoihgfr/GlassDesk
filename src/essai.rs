@@ -182,6 +182,10 @@ impl Cover {
         let (ok, ready) = channel();
         let j = std::thread::spawn(move || unsafe {
             unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                // La touche Alt, plus bas, ouvrirait le menu de cette fenêtre et la bloquerait.
+                if m == WM_SYSCOMMAND && w.0 & 0xFFF0 == SC_KEYMENU as usize {
+                    return LRESULT(0);
+                }
                 DefWindowProcW(h, m, w, l)
             }
             let me = GetModuleHandleW(None).unwrap_or_default();
@@ -246,7 +250,8 @@ fn screens() -> Result<()> {
     }
     let desk = Desk::start(shared.clone());
     let t = until(40, || *shared.bar.lock() == Bar::Dressed && desk.status() == Status::Playing);
-    pause(2500);
+    // Le temps que le fondu finisse, même sans carte graphique.
+    pause(7000);
     let a = photo("21-deux-ecrans");
     check(t.is_some() && desk.fond.counts.screens.load(Ordering::Relaxed) == 2, &format!("fond sur les deux écrans en {t:?}"));
     for (class, name) in [(w!("Shell_TrayWnd"), "premier"), (w!("Shell_SecondaryTrayWnd"), "deuxième")] {
@@ -307,7 +312,7 @@ fn desk() -> Result<()> {
     check(t.is_some(), &format!("barre habillée en {t:?} : {:?}", shared.bar.lock()));
     let t = until(15, || desk.status() == Status::Playing);
     check(t.is_some(), &format!("fond montré en {t:?} : {:?}", desk.status()));
-    pause(1500);
+    pause(5000);
     let i = photo("2-route-transparente");
     let (bar, above) = bar_and_above(&i);
     check(apart(bar, above) < 30.0, &format!("on voit le fond à travers la barre : barre {bar:.0?}, au-dessus {above:.0?}"));
@@ -330,7 +335,7 @@ fn desk() -> Result<()> {
     for s in &SCENES {
         choose(Choice::Scene(s.id.into()));
         pause(1300);
-        let r = rate(900);
+        let r = rate(1200);
         check(desk.status() == Status::Playing && r > 1.0, &format!("scène {} : {r:.0} images par seconde", s.name));
     }
     photo("4-ondes");
@@ -400,8 +405,8 @@ fn desk() -> Result<()> {
     println!("        explorateur relancé en {t:?}");
     let t = until(45, || barre::is_loaded() && *shared.bar.lock() == Bar::Dressed);
     check(t.is_some(), &format!("la barre se rhabille : {t:?}, {:?}", shared.bar.lock()));
-    pause(2500);
-    let r = rate(900);
+    pause(5000);
+    let r = rate(2000);
     let i = photo("8-explorateur-relance");
     let (bar, above) = bar_and_above(&i);
     check(r > 1.0 && desk.status() == Status::Playing, &format!("le fond revient : {r:.0} images par seconde, {:?}", desk.status()));

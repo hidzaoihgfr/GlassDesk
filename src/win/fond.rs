@@ -10,6 +10,7 @@ use crate::app::Status;
 use crate::fonds::{self, What};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -255,6 +256,8 @@ fn monitors() -> Vec<Monitor> {
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
     }
+    // Le principal d'abord : c'est lui que montre l'écran miniature.
+    v.sort_by_key(|m| !m.main);
     v
 }
 
@@ -381,7 +384,14 @@ struct Show {
     /// Part des images finies trop tard, et taille de dessin choisie en conséquence.
     slow: f32,
     scale: f32,
-    lightened: bool,
+    /// Images finies à temps d'affilée, dernier essai de retour à une meilleure qualité, et moment du prochain permis.
+    calm: u32,
+    raised: Instant,
+    settled: Instant,
+    /// Ce qui convenait à chaque scène déjà montrée.
+    scales: HashMap<&'static str, f32>,
+    /// Moment prévu pour la prochaine image d'une scène.
+    due: Instant,
     status: Arc<Mutex<Status>>,
     counts: Arc<Counts>,
     mirror: Arc<Mirror>,
@@ -421,7 +431,11 @@ fn run(orders: Receiver<Order>, bell: Bell, status: Arc<Mutex<Status>>, counts: 
         sent: None,
         slow: 0.0,
         scale: 1.0,
-        lightened: false,
+        calm: 0,
+        raised: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
+        settled: now,
+        scales: HashMap::new(),
+        due: now,
         status,
         counts,
         mirror,
@@ -521,8 +535,11 @@ impl Show {
         }
         self.content = None;
         self.what = what;
-        // Une autre scène est peut-être plus légère : on lui redonne sa chance.
-        (self.slow, self.scale) = (0.0, (self.scale * 1.6).min(1.0));
+        // Une scène jamais vue est peut-être plus légère : on lui donne sa chance.
+        if let Some(What::Scene(s)) = &self.what {
+            self.scale = self.scales.get(s.id).copied().unwrap_or((self.scale * 1.5).min(1.0));
+        }
+        self.slow = 0.0;
         self.fresh = true;
         self.looked = None;
     }
@@ -620,8 +637,10 @@ impl Show {
     /// Une étape. Renvoie le temps à attendre avant la suivante.
     fn tick(&mut self) -> Result<Duration> {
         let now = Instant::now();
-        let dt = now.duration_since(std::mem::replace(&mut self.last, now)).as_secs_f64().min(0.1);
+        // Temps écoulé depuis la dernière image dessinée.
+        let dt = now.duration_since(self.last).as_secs_f64().min(0.25);
         if self.leaving {
+            self.last = now;
             for s in &mut self.screens {
                 s.seen -= dt as f32 / 0.5;
                 bureau::reveal(s.window, s.seen);
@@ -638,8 +657,44 @@ impl Show {
             }
             return Ok(Duration::from_secs(3600));
         };
+        // La carte n'a pas fini l'image précédente : on ne lui en demande pas d'autre.
+        if let (Some(t), Some(g)) = (self.sent, &self.gpu) {
+            let spent = t.elapsed();
+            if !g.passed() {
+                if spent > Duration::from_secs(6) {
+                    self.forget();
+                    anyhow::bail!("la carte graphique ne répond plus");
+                }
+                return Ok(Duration::from_millis(2));
+            }
+            self.sent = None;
+            let soft = g.soft;
+            // Trop lente pour cette scène : elle est dessinée plus petite, d'un coup si le retard est grand.
+            self.slow += ((spent > Duration::from_millis(26)) as u8 as f32 - self.slow) * 0.06;
+            if spent > Duration::from_millis(90) {
+                self.lighten((0.030 / spent.as_secs_f32()).sqrt().clamp(0.25, 0.85));
+            } else if self.slow > 0.6 && !soft {
+                self.lighten(0.8);
+            }
+            // La carte était peut-être seulement occupée ailleurs : la qualité remonte quand tout va bien.
+            self.calm = if spent > Duration::from_millis(26) { 0 } else { self.calm + 1 };
+            if self.calm > 900 && self.scale < 1.0 && !soft && now >= self.settled {
+                (self.scale, self.calm, self.raised) = ((self.scale * 1.2).min(1.0), 0, now);
+            }
+            for s in self.screens.iter_mut().filter(|s| s.drawn && !s.shown) {
+                s.shown = true;
+                bureau::reveal(s.window, s.seen);
+            }
+            if std::mem::take(&mut self.copied) {
+                self.reflect()?;
+            }
+        }
         if self.gpu.is_none() {
-            self.gpu = Some(Gpu::new()?);
+            let g = Gpu::new()?;
+            if g.soft {
+                self.scale = self.scale.min(0.4);
+            }
+            self.gpu = Some(g);
         }
         if self.content.is_none() {
             self.say(Status::Loading);
@@ -674,34 +729,6 @@ impl Show {
         } else {
             None
         };
-        // La carte n'a pas fini l'image précédente : on ne lui en demande pas d'autre.
-        if let Some(t) = self.sent {
-            let g = self.gpu.as_ref().context("carte graphique")?;
-            let spent = t.elapsed();
-            if !g.passed() {
-                if spent > Duration::from_millis(100) && !std::mem::replace(&mut self.lightened, true) {
-                    self.lighten();
-                }
-                if spent > Duration::from_secs(6) {
-                    self.forget();
-                    anyhow::bail!("la carte graphique ne répond plus");
-                }
-                return Ok(Duration::from_millis(2));
-            }
-            (self.sent, self.lightened) = (None, false);
-            self.slow += ((spent > Duration::from_millis(26)) as u8 as f32 - self.slow) * 0.06;
-            if self.slow > 0.6 {
-                self.slow = 0.0;
-                self.lighten();
-            }
-            for s in self.screens.iter_mut().filter(|s| s.drawn && !s.shown) {
-                s.shown = true;
-                bureau::reveal(s.window, s.seen);
-            }
-            if std::mem::take(&mut self.copied) {
-                self.reflect()?;
-            }
-        }
         // Un écran jamais dessiné l'est au moins une fois : sinon, l'ancien fond apparaîtrait en réduisant une fenêtre.
         let first = self.screens.iter().any(|s| !s.drawn);
         if let Some(why) = stop.filter(|_| !first) {
@@ -747,7 +774,9 @@ impl Show {
         let covered = |i: usize| self.view.full || self.view.hidden.get(i).copied().unwrap_or(false);
         // Un écran caché finira son fondu quand on le reverra.
         let fading = self.screens.iter().enumerate().any(|(i, s)| !covered(i) && (s.fade < 1.0 || s.seen < 1.0));
-        if moved || self.fresh || fading || first {
+        // Une scène suit son propre rythme, même pendant un fondu.
+        let steady = matches!(self.content, Some(Content::Scene { .. }));
+        if moved || self.fresh || first || (fading && !steady) {
             let mut mouse = POINT::default();
             unsafe {
                 let _ = GetCursorPos(&mut mouse);
@@ -801,6 +830,7 @@ impl Show {
                 }
             }
             if painted {
+                self.last = now;
                 (self.fresh, self.known) = (false, true);
                 self.counts.images.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if crate::ui::is_open() && self.reflected.elapsed() > Duration::from_millis(30) {
@@ -814,14 +844,23 @@ impl Show {
                 self.say(Status::Playing);
             }
         }
-        Ok(if fading { wait.min(Duration::from_millis(16)) } else { wait })
+        // Peu après une image : voir si la carte l'a finie.
+        Ok(if fading || self.sent.is_some() { wait.min(Duration::from_millis(15)) } else { wait })
     }
 
     /// Cette carte peine : la scène est dessinée plus petite.
-    fn lighten(&mut self) {
-        if matches!(self.content, Some(Content::Scene { .. })) && self.scale > 0.2 {
-            self.scale *= 0.6;
-            crate::journal!("scène allégée : dessinée à {:.0} %", self.scale * 100.0);
+    fn lighten(&mut self, by: f32) {
+        if let Some(What::Scene(s)) = &self.what {
+            if self.scale > 0.15 {
+                self.scale *= by;
+                self.slow = 0.0;
+                // Remontée trop tôt : on n'insiste pas avant un moment.
+                if self.raised.elapsed() < Duration::from_secs(10) {
+                    self.settled = Instant::now() + Duration::from_secs(600);
+                }
+                self.scales.insert(s.id, self.scale);
+                crate::journal!("{} : dessinée à {:.0} % pour rester fluide", s.name, self.scale * 100.0);
+            }
         }
     }
 
@@ -875,17 +914,21 @@ impl Show {
     /// Passe à l'image suivante. Renvoie si elle a changé, et quand regarder de nouveau.
     fn advance(&mut self, now: Instant, dt: f64) -> Result<(bool, Duration)> {
         let g = self.gpu.as_ref().context("carte graphique")?;
-        let pace = Duration::from_micros(if g.soft { 66_667 } else if self.view.battery { 33_333 } else { 16_667 });
+        let pace = Duration::from_micros(if g.soft { 100_000 } else if self.view.battery { 33_333 } else { 16_667 });
         let mut again = None;
         let mut ready = None;
         let r = match self.content.as_mut().context("rien à montrer")? {
             Content::Scene { .. } => {
+                if now + Duration::from_micros(700) < self.due {
+                    return Ok((false, self.due - now));
+                }
+                // Un rythme régulier, sans rattraper un retard.
+                self.due = (self.due + pace).max(now + pace / 2);
                 self.clock += dt;
                 if self.clock > LONG {
                     self.clock = 20.0;
                 }
-                // Le temps de dessiner compte dans le rythme.
-                (true, pace.saturating_sub(Duration::from_micros(1500)))
+                (true, self.due - now)
             }
             Content::Loading(r) => match r.try_recv() {
                 Ok(l) => {

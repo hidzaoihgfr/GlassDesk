@@ -96,6 +96,22 @@ mod real {
             }
         }
     }
+    /// Ce qui est affiché par-dessus le bureau.
+    fn above() {
+        unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            if IsWindowVisible(h).as_bool() && r.right - r.left > 300 && r.bottom - r.top > 200 {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                println!("au-dessus : {} programme {pid} [{},{} {}x{}]", class(h), r.left, r.top, r.right - r.left, r.bottom - r.top);
+            }
+            true.into()
+        }
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(0));
+        }
+    }
     fn desktop(title: &str) {
         println!("--- bureau, {title}");
         unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
@@ -117,7 +133,13 @@ mod real {
             let _ = RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut len));
             String::from_utf16_lossy(&b[..(len as usize / 2).saturating_sub(1)])
         };
-        format!("{} {} build {}", read("ProductName"), read("DisplayVersion"), read("CurrentBuildNumber"))
+        let mut ubr = 0u32;
+        unsafe {
+            let (k, n) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("UBR"));
+            let mut len = 4u32;
+            let _ = RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut ubr as *mut _ as *mut _), Some(&mut len));
+        }
+        format!("{} {} build {}.{ubr}", read("ProductName"), read("DisplayVersion"), read("CurrentBuildNumber"))
     }
 
     unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -174,6 +196,7 @@ mod real {
             SendInput(&[key(VK_LWIN, false), key(VK_D, false), key(VK_D, true), key(VK_LWIN, true)], std::mem::size_of::<INPUT>() as i32);
         }
         wait(1500);
+        above();
         desktop("avant");
         photo(1, "tel quel");
         let blt = wallpaper(false, [0.05, 0.55, 0.35, 1.0]);

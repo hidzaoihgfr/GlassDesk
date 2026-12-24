@@ -215,7 +215,7 @@ fn note(link: &ParentChildRelation, kind: &str, name: &str, gone: bool) {
         n
     });
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let f = f.get_or_insert_with(|| std::fs::File::create(std::env::temp_dir().join("glassdesk-arbre.txt")).expect("journal"));
+    let f = f.get_or_insert_with(|| std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"));
     let _ = writeln!(f, "{}{}{kind}{}{name}", "  ".repeat(depth), if gone { "- " } else { "" }, if name.is_empty() { "" } else { " #" });
 }
 

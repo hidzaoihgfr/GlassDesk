@@ -20,13 +20,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p barre --features essai
       - run: cargo build --release -p sonde
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          # Cette machine attend une réponse à l'accueil de Windows : le bureau n'est pas encore là.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Format-Table Id, Name, MainWindowTitle | Out-String
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 12
       - name: Regarder
         shell: pwsh
         run: |
           target\release\sonde.exe "$pwd\target\release\barre.dll"
           "code $LASTEXITCODE"
           "--- arbre de la barre"
-          Get-ChildItem $env:TEMP -Filter glassdesk-arbre.txt | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 -TotalCount 700 }
+          Get-Content C:\Users\Public\glassdesk-arbre.txt -Encoding UTF8 -TotalCount 600
           Start-Sleep 2
           "--- après la fermeture de la sonde"
           Get-Process explorer | Format-Table Id, StartTime, Responding | Out-String

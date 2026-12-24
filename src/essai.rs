@@ -296,7 +296,8 @@ fn restarts() -> Result<()> {
         let mut c = shared.config.lock();
         (c.look, c.choice) = (Look::Clear, None);
     }
-    let look = |i: &image::RgbImage| {
+    let look = || {
+        let i = screen();
         let mut r = RECT::default();
         unsafe {
             if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
@@ -304,18 +305,22 @@ fn restarts() -> Result<()> {
             }
         }
         let line = i.get_pixel_checked(r.left as u32 + 100, r.top as u32).map(|p| p.0.map(|v| v as f32)).unwrap_or_default();
-        (bar_and_above(i).0, line)
+        (bar_and_above(&i).0, line)
     };
-    let was = look(&screen());
+    let was = look();
     println!("        la barre de Windows : {:.0?}, son trait : {:.0?}", was.0, was.1);
     let desk = Desk::start(shared.clone());
     let dressed = || barre::is_loaded() && *shared.bar.lock() == Bar::Dressed;
     until(30, dressed);
+    let same = |a: &([f32; 3], [f32; 3]), b: &([f32; 3], [f32; 3])| apart(a.0, b.0) < 12.0 && apart(a.1, b.1) < 12.0;
+    // Un explorateur qui démarre est très occupé : on note le temps qu'il lui faut.
+    let reach = |to: &([f32; 3], [f32; 3])| {
+        let t = until(10, || same(&look(), to));
+        (t.is_some(), t, look())
+    };
     let wear = |l| {
         shared.config.lock().look = l;
         desk.dress();
-        pause(900);
-        look(&screen())
     };
     for n in 1..=5 {
         let old = barre::explorer();
@@ -324,21 +329,21 @@ fn restarts() -> Result<()> {
         // Tout de suite, puis un peu plus tard à chaque fois.
         let t = until(30, dressed);
         pause(300 * n);
-        let clear = look(&screen()).0;
-        let back = wear(Look::Plain);
-        let again = wear(Look::Clear).0;
+        let clear = look();
+        wear(Look::Plain);
+        let back = reach(&was);
+        wear(Look::Clear);
+        let again = reach(&clear);
         // Le fond d'écran de l'une des machines change à chaque essai : il peut ressembler à la barre.
-        let seen = apart(clear, was.0) > 20.0 || cfg!(target_arch = "aarch64");
-        let ok = apart(back.0, was.0) < 12.0 && apart(back.1, was.1) < 12.0 && apart(again, clear) < 12.0 && seen;
-        check(ok, &format!("démarrage {n} : habillée en {t:.1?} {clear:.0?}, rendue {:.0?} avec son trait {:.0?}, rhabillée {again:.0?}", back.0, back.1));
-        if !ok {
+        let seen = !same(&clear, &was) || cfg!(target_arch = "aarch64");
+        check(back.0 && again.0 && seen, &format!("démarrage {n} : habillée en {t:.1?} {:.0?}, rendue en {:.1?} {:.0?}, rhabillée en {:.1?} {:.0?}", clear.0, back.1, back.2, again.1, again.2 .0));
+        if !(back.0 && again.0) {
             photo(&format!("4{n}-demarrage"));
         }
     }
     desk.close();
-    pause(1200);
-    let end = look(&screen());
-    check(apart(end.0, was.0) < 12.0 && apart(end.1, was.1) < 12.0, &format!("GlassDesk fermé : la barre de Windows est revenue, {:.0?} et {:.0?}", end.0, end.1));
+    let end = reach(&was);
+    check(end.0, &format!("GlassDesk fermé : la barre de Windows est revenue en {:.1?}, {:.0?}", end.1, end.2));
     Ok(())
 }
 
@@ -666,14 +671,10 @@ fn desk() -> Result<()> {
     // Au revoir : Windows redevient comme avant.
     drop(zone);
     desk.close();
-    pause(1500);
-    let i = photo("9-apres");
-    let (now, _) = bar_and_above(&i);
-    check(apart(now, was) < 12.0, &format!("la barre de Windows est revenue : {now:.0?}"));
-    if apart(now, was) >= 12.0 {
-        pause(5000);
-        println!("        cinq secondes plus tard : {:.0?}", bar_and_above(&screen()).0);
-    }
+    let t = until(10, || apart(bar_and_above(&screen()).0, was) < 12.0);
+    pause(600);
+    let (now, _) = bar_and_above(&photo("9-apres"));
+    check(t.is_some() && apart(now, was) < 12.0, &format!("la barre de Windows est revenue en {t:.1?} : {now:.0?}"));
     let left = unsafe { FindWindowW(w!("Progman"), None).and_then(|p| FindWindowExW(Some(p), None, w!("GlassDeskFond"), None)) };
     check(!left.is_ok_and(|h| !h.is_invalid()), "aucune fenêtre ne reste derrière les icônes");
     let _ = std::fs::remove_dir_all(&d);

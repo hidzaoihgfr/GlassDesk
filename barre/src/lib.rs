@@ -84,6 +84,10 @@ struct Here {
     pieces: HashMap<u64, Rc<Piece>>,
     /// Annoncés, mais pas encore accrochés à une barre : c'est le cas quand un écran se branche.
     waiting: Vec<Waiting>,
+    /// Annoncés partis, à vérifier dans un instant : Windows déplace parfois un morceau sans l'enlever.
+    leaving: Vec<(u64, u32)>,
+    /// Les derniers pinceaux posés ici, pour ne jamais les prendre pour ceux de Windows.
+    made: Vec<Brush>,
 }
 struct Waiting {
     key: u64,
@@ -131,7 +135,8 @@ impl Piece {
         let (now, ours) = (shape.Fill().ok(), self.ours.try_borrow().ok().and_then(|o| o.clone()));
         let kept = ours.as_ref().is_some_and(|(_, b)| now.as_ref() == Some(b));
         // Un pinceau de Windows : il finissait de dessiner la barre, ou il change de thème. C'est celui-là qu'il faudra rendre.
-        if !kept && now.is_some() {
+        let made_here = HERE.with(|h| h.try_borrow().is_ok_and(|h| now.as_ref().is_some_and(|b| h.made.contains(b))));
+        if !kept && !made_here && now.is_some() {
             if let Ok(mut f) = self.fill.try_borrow_mut() {
                 *f = now;
             }
@@ -175,6 +180,11 @@ impl Piece {
             _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
         };
         self.island(s.look == 3, veil as f32);
+        let _old = HERE.with(|h| {
+            let mut h = h.try_borrow_mut().ok()?;
+            h.made.push(b.clone());
+            (h.made.len() > 24).then(|| h.made.remove(0))
+        });
         shape.SetFill(&b)?;
         if let Ok(mut o) = self.ours.try_borrow_mut() {
             *o = Some((s, b));
@@ -261,7 +271,7 @@ fn adopt(key: u64, kind: Kind, what: UIElement) {
 }
 
 /// Reprend les morceaux qui attendaient. Ceux qui n'ont rejoint aucune barre en trois secondes sont oubliés.
-fn adopt_waiting(hwnd: HWND) {
+fn adopt_waiting() {
     let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.waiting)).unwrap_or_default());
     let mut rest = vec![];
     for mut w in all {
@@ -275,14 +285,29 @@ fn adopt_waiting(hwnd: HWND) {
             None => {}
         }
     }
-    let none = HERE.with(|h| {
-        h.try_borrow_mut().is_ok_and(|mut h| {
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
             h.waiting.append(&mut rest);
-            h.waiting.is_empty()
-        })
+        }
     });
-    if none {
-        let _ = unsafe { KillTimer(Some(hwnd), 1) };
+}
+
+/// Lâche les morceaux vraiment partis, rendus comme Windows les avait faits : ils peuvent resservir.
+/// Un écran débranché emporte ainsi sa barre et son îlot.
+fn let_go() {
+    let due: Vec<(u64, Rc<Piece>)> = HERE.with(|h| {
+        let Ok(mut h) = h.try_borrow_mut() else { return vec![] };
+        h.leaving.iter_mut().for_each(|l| l.1 += 1);
+        let keys: Vec<u64> = h.leaving.iter().filter(|l| l.1 >= 5).map(|l| l.0).collect();
+        h.leaving.retain(|l| l.1 < 5);
+        keys.into_iter().filter_map(|k| h.pieces.get(&k).map(|p| (k, p.clone()))).collect()
+    });
+    for (key, p) in due {
+        if p.what.cast::<FrameworkElement>().and_then(|f| f.IsLoaded()).unwrap_or(false) {
+            continue;
+        }
+        let _ = p.apply(State { look: 0, veil: 0, owner: 0 });
+        let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&key)));
     }
 }
 
@@ -333,7 +358,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             LRESULT(1)
         }
         WM_TIMER => {
-            adopt_waiting(hwnd);
+            adopt_waiting();
+            let_go();
+            if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.waiting.is_empty() && h.leaving.is_empty())) {
+                let _ = KillTimer(Some(hwnd), 1);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -404,17 +433,40 @@ impl Watcher_Impl {
         note(_link, e, gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
         let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
-        if gone {
-            let old = HERE.with(|h| {
-                let Ok(mut h) = h.try_borrow_mut() else { return None };
-                let at = h.waiting.iter().position(|w| w.key == e.Handle);
-                Some((h.pieces.remove(&e.Handle), at.map(|i| h.waiting.swap_remove(i))))
-            });
-            // Rendu comme Windows l'avait fait : il peut resservir. Un écran débranché emporte ainsi sa barre et son îlot.
-            if let Some((Some(p), _)) = old {
-                let _ = p.apply(State { look: 0, veil: 0, owner: 0 });
+        // Déjà connu ? Windows annonce parfois deux fois le même morceau, ou le déplace.
+        enum Known {
+            Not,
+            Waiting,
+            Dressed(Rc<Piece>),
+            Leaving,
+        }
+        // Rien n'est libéré pendant l'emprunt : `_old` ne l'est qu'à la fin.
+        let (known, _old) = HERE.with(|h| {
+            let Ok(mut h) = h.try_borrow_mut() else { return (Known::Not, None) };
+            h.leaving.retain(|l| l.0 != e.Handle);
+            let at = h.waiting.iter().position(|w| w.key == e.Handle);
+            match (gone, h.pieces.get(&e.Handle).cloned()) {
+                (true, Some(_)) => {
+                    h.leaving.push((e.Handle, 0));
+                    (Known::Leaving, None)
+                }
+                (true, None) => (Known::Not, at.map(|i| h.waiting.swap_remove(i))),
+                (false, Some(p)) => (Known::Dressed(p), None),
+                (false, None) => (if at.is_some() { Known::Waiting } else { Known::Not }, None),
             }
-            return;
+        });
+        match known {
+            Known::Not if gone => return,
+            Known::Not => {}
+            Known::Waiting => return,
+            Known::Dressed(p) => {
+                let _ = p.apply(state());
+                return;
+            }
+            Known::Leaving => {
+                let _ = unsafe { SetTimer(Some(window()), 1, 40, None) };
+                return;
+            }
         }
         // Ce morceau est-il à habiller ?
         let kind = if is(&e.Name, "BackgroundFill") {

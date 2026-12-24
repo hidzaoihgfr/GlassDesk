@@ -51,7 +51,13 @@ pub fn explorer() -> Option<u32> {
 
 fn send(h: HWND, msg: u32, w: usize) -> bool {
     let mut r = 0usize;
+    #[cfg(feature = "essai")]
+    let t = Instant::now();
     unsafe { SendMessageTimeoutW(h, msg, WPARAM(w), LPARAM(std::process::id() as isize), SMTO_ABORTIFHUNG, 2000, Some(&mut r)) };
+    #[cfg(feature = "essai")]
+    if r != 1 || t.elapsed() > Duration::from_millis(300) {
+        println!("        l'explorateur répond {r} en {:.1?}", t.elapsed());
+    }
     r == 1
 }
 

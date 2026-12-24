@@ -1,0 +1,32 @@
+name: Sonde
+
+# Regarde comment un vrai Windows dessine sa barre des tâches et son bureau.
+on:
+  push:
+    branches: ["sonde"]
+permissions:
+  contents: read
+jobs:
+  sonde:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p barre --features essai
+      - run: cargo build --release -p sonde
+      - name: Regarder
+        shell: pwsh
+        run: |
+          target\release\sonde.exe "$pwd\target\release\barre.dll"
+          "code $LASTEXITCODE"
+          "--- arbre de la barre"
+          Get-ChildItem $env:TEMP -Filter glassdesk-arbre.txt | ForEach-Object { Get-Content $_.FullName -Encoding UTF8 -TotalCount 700 }
+          Start-Sleep 2
+          "--- après la fermeture de la sonde"
+          Get-Process explorer | Format-Table Id, StartTime, Responding | Out-String

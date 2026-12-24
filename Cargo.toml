@@ -1,0 +1,7 @@
+[workspace]
+members = ["barre", "sonde"]
+resolver = "2"
+
+[profile.release]
+strip = true
+panic = "abort"

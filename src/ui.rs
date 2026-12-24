@@ -252,6 +252,13 @@ fn small_bar(p: &egui::Painter, r: Rect, radius: CornerRadius, look: Look, veil:
     match look {
         Look::Plain => drop(p.rect_filled(r, radius, Color32::from_rgb(30, 31, 34))),
         Look::Clear => drop(p.rect_filled(r, radius, Color32::from_black_alpha((veil as f32 * 2.55) as u8))),
+        Look::Island => {
+            // Le verre entoure les applications, et rien d'autre.
+            let b = Rect::from_center_size(r.center(), vec2(95.0 * k, 18.5 * k));
+            p.rect_filled(b, 6.0 * k, Color32::from_black_alpha((95.0 + veil as f32 * 1.4) as u8));
+            p.rect_filled(b, 6.0 * k, verre::white(0.13));
+            p.add(verre::rim(b, 6.0 * k, 1.7));
+        }
         Look::Glass => {
             p.rect_filled(r, radius, Color32::from_black_alpha((40.0 + veil as f32 * 1.7) as u8));
             p.rect_filled(r, radius, verre::white(0.13 * (1.0 - veil as f32 / 140.0)));
@@ -860,11 +867,11 @@ impl<'a> App<'a> {
             (c.look, c.veil)
         };
         let gap = 13.0;
-        let w = (ui.available_width() - 2.0 * gap) / 3.0;
+        let w = (ui.available_width() - 3.0 * gap) / 4.0;
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (l, name) in [(Look::Clear, "Transparente"), (Look::Glass, "Verre dépoli"), (Look::Plain, "Celle de Windows")] {
+            for (l, name) in [(Look::Clear, "Transparente"), (Look::Island, "Îlot de verre"), (Look::Glass, "Verre dépoli"), (Look::Plain, "Celle de Windows")] {
                 let (all, resp) = ui.allocate_exact_size(vec2(w, 100.0), Sense::click());
                 let how = ctx.animate_bool(resp.id, resp.hovered());
                 let lit = ctx.animate_bool(resp.id.with("choisi"), look == l);
@@ -878,7 +885,7 @@ impl<'a> App<'a> {
                     }
                     None => drop(p.rect_filled(r, 12, Color32::from_rgb(40, 42, 48))),
                 }
-                small_bar(p, r.with_min_y(r.bottom() - 27.0), CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, l, if look == l { veil } else { 0 }, Some("12:45"));
+                small_bar(p, r.with_min_y(r.bottom() - 25.0), CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, l, if look == l { veil } else { 0 }, None);
                 p.add(verre::rim(r, 12.0, 0.8 + how + lit));
                 if lit > 0.01 {
                     p.rect_stroke(r, 12, Stroke::new(1.8, verre::white(0.92 * lit)), StrokeKind::Inside);

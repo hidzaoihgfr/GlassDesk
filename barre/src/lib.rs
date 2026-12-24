@@ -6,10 +6,12 @@
 //! Si GlassDesk se ferme, même brutalement, la barre redevient normale.
 #![cfg(windows)]
 
+mod ilot;
 #[allow(warnings)]
 mod liens {
     include!(concat!(env!("OUT_DIR"), "/liens.rs"));
 }
+use ilot::Island;
 use liens::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -21,7 +23,7 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 /// Le nom sous lequel l'explorateur demande cette bibliothèque. Le même est écrit dans `src/win/barre.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change si leur sens change.
-const CLASS: PCWSTR = w!("GlassDeskBarre1");
+const CLASS: PCWSTR = w!("GlassDeskBarre2");
 /// Nouveau réglage : l'aspect (premier octet) et le voile (deuxième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -29,7 +31,7 @@ const GONE: u32 = WM_APP + 2;
 
 #[derive(Clone, Copy, PartialEq)]
 struct State {
-    /// 0 : normale. 1 : transparente. 2 : verre dépoli.
+    /// 0 : normale. 1 : transparente. 2 : verre dépoli. 3 : îlot de verre autour des applications.
     look: u8,
     /// Voile noir, de 0 (rien) à 255.
     veil: u8,
@@ -41,13 +43,28 @@ fn state() -> State {
     *STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Un morceau du fond de la barre, tel que Windows l'avait fait.
+/// Ce que GlassDesk change dans la barre.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Le fond lui-même.
+    Fill,
+    /// Les traits qui l'entourent.
+    Line,
+    /// La pastille derrière une application, visible quand elle est ouverte ou survolée.
+    Pill,
+}
+
+/// Un morceau de la barre, tel que Windows l'avait fait.
 struct Piece {
+    key: u64,
+    kind: Kind,
     what: UIElement,
     fill: Option<Brush>,
     opacity: f64,
+    round: CornerRadius,
     /// Le pinceau posé par GlassDesk, et pour quel réglage.
     ours: RefCell<Option<(State, Brush)>>,
+    island: RefCell<Option<Rc<Island>>>,
 }
 
 /// Ce que chaque fil d'affichage de l'explorateur connaît : ces objets ne se touchent que depuis leur fil.
@@ -62,38 +79,85 @@ thread_local!(static HERE: RefCell<Here> = RefCell::default());
 
 impl Piece {
     fn apply(&self, s: State) -> Result<()> {
-        let plain = s.look == 0;
+        match self.kind {
+            Kind::Fill => self.paint(s),
+            Kind::Line => self.what.SetOpacity(if s.look == 0 { self.opacity } else { 0.0 }),
+            Kind::Pill => {
+                let r = 11.0;
+                self.what.cast::<Border>()?.SetCornerRadius(if s.look == 3 { CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r } } else { self.round })
+            }
+        }
+    }
+
+    fn paint(&self, s: State) -> Result<()> {
+        let shape = self.what.cast::<Shape>()?;
         // Rien n'a changé : le même pinceau reste, sinon la barre clignoterait. Windows l'a peut-être remplacé, en changeant de thème.
         let ours = self.ours.try_borrow().ok().and_then(|o| o.clone());
         if let Some((_, b)) = ours.filter(|(o, _)| (o.look, o.veil) == (s.look, s.veil)) {
-            let shape = self.what.cast::<Shape>()?;
+            // Au démarrage de l'explorateur, l'îlot n'a peut-être pas encore trouvé sa place.
+            if s.look == 3 {
+                self.island(true, s.veil as f32 / 255.0);
+            }
             return if shape.Fill().is_ok_and(|f| f == b) { Ok(()) } else { shape.SetFill(&b) };
         }
-        match (self.what.cast::<Shape>(), &self.fill) {
-            // Le fond lui-même : on change son pinceau.
-            (Ok(shape), Some(fill)) => {
-                let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
-                let b: Brush = match s.look {
-                    0 => fill.clone(),
-                    2 => {
-                        let b = AcrylicBrush::new()?;
-                        b.SetBackgroundSource(AcrylicBackgroundSource::HostBackdrop)?;
-                        b.SetTintColor(black(255))?;
-                        b.SetTintOpacity(0.10 + 0.75 * s.veil as f64 / 255.0)?;
-                        b.SetFallbackColor(black(120))?;
-                        b.cast()?
-                    }
-                    _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
-                };
-                shape.SetFill(&b)?;
-                if let Ok(mut o) = self.ours.try_borrow_mut() {
-                    *o = Some((s, b));
-                }
-                self.what.SetOpacity(self.opacity)
-            }
-            // Les traits qui l'entourent disparaissent.
-            _ => self.what.SetOpacity(if plain { self.opacity } else { 0.0 }),
+        let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
+        let veil = s.veil as f64 / 255.0;
+        let blur = |tint: f64| -> Result<Brush> {
+            let b = AcrylicBrush::new()?;
+            b.SetBackgroundSource(AcrylicBackgroundSource::HostBackdrop)?;
+            b.SetTintColor(black(255))?;
+            b.SetTintOpacity(tint)?;
+            b.SetFallbackColor(black(if s.look == 3 { 40 } else { 120 }))?;
+            b.cast()
+        };
+        let b: Option<Brush> = match s.look {
+            0 => self.fill.clone(),
+            2 => Some(blur(0.10 + 0.75 * veil)?),
+            3 => Some(blur(0.05)?),
+            _ => Some(SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?),
+        };
+        let Some(b) = b else { return Ok(()) };
+        self.island(s.look == 3, veil as f32);
+        shape.SetFill(&b)?;
+        if let Ok(mut o) = self.ours.try_borrow_mut() {
+            *o = Some((s, b));
         }
+        // L'îlot se montre lui-même, quand il sait où sont les applications.
+        if s.look == 3 { Ok(()) } else { self.what.SetOpacity(self.opacity) }
+    }
+
+    /// Fait apparaître l'îlot, ou le retire.
+    fn island(&self, on: bool, veil: f32) {
+        let old = self.island.try_borrow().ok().and_then(|i| i.clone());
+        match (on, old) {
+            (true, Some(i)) => i.shade(veil),
+            (true, None) => {
+                if let Ok(i) = Island::new(self.key, &self.what) {
+                    let i = Rc::new(i);
+                    if let Ok(mut s) = self.island.try_borrow_mut() {
+                        *s = Some(i.clone());
+                    }
+                    i.shade(veil);
+                    i.measure();
+                }
+            }
+            (false, Some(i)) => {
+                if let Ok(mut s) = self.island.try_borrow_mut() {
+                    *s = None;
+                }
+                i.end();
+            }
+            (false, None) => {}
+        }
+    }
+}
+
+/// Retrouve l'îlot d'une barre, s'il est toujours là. Rien n'est tenu pendant que `f` travaille.
+pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
+    let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
+    let i = p.and_then(|p| p.island.try_borrow().ok().and_then(|i| i.clone()));
+    if let Some(i) = i {
+        f(&i);
     }
 }
 
@@ -177,8 +241,8 @@ impl Watcher_Impl {
         note(link, &e.Type.to_string(), &e.Name.to_string(), gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
         let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
-        // Ce morceau est-il à habiller ? `Some(true)` : c'est le fond lui-même.
-        let (fill, _gone) = HERE.with(|h| {
+        // Ce morceau est-il à habiller ?
+        let (kind, old) = HERE.with(|h| {
             let Ok(mut h) = h.try_borrow_mut() else { return (None, None) };
             if gone {
                 h.inside.remove(&e.Handle);
@@ -190,18 +254,39 @@ impl Watcher_Impl {
             if inside {
                 h.inside.insert(e.Handle);
             }
-            let fill = inside && is(&e.Name, "BackgroundFill");
-            ((fill || edge || inside && is(&e.Name, "BackgroundStroke")).then_some(fill), None)
+            let kind = if inside && is(&e.Name, "BackgroundFill") {
+                Some(Kind::Fill)
+            } else if edge || inside && is(&e.Name, "BackgroundStroke") {
+                Some(Kind::Line)
+            } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
+                Some(Kind::Pill)
+            } else {
+                None
+            };
+            (kind, None)
         });
-        let Some(fill) = fill else { return };
+        // Un écran débranché emporte sa barre, et son îlot.
+        if let Some(i) = old.and_then(|p| p.island.try_borrow_mut().ok().and_then(|mut i| i.take())) {
+            i.end();
+        }
+        let Some(kind) = kind else { return };
         let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
-        let p = Rc::new(Piece { fill: if fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None }, opacity: what.Opacity().unwrap_or(1.0), what, ours: RefCell::new(None) });
-        let _ = p.apply(state());
+        let p = Rc::new(Piece {
+            key: e.Handle,
+            kind,
+            fill: if kind == Kind::Fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None },
+            opacity: what.Opacity().unwrap_or(1.0),
+            round: what.cast::<Border>().and_then(|b| b.CornerRadius()).unwrap_or_default(),
+            what,
+            ours: RefCell::new(None),
+            island: RefCell::new(None),
+        });
         let first = HERE.with(|h| {
             let Ok(mut h) = h.try_borrow_mut() else { return false };
-            h.pieces.insert(e.Handle, p);
-            h.window.0.is_null()
+            h.pieces.insert(e.Handle, p.clone());
+            h.window.0.is_null() && kind == Kind::Fill
         });
+        let _ = p.apply(state());
         if first {
             let w = unsafe { open_window() };
             HERE.with(|h| {

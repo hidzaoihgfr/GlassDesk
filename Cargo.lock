@@ -111,6 +111,7 @@ dependencies = [
  "windows-bindgen",
  "windows-collections",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 
@@ -776,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "glassdesk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bytemuck",

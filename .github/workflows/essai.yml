@@ -114,6 +114,12 @@ jobs:
         if: matrix.nom == 'x64' && !cancelled()
         shell: pwsh
         run: .github\essai\installation.ps1
+      - name: Par-dessus la version publiée
+        if: matrix.nom == 'x64' && !cancelled()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github\essai\succession.ps1
       # La version à donner : la même, sans les commandes d'essai.
       - name: Version à installer
         if: matrix.nom == 'x64'

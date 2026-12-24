@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Les mêmes que dans `barre/src/lib.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
-const CLASS: PCWSTR = w!("GlassDeskBarre1");
+const CLASS: PCWSTR = w!("GlassDeskBarre2");
 const SET: u32 = WM_APP + 1;
 
 /// Les fenêtres par lesquelles la barre reçoit ses réglages. Vide : la bibliothèque n'est pas encore chargée.
@@ -38,7 +38,7 @@ pub fn explorer() -> Option<u32> {
     }
 }
 
-/// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre ; `veil` : voile noir. `false` : pas encore chargée.
+/// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre, 3 îlot ; `veil` : voile noir. `false` : pas encore chargée.
 pub fn set(look: u8, veil: u8) -> bool {
     let doors = doors();
     let pid = std::process::id() as isize;
@@ -178,6 +178,7 @@ fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
             Look::Plain => 0,
             Look::Clear => 1,
             Look::Glass => 2,
+            Look::Island => 3,
         }, c.shade())
     };
     let calm = Duration::from_secs(4);

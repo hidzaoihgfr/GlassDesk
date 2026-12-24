@@ -343,8 +343,38 @@ fn desk() -> Result<()> {
     desk.dress();
     pause(2200);
     photo("3-verre-depoli");
-    shared.config.lock().look = Look::Clear;
+    // L'îlot : du verre autour des applications, qui grandit avec elles et s'éclaire sous la souris.
+    shared.config.lock().look = Look::Island;
     shared.config.lock().veil = 0;
+    desk.dress();
+    pause(1500);
+    let i = photo("10-ilot");
+    let (bar, above) = bar_and_above(&i);
+    check(apart(bar, above) < 34.0, &format!("îlot : rien à côté des applications : {bar:.0?}, au-dessus {above:.0?}"));
+    let apps: Vec<_> = ["charmap.exe", "notepad.exe", "mspaint.exe"].iter().filter_map(|a| std::process::Command::new(a).spawn().ok()).collect();
+    pause(4500);
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        // Une vraie souris, qui traverse la barre.
+        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        for x in 0..30 {
+            let to = |v: i32, m: i32| v * 65535 / m.max(1);
+            SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: to(w / 2 - 90 + x * 4, w), dy: to(h - 22, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() } } }], std::mem::size_of::<INPUT>() as i32);
+            pause(16);
+        }
+    }
+    pause(700);
+    photo("11-ilot-agrandi");
+    for mut a in apps {
+        let _ = a.kill();
+    }
+    let _ = std::process::Command::new("taskkill").args(["/f", "/im", "Notepad.exe", "/im", "mspaint.exe", "/im", "charmap.exe"]).output();
+    unsafe {
+        let _ = SetCursorPos(500, 300);
+    }
+    pause(2500);
+    photo("12-ilot-reduit");
+    shared.config.lock().look = Look::Clear;
     desk.dress();
 
     // Chaque scène tourne.

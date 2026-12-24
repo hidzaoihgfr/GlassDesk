@@ -12,6 +12,8 @@ pub enum Look {
     #[default]
     Clear,
     Glass,
+    /// Du verre autour des applications seulement.
+    Island,
 }
 
 /// Le fond choisi.

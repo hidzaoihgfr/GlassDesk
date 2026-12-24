@@ -40,6 +40,40 @@ Windows.UI.Xaml.Media.SolidColorBrush
 Windows.UI.Xaml.Media.AcrylicBrush
 Windows.UI.Xaml.Media.AcrylicBackgroundSource
 Windows.UI.Xaml.Shapes.Shape
+Windows.UI.Xaml.Shapes.Rectangle
+Windows.UI.Xaml.Controls.Border
+Windows.UI.Xaml.Thickness
+Windows.UI.Xaml.CornerRadius
+Windows.UI.Xaml.Visibility
+Windows.UI.Xaml.RoutedEvent
+Windows.UI.Xaml.RoutedEventArgs
+Windows.UI.Xaml.Input.PointerEventHandler
+Windows.UI.Xaml.Input.PointerRoutedEventArgs
+Windows.UI.Input.PointerPoint
+Windows.UI.Xaml.Media.VisualTreeHelper
+Windows.UI.Xaml.Media.GeneralTransform
+Windows.UI.Xaml.Media.CompositionTarget
+Windows.UI.Xaml.Hosting.ElementCompositionPreview
+Windows.UI.Composition.Compositor
+Windows.UI.Composition.CompositionObject
+Windows.UI.Composition.Visual
+Windows.UI.Composition.ContainerVisual
+Windows.UI.Composition.ShapeVisual
+Windows.UI.Composition.VisualCollection
+Windows.UI.Composition.CompositionShape
+Windows.UI.Composition.CompositionShapeCollection
+Windows.UI.Composition.CompositionSpriteShape
+Windows.UI.Composition.CompositionGeometry
+Windows.UI.Composition.CompositionRoundedRectangleGeometry
+Windows.UI.Composition.CompositionBrush
+Windows.UI.Composition.CompositionGradientBrush
+Windows.UI.Composition.CompositionLinearGradientBrush
+Windows.UI.Composition.CompositionRadialGradientBrush
+Windows.UI.Composition.CompositionColorGradientStop
+Windows.UI.Composition.CompositionColorGradientStopCollection
+Windows.UI.Composition.CompositionMappingMode
+Windows.Foundation.Point
+Windows.Foundation.EventHandler
 ";
 
 fn main() {
@@ -51,4 +85,7 @@ fn main() {
     a.extend(USED.split_whitespace().map(String::from));
     // Il signale les fonctions laissées de côté : c'est voulu.
     let _ = windows_bindgen::bindgen(a);
+    // Une rotation n'a pas de type dans la bibliothèque des nombres ; rien ici ne s'en sert, seule sa taille compte.
+    let text = std::fs::read_to_string(&out).unwrap().replace("windows_numerics::Quaternion", "windows_numerics::Vector4");
+    std::fs::write(&out, text).unwrap();
 }

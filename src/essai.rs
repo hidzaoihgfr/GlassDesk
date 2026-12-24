@@ -131,9 +131,9 @@ fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) ->
         let (from, to, all) = changed(&a, &b, *class);
         let wide = to - from;
         // Windows centre ses icônes, du menu Démarrer à la dernière application : le verre doit être centré lui aussi.
-        // L'autre machine manque de place : ses icônes sont poussées vers la gauche.
+        // Quand elles sont trop nombreuses pour ces petits écrans, Windows les pousse vers la gauche, loin de l'horloge.
         let off = (from + to) as i32 / 2 - all as i32 / 2;
-        let whole = off.abs() <= 5 || cfg!(target_arch = "aarch64");
+        let whole = off.abs() <= 5 || wide * 2 > all || cfg!(target_arch = "aarch64");
         check(beside < 3.0 && wide > 120 && wide < all * 9 / 10 && whole, &format!("{who} : îlot de {from} à {to} sur {all}, décalé de {off}, et rien à côté ({beside:.1})"));
         wide
     };

@@ -13,7 +13,7 @@ mod liens {
 }
 use ilot::Island;
 use liens::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -54,20 +54,24 @@ fn state() -> State {
 enum Kind {
     /// Le fond lui-même.
     Fill,
-    /// Les traits qui l'entourent.
+    /// Le trait qui l'entoure.
     Line,
+    /// Le trait au bord de l'écran, rangé ailleurs.
+    Edge,
     /// La pastille derrière une application, visible quand elle est ouverte ou survolée.
     Pill,
 }
 
-/// Un morceau de la barre, tel que Windows l'avait fait.
+/// Un morceau de la barre, avec ce qu'il faudra rendre à Windows.
 struct Piece {
     key: u64,
     kind: Kind,
     what: UIElement,
-    fill: Option<Brush>,
-    opacity: f64,
-    round: CornerRadius,
+    fill: RefCell<Option<Brush>>,
+    opacity: Cell<f64>,
+    round: Cell<CornerRadius>,
+    /// Quelque chose a été changé.
+    touched: Cell<bool>,
     /// Le pinceau posé par GlassDesk, et pour quel réglage.
     ours: RefCell<Option<(State, Brush)>>,
     island: RefCell<Option<Rc<Island>>>,
@@ -93,24 +97,67 @@ impl Piece {
     fn apply(&self, s: State) -> Result<()> {
         match self.kind {
             Kind::Fill => self.paint(s),
-            Kind::Line => self.what.SetOpacity(if s.look == 0 { self.opacity } else { 0.0 }),
+            Kind::Line | Kind::Edge => {
+                // Visible alors qu'il devrait être caché : Windows vient de le remettre, à cette valeur.
+                let now = self.what.Opacity()?;
+                if now > 0.0 {
+                    self.opacity.set(now);
+                }
+                if s.look != 0 {
+                    self.touched.set(true);
+                    self.what.SetOpacity(0.0)
+                } else if self.touched.replace(false) {
+                    self.what.SetOpacity(self.opacity.get())
+                } else {
+                    Ok(())
+                }
+            }
             Kind::Pill => {
+                let (b, on) = (self.what.cast::<Border>()?, s.look == 3);
+                if self.touched.replace(on) == on {
+                    return Ok(());
+                }
+                if on {
+                    self.round.set(b.CornerRadius()?);
+                }
                 let r = 11.0;
-                self.what.cast::<Border>()?.SetCornerRadius(if s.look == 3 { CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r } } else { self.round })
+                b.SetCornerRadius(if on { CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r } } else { self.round.get() })
             }
         }
     }
 
     fn paint(&self, s: State) -> Result<()> {
         let shape = self.what.cast::<Shape>()?;
-        // Rien n'a changé : le même pinceau reste, sinon la barre clignoterait. Windows l'a peut-être remplacé, en changeant de thème.
-        let ours = self.ours.try_borrow().ok().and_then(|o| o.clone());
+        let (now, ours) = (shape.Fill().ok(), self.ours.try_borrow().ok().and_then(|o| o.clone()));
+        let kept = ours.as_ref().is_some_and(|(_, b)| now.as_ref() == Some(b));
+        // Un pinceau de Windows : il finissait de dessiner la barre, ou il change de thème. C'est celui-là qu'il faudra rendre.
+        if !kept && now.is_some() {
+            if let Ok(mut f) = self.fill.try_borrow_mut() {
+                *f = now;
+            }
+        }
+        if s.look == 0 {
+            if !self.touched.replace(false) {
+                return Ok(());
+            }
+            self.island(false, 0.0);
+            if let Ok(mut o) = self.ours.try_borrow_mut() {
+                *o = None;
+            }
+            match self.fill.try_borrow().ok().and_then(|f| f.clone()) {
+                Some(b) => shape.SetFill(&b)?,
+                None => shape.cast::<DependencyObject>()?.ClearValue(&Shape::FillProperty()?)?,
+            }
+            return self.what.SetOpacity(self.opacity.get());
+        }
+        self.touched.set(true);
+        // Rien n'a changé : le même pinceau reste, sinon la barre clignoterait.
         if let Some((_, b)) = ours.filter(|(o, _)| (o.look, o.veil) == (s.look, s.veil)) {
             // Au démarrage de l'explorateur, l'îlot n'a peut-être pas encore trouvé sa place.
             if s.look == 3 {
                 self.island(true, s.veil as f32 / 255.0);
             }
-            return if shape.Fill().is_ok_and(|f| f == b) { Ok(()) } else { shape.SetFill(&b) };
+            return if kept { Ok(()) } else { shape.SetFill(&b) };
         }
         let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
         let veil = s.veil as f64 / 255.0;
@@ -122,20 +169,18 @@ impl Piece {
             b.SetFallbackColor(black(if s.look == 3 { 40 } else { 120 }))?;
             b.cast()
         };
-        let b: Option<Brush> = match s.look {
-            0 => self.fill.clone(),
-            2 => Some(blur(0.10 + 0.75 * veil)?),
-            3 => Some(blur(0.05)?),
-            _ => Some(SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?),
+        let b: Brush = match s.look {
+            2 => blur(0.10 + 0.75 * veil)?,
+            3 => blur(0.05)?,
+            _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
         };
-        let Some(b) = b else { return Ok(()) };
         self.island(s.look == 3, veil as f32);
         shape.SetFill(&b)?;
         if let Ok(mut o) = self.ours.try_borrow_mut() {
             *o = Some((s, b));
         }
         // L'îlot se montre lui-même, quand il sait où sont les applications.
-        if s.look == 3 { Ok(()) } else { self.what.SetOpacity(self.opacity) }
+        if s.look == 3 { Ok(()) } else { self.what.SetOpacity(self.opacity.get()) }
     }
 
     /// Fait apparaître l'îlot, ou le retire.
@@ -173,9 +218,22 @@ pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
     }
 }
 
-/// Ce fond est-il celui d'une barre des tâches ? Les vignettes des fenêtres en ont un qui porte le même nom.
-fn is_of_bar(what: &UIElement) -> bool {
-    ilot::above(what, "Taskbar.TaskbarBackground").and_then(|b| ilot::above(&b, "Taskbar.TaskbarFrame")).is_ok()
+/// Ce morceau est-il à habiller ? `None` : trop tôt pour le dire, Windows n'a pas fini de le construire.
+/// Les vignettes des fenêtres ont un fond qui porte le même nom, et la recherche ou l'horloge des pastilles : rien de tout cela ne change.
+fn is_ours(kind: Kind, what: &UIElement) -> Option<bool> {
+    if kind == Kind::Pill {
+        let up = what.cast().and_then(|d: DependencyObject| VisualTreeHelper::GetParent(&d)).ok()?;
+        return Some(ilot::class(&up).starts_with("Taskbar."));
+    }
+    if !is_in_bar(kind, what) {
+        return None;
+    }
+    // Sans pinceau, on ne saurait pas quoi rendre à Windows.
+    what.cast::<Shape>().and_then(|s| s.Fill()).ok().map(|_| true)
+}
+fn is_in_bar(kind: Kind, what: &UIElement) -> bool {
+    let back = if kind == Kind::Edge { Ok(what.clone()) } else { ilot::above(what, "Taskbar.TaskbarBackground") };
+    back.and_then(|b| ilot::above(&b, "Taskbar.TaskbarFrame")).is_ok()
 }
 
 /// Retient ce morceau tel que Windows l'a fait, puis l'habille.
@@ -183,10 +241,11 @@ fn adopt(key: u64, kind: Kind, what: UIElement) {
     let p = Rc::new(Piece {
         key,
         kind,
-        fill: if kind == Kind::Fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None },
-        opacity: what.Opacity().unwrap_or(1.0),
-        round: what.cast::<Border>().and_then(|b| b.CornerRadius()).unwrap_or_default(),
+        fill: RefCell::new(None),
+        opacity: Cell::new(what.Opacity().unwrap_or(1.0)),
+        round: Cell::default(),
         what,
+        touched: Cell::new(false),
         ours: RefCell::new(None),
         island: RefCell::new(None),
     });
@@ -207,10 +266,13 @@ fn adopt_waiting(hwnd: HWND) {
     let mut rest = vec![];
     for mut w in all {
         w.tries += 1;
-        if is_of_bar(&w.what) {
-            adopt(w.key, w.kind, w.what);
-        } else if w.tries < 75 {
-            rest.push(w);
+        let last = w.tries >= 75;
+        match is_ours(w.kind, &w.what) {
+            Some(true) => adopt(w.key, w.kind, w.what),
+            Some(false) => {}
+            None if !last => rest.push(w),
+            None if w.kind != Kind::Pill && is_in_bar(w.kind, &w.what) => adopt(w.key, w.kind, w.what),
+            None => {}
         }
     }
     let none = HERE.with(|h| {
@@ -342,34 +404,35 @@ impl Watcher_Impl {
         note(_link, e, gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
         let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
-        // Ce morceau est-il à habiller ?
-        let edge = is(&e.Name, "ScreenEdgeStroke");
-        let kind = if gone {
-            None
-        } else if is(&e.Name, "BackgroundFill") {
-            Some(Kind::Fill)
-        } else if edge || is(&e.Name, "BackgroundStroke") {
-            Some(Kind::Line)
-        } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
-            Some(Kind::Pill)
-        } else {
-            None
-        };
         if gone {
             let old = HERE.with(|h| {
                 let Ok(mut h) = h.try_borrow_mut() else { return None };
                 let at = h.waiting.iter().position(|w| w.key == e.Handle);
                 Some((h.pieces.remove(&e.Handle), at.map(|i| h.waiting.swap_remove(i))))
             });
-            // Un écran débranché emporte sa barre, et son îlot.
-            if let Some(i) = old.and_then(|(p, _)| p).and_then(|p| p.island.try_borrow_mut().ok().and_then(|mut i| i.take())) {
-                i.end();
+            // Rendu comme Windows l'avait fait : il peut resservir. Un écran débranché emporte ainsi sa barre et son îlot.
+            if let Some((Some(p), _)) = old {
+                let _ = p.apply(State { look: 0, veil: 0, owner: 0 });
             }
+            return;
         }
-        let Some(kind) = kind else { return };
+        // Ce morceau est-il à habiller ?
+        let kind = if is(&e.Name, "BackgroundFill") {
+            Kind::Fill
+        } else if is(&e.Name, "BackgroundStroke") {
+            Kind::Line
+        } else if is(&e.Name, "ScreenEdgeStroke") {
+            Kind::Edge
+        } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
+            Kind::Pill
+        } else {
+            return;
+        };
         let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
-        if edge || kind == Kind::Pill || is_of_bar(&what) {
-            return adopt(e.Handle, kind, what);
+        match is_ours(kind, &what) {
+            Some(true) => return adopt(e.Handle, kind, what),
+            Some(false) => return,
+            None => {}
         }
         let added = HERE.with(|h| {
             h.try_borrow_mut().is_ok_and(|mut h| {

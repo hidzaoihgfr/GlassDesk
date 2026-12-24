@@ -36,6 +36,7 @@ Windows.Win32.UI.WindowsAndMessaging.SetTimer
 Windows.Win32.UI.WindowsAndMessaging.KillTimer
 Windows.UI.Color
 Windows.UI.Xaml.DependencyObject
+Windows.UI.Xaml.DependencyProperty
 Windows.UI.Xaml.UIElement
 Windows.UI.Xaml.FrameworkElement
 Windows.UI.Xaml.Media.XamlCompositionBrushBase

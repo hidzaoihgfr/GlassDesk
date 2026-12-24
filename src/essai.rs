@@ -274,6 +274,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let r = match what {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
+        "--essai-redemarrages" => restarts(),
         "--essai-sonde" => args.first().context("bibliothèque").and_then(|f| probe(Path::new(f))),
         "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
         "--essai-image" => args.first().context("fichier").and_then(|f| fonds::still(Path::new(f)).map(|i| println!("image {}x{}", i.width(), i.height()))),
@@ -285,6 +286,60 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let n = WRONG.load(Ordering::Relaxed);
     println!("échecs : {n}");
     n.min(100) as i32
+}
+
+/// Comme à l'ouverture de Windows : l'explorateur vient à peine de démarrer quand la barre est habillée.
+/// À chaque fois, elle doit redevenir celle de Windows quand on le demande, avec son trait du haut.
+fn restarts() -> Result<()> {
+    let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
+    {
+        let mut c = shared.config.lock();
+        (c.look, c.choice) = (Look::Clear, None);
+    }
+    let look = |i: &image::RgbImage| {
+        let mut r = RECT::default();
+        unsafe {
+            if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
+                let _ = GetWindowRect(h, &mut r);
+            }
+        }
+        let line = i.get_pixel_checked(r.left as u32 + 100, r.top as u32).map(|p| p.0.map(|v| v as f32)).unwrap_or_default();
+        (bar_and_above(i).0, line)
+    };
+    let was = look(&screen());
+    println!("        la barre de Windows : {:.0?}, son trait : {:.0?}", was.0, was.1);
+    let desk = Desk::start(shared.clone());
+    let dressed = || barre::is_loaded() && *shared.bar.lock() == Bar::Dressed;
+    until(30, dressed);
+    let wear = |l| {
+        shared.config.lock().look = l;
+        desk.dress();
+        pause(900);
+        look(&screen())
+    };
+    for n in 1..=5 {
+        let old = barre::explorer();
+        barre::restart_explorer();
+        until(20, || barre::explorer().is_some_and(|p| Some(p) != old));
+        // Tout de suite, puis un peu plus tard à chaque fois.
+        let t = until(30, dressed);
+        pause(300 * n);
+        let clear = look(&screen()).0;
+        let back = wear(Look::Plain);
+        let again = wear(Look::Clear).0;
+        // Le fond d'écran de l'une des machines change à chaque essai : il peut ressembler à la barre.
+        let seen = apart(clear, was.0) > 20.0 || cfg!(target_arch = "aarch64");
+        let ok = apart(back.0, was.0) < 12.0 && apart(back.1, was.1) < 12.0 && apart(again, clear) < 12.0 && seen;
+        check(ok, &format!("démarrage {n} : habillée en {t:.1?} {clear:.0?}, rendue {:.0?} avec son trait {:.0?}, rhabillée {again:.0?}", back.0, back.1));
+        if !ok {
+            photo(&format!("4{n}-demarrage"));
+        }
+    }
+    desk.close();
+    pause(1200);
+    let end = look(&screen());
+    check(apart(end.0, was.0) < 12.0 && apart(end.1, was.1) < 12.0, &format!("GlassDesk fermé : la barre de Windows est revenue, {:.0?} et {:.0?}", end.0, end.1));
+    Ok(())
 }
 
 /// Une version plus récente de la bibliothèque prend la place de celle-ci, sans relancer l'explorateur.
@@ -543,10 +598,11 @@ fn desk() -> Result<()> {
     let m = fonds::add(&files[0])?;
     std::fs::remove_file(&files[0])?;
     choose(Choice::Mine(m.file.clone()));
-    let t = until(8, || desk.overall() == Status::Playing && images() > 0);
+    // Une machine d'essai très chargée met parfois plus de dix secondes à ouvrir sa première vidéo.
+    let t = until(30, || desk.overall() == Status::Playing && images() > 0);
     pause(1000);
     let r = rate(1500);
-    check(t.is_some() && r > 15.0, &format!("vidéo : {r:.0} images par seconde, {:?}", desk.overall()));
+    check(t.is_some() && r > 15.0, &format!("vidéo ouverte en {t:.1?} : {r:.0} images par seconde, {:?}", desk.overall()));
     photo("5-video");
     // Trois secondes de film : elle a recommencé au moins une fois.
     pause(3500);
@@ -614,6 +670,10 @@ fn desk() -> Result<()> {
     let i = photo("9-apres");
     let (now, _) = bar_and_above(&i);
     check(apart(now, was) < 12.0, &format!("la barre de Windows est revenue : {now:.0?}"));
+    if apart(now, was) >= 12.0 {
+        pause(5000);
+        println!("        cinq secondes plus tard : {:.0?}", bar_and_above(&screen()).0);
+    }
     let left = unsafe { FindWindowW(w!("Progman"), None).and_then(|p| FindWindowExW(Some(p), None, w!("GlassDeskFond"), None)) };
     check(!left.is_ok_and(|h| !h.is_invalid()), "aucune fenêtre ne reste derrière les icônes");
     let _ = std::fs::remove_dir_all(&d);

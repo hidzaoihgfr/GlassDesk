@@ -134,7 +134,7 @@ pub struct Island {
     left: i64,
 }
 
-fn class(e: &DependencyObject) -> String {
+pub(crate) fn class(e: &DependencyObject) -> String {
     e.cast::<IInspectable>().and_then(|i| i.GetRuntimeClassName()).map(|n| n.to_string()).unwrap_or_default()
 }
 /// Le premier parent de ce genre.

@@ -76,6 +76,11 @@ pub fn set(look: u8, veil: u8) -> Reach {
     if old { Reach::Old } else { Reach::Missing }
 }
 
+/// Rend la barre à Windows. `false` : l'explorateur, trop occupé, n'a pas répondu.
+fn give_back() -> bool {
+    KNOWN.iter().flat_map(|(c, _)| doors(*c)).fold(true, |all, h| send(h, SET, 0) && all)
+}
+
 /// Demande aux anciennes versions de céder leur place. `true` : c'est fait.
 pub fn clear_old() -> bool {
     KNOWN[1..].iter().flat_map(|(c, _)| doors(*c)).fold(true, |all, h| send(h, LEAVE, 0) && all)
@@ -182,7 +187,7 @@ impl Keeper {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
-            set(0, 0);
+            let _ = (0..3).any(|_| give_back());
         });
         Keeper { tell: Some(tell), join: Some(join) }
     }

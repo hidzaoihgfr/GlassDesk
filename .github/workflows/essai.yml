@@ -46,10 +46,6 @@ jobs:
             cargo build --locked --release -p barre --features suivante
             if ($LASTEXITCODE) { exit 1 }
             Copy-Item target\release\barre.dll barre\suivante.dll
-            # Une autre, qui note tout ce que Windows lui annonce.
-            cargo build --locked --release -p barre --features essai
-            if ($LASTEXITCODE) { exit 1 }
-            Copy-Item target\release\barre.dll barre\bavarde.dll
           }
           cargo build --locked --release -p barre
           if ($LASTEXITCODE) { exit 1 }
@@ -110,6 +106,21 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      - name: Cinq démarrages de l'explorateur
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages4"
+          Stop-Process -Name explorer -Force; Start-Sleep 10
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          target\release\glassdesk.exe --essai-redemarrages
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages4\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 10
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
       - name: La version d'après prend la place
         if: matrix.partie == 'bureau' && !cancelled()
         timeout-minutes: 3
@@ -152,8 +163,13 @@ jobs:
           target\release\glassdesk.exe --essai-ecrans
           $c = $LASTEXITCODE
           Get-Content essai\reglages2\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
-          # Un échec ici se comprend en regardant ce que Windows annonce.
-          if ($c) { Stop-Process -Name explorer -Force; Start-Sleep 12; target\release\glassdesk.exe --essai-sonde "$pwd\barre\bavarde.dll" }
+          # Un échec ici se comprend avec une bibliothèque bavarde, qui note ce que Windows annonce.
+          if ($c) {
+            cargo build --locked --release -p barre --features essai
+            Copy-Item target\release\barre.dll barre\bavarde.dll
+            Stop-Process -Name explorer -Force; Start-Sleep 12
+            target\release\glassdesk.exe --essai-sonde "$pwd\barre\bavarde.dll"
+          }
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos

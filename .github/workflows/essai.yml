@@ -15,33 +15,67 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Trois machines à la fois pour PC ordinaire : ces parties ne dépendent pas l'une de l'autre.
         include:
-          - { nom: x64, os: windows-latest }
-          - { nom: arm, os: windows-11-arm }
-    name: essai (${{ matrix.nom }})
+          - { nom: x64, partie: bureau, os: windows-latest }
+          - { nom: x64, partie: installation, os: windows-latest }
+          - { nom: x64, partie: version, os: windows-latest }
+          - { nom: arm, partie: bureau, os: windows-11-arm }
+    name: essai (${{ matrix.nom }}-${{ matrix.partie }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
+      # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire. Ils s'installent pendant la compilation.
       - name: Outils vidéo de Windows
         if: matrix.nom == 'x64'
         shell: pwsh
-        # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire.
-        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
+        run: |
+          'Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded | Out-File "$PSScriptRoot\video.txt"; New-Item "$PSScriptRoot\video.fini"' | Set-Content "$env:RUNNER_TEMP\video.ps1"
+          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\video.ps1`"" -WindowStyle Hidden
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.partie }}
+          cache-on-failure: true
       - name: La partie qui habille la barre
         shell: pwsh
         run: |
+          if ("${{ matrix.partie }}" -eq "bureau") {
+            # La même, qui se fait passer pour la version d'après.
+            cargo build --locked --release -p barre --features suivante
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\barre.dll barre\suivante.dll
+          }
           cargo build --locked --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
-      - name: Essais du code
-        run: cargo test --locked --release --features essai -- --nocapture
       - name: Compiler
+        if: matrix.partie != 'version'
         run: cargo build --locked --release --features essai
+      # La version à donner : la même, sans les commandes d'essai.
+      - name: Version à installer
+        if: matrix.partie == 'version'
+        shell: pwsh
+        run: |
+          cargo test --locked --release --features essai --no-run
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force sortie | Out-Null
+          Copy-Item target\release\glassdesk.exe sortie\GlassDesk.exe
+          "taille : $([Math]::Round((Get-Item sortie\GlassDesk.exe).Length / 1MB, 1)) Mo"
+      - name: Outils vidéo prêts
+        if: matrix.nom == 'x64'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
+          Get-Content "$env:RUNNER_TEMP\video.txt"
+          if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) { "les outils vidéo manquent"; exit 1 }
+      - name: Essais du code
+        if: matrix.partie == 'version' || matrix.nom == 'arm'
+        run: cargo test --locked --release --features essai -- --nocapture
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
@@ -62,6 +96,7 @@ jobs:
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
       - name: Barre et fond d'écran
+        if: matrix.partie == 'bureau'
         timeout-minutes: 6
         shell: pwsh
         run: |
@@ -71,14 +106,27 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      - name: La version d'après prend la place
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages3"
+          target\release\glassdesk.exe --essai-suivante "$pwd\barre\suivante.dll"
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages3\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
       # Le deuxième écran d'Écho : un vrai écran pour Windows, sans rien de branché.
       - uses: actions/checkout@v4
-        if: matrix.nom == 'x64' && !cancelled()
+        if: matrix.nom == 'x64' && matrix.partie == 'bureau' && !cancelled()
         with:
           repository: hidzaoihgfr/echo
           path: echo
       - name: Deux écrans
-        if: matrix.nom == 'x64' && !cancelled()
+        if: matrix.nom == 'x64' && matrix.partie == 'bureau' && !cancelled()
         timeout-minutes: 6
         shell: pwsh
         env:
@@ -103,7 +151,7 @@ jobs:
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
-        if: always()
+        if: matrix.partie == 'bureau' && !cancelled()
         shell: pwsh
         run: |
           Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
@@ -111,28 +159,18 @@ jobs:
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
           }
       - name: Installation, icône, mise à jour, retrait
-        if: matrix.nom == 'x64' && !cancelled()
+        if: matrix.partie == 'installation'
         shell: pwsh
         run: .github\essai\installation.ps1
       - name: Par-dessus la version publiée
-        if: matrix.nom == 'x64' && !cancelled()
+        if: matrix.partie == 'version'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github\essai\succession.ps1
-      # La version à donner : la même, sans les commandes d'essai.
-      - name: Version à installer
-        if: matrix.nom == 'x64'
-        shell: pwsh
-        run: |
-          cargo build --locked --release
-          if ($LASTEXITCODE) { exit 1 }
-          New-Item -ItemType Directory -Force sortie | Out-Null
-          Copy-Item target\release\glassdesk.exe sortie\GlassDesk.exe
-          "taille : $([Math]::Round((Get-Item sortie\GlassDesk.exe).Length / 1MB, 1)) Mo"
+        run: .github\essai\succession.ps1 sortie\GlassDesk.exe
       # Un programme sans signature, qui s'installe et touche à la barre des tâches, peut inquiéter l'antivirus : autant le savoir ici.
       - name: Antivirus de Windows
-        if: matrix.nom == 'x64'
+        if: matrix.partie == 'version' && !cancelled()
         shell: pwsh
         run: |
           $av = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
@@ -146,7 +184,7 @@ jobs:
           }
           exit $mal
       - uses: actions/upload-artifact@v4
-        if: matrix.nom == 'x64'
+        if: matrix.partie == 'version'
         with:
           name: GlassDesk
           path: sortie/GlassDesk.exe

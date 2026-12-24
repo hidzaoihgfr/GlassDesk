@@ -23,6 +23,8 @@ pub enum Bar {
     Plain,
     Working,
     Dressed,
+    /// Une ancienne version la tient encore : elle est à relancer une fois.
+    Stale,
     Failed(String),
 }
 

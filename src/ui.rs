@@ -196,10 +196,6 @@ fn pill(ui: &mut Ui, text: &str, bright: bool, on: bool) -> bool {
 fn primary(ui: &mut Ui, text: &str, on: bool) -> bool {
     pill(ui, text, true, on)
 }
-fn plain(ui: &mut Ui, text: &str) -> bool {
-    pill(ui, text, false, true)
-}
-
 fn link(ui: &mut Ui, text: &str) -> bool {
     ui.add(egui::Label::new(RichText::new(text).color(SOFT).size(12.5).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -610,6 +606,7 @@ impl<'a> App<'a> {
                     String::new()
                 }
                 (Zone::Bar, _, Bar::Working) => "La barre se prépare…".into(),
+                (Zone::Bar, _, Bar::Stale) => "Ce nouvel aspect demande de relancer la barre, une seule fois.".into(),
                 (Zone::Bar, _, Bar::Plain) => "La barre de Windows, sans changement".into(),
                 (Zone::Bar, _, Bar::Dressed) => "Votre barre des tâches".into(),
                 (_, Status::Failed(e), _) => {
@@ -915,9 +912,9 @@ impl<'a> App<'a> {
         if self.rival.0 {
             ui.label(RichText::new("TranslucentTB est ouvert et change aussi la barre : fermez-le pour que GlassDesk soit seul.").color(WARN).size(13.5));
         }
-        if matches!(&*self.shared.bar.lock(), Bar::Failed(_)) {
+        if matches!(&*self.shared.bar.lock(), Bar::Failed(_) | Bar::Stale) {
             ui.horizontal(|ui| {
-                if plain(ui, "Relancer la barre") {
+                if primary(ui, "Relancer la barre", true) {
                     system::restart_explorer();
                 }
                 ui.label(soft("La barre disparaît quelques secondes, et vos dossiers ouverts se ferment."));

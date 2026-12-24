@@ -17,17 +17,23 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR};
 
 /// Le nom sous lequel l'explorateur demande cette bibliothèque. Le même est écrit dans `src/win/barre.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
-/// Fenêtre invisible qui reçoit les réglages. Son nom change si leur sens change.
+/// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
+#[cfg(not(feature = "suivante"))]
 const CLASS: PCWSTR = w!("GlassDeskBarre2");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre3");
 /// Nouveau réglage : l'aspect (premier octet) et le voile (deuxième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
 const GONE: u32 = WM_APP + 2;
+/// Une version plus récente de cette bibliothèque va prendre la place : Windows n'en accepte qu'une à la fois.
+const LEAVE: u32 = WM_APP + 3;
 
 #[derive(Clone, Copy, PartialEq)]
 struct State {
@@ -191,6 +197,22 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             LRESULT(0)
         }
+        LEAVE => {
+            LEFT.store(true, Ordering::Relaxed);
+            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: 0, veil: 0, owner: 0 };
+            apply_here();
+            // Gardés jusqu'à la fin de cette ligne : les libérer peut rappeler cette bibliothèque.
+            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.window), std::mem::take(&mut h.inside))).ok());
+            if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let all = Shared((service, watcher));
+                std::thread::spawn(move || {
+                    let all = all;
+                    let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
+                });
+            }
+            let _ = DestroyWindow(hwnd);
+            LRESULT(1)
+        }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -237,6 +259,9 @@ struct Watcher {
 
 impl Watcher_Impl {
     fn seen(&self, link: &ParentChildRelation, e: &VisualElement, gone: bool) {
+        if LEFT.load(Ordering::Relaxed) {
+            return;
+        }
         #[cfg(feature = "essai")]
         note(link, &e.Type.to_string(), &e.Name.to_string(), gone);
         // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
@@ -331,6 +356,10 @@ fn note(link: &ParentChildRelation, kind: &str, name: &str, gone: bool) {
 
 struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
+/// Elle a cédé sa place : ce que l'explorateur dessine encore ne la regarde plus.
+static LEFT: AtomicBool = AtomicBool::new(false);
+/// Le lien avec la barre, à rompre pour céder la place.
+static LINK: Mutex<Option<Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>>> = Mutex::new(None);
 
 #[implement(IObjectWithSite)]
 struct Entry;
@@ -346,6 +375,7 @@ impl IObjectWithSite_Impl for Entry_Impl {
                 *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, owner };
             }
         }
+        LEFT.store(false, Ordering::Relaxed);
         // Depuis un autre fil : appelée d'ici, cette fonction attendrait le fil qui l'attend.
         let all = Shared((service, tools));
         std::thread::spawn(move || {
@@ -354,9 +384,8 @@ impl IObjectWithSite_Impl for Entry_Impl {
             let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));
             }
-            // L'explorateur garde cette bibliothèque : rien n'est rendu.
-            std::mem::forget((service, w));
         });
         Ok(())
     }

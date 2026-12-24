@@ -103,6 +103,18 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
 }
 
+/// Une vraie souris, qui traverse la barre en partant de `from`, compté depuis le milieu de l'écran.
+fn sweep(from: i32, step: i32, times: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let to = |v: i32, m: i32| v * 65535 / m.max(1);
+    for x in 0..times {
+        let mi = MOUSEINPUT { dx: to(w / 2 + from + x * step, w), dy: to(h - 22, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() };
+        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32) };
+        pause(16);
+    }
+}
+
 /// Temps de processeur utilisé par GlassDesk, en pourcentage d'un cœur, et mémoire.
 fn load(over: Duration) -> f32 {
     let read = || unsafe {
@@ -228,6 +240,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let r = match what {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
+        "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
         "--essai-image" => args.first().context("fichier").and_then(|f| fonds::still(Path::new(f)).map(|i| println!("image {}x{}", i.width(), i.height()))),
         _ => Err(anyhow::anyhow!("essai inconnu")),
     };
@@ -237,6 +250,27 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let n = WRONG.load(Ordering::Relaxed);
     println!("échecs : {n}");
     n.min(100) as i32
+}
+
+/// Une version plus récente de la bibliothèque prend la place de celle-ci, sans relancer l'explorateur.
+fn next(library: &Path) -> Result<()> {
+    let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
+    shared.config.lock().look = Look::Island;
+    let desk = Desk::start(shared.clone());
+    let t = until(40, || *shared.bar.lock() == Bar::Dressed);
+    pause(1500);
+    check(t.is_some(), &format!("îlot en place en {t:?}"));
+    desk.close();
+    pause(800);
+    check(barre::give_way(), "l'ancienne bibliothèque accepte de partir");
+    pause(1500);
+    check(!barre::is_loaded(), "elle est partie");
+    barre::load(library, 3, 0)?;
+    let t = until(10, barre::is_next_loaded);
+    pause(1500);
+    check(t.is_some(), &format!("la suivante est en place en {t:?}"));
+    photo("31-suivante");
+    Ok(())
 }
 
 /// Avec l'écran virtuel d'Écho : deux barres, et un fond à chacun, animé partout.
@@ -294,6 +328,31 @@ fn screens() -> Result<()> {
     pause(3500);
     check(t.is_some(), &format!("de nouveau le même partout : {t:?}"));
     photo("25-les-deux");
+
+    // Un îlot sur chaque barre, et rien à côté des applications.
+    shared.config.lock().look = Look::Island;
+    desk.dress();
+    pause(2500);
+    let a = photo("26-deux-ilots");
+    for (class, name) in [(w!("Shell_TrayWnd"), "premier"), (w!("Shell_SecondaryTrayWnd"), "deuxième")] {
+        let (bar, above) = bar_of(&a, class);
+        check(apart(bar, above) < 34.0, &format!("îlot du {name} écran, rien à côté des applications : {bar:.0?}, au-dessus {above:.0?}"));
+        let mut r = RECT::default();
+        unsafe {
+            if let Ok(h) = FindWindowW(class, None) {
+                let _ = GetWindowRect(h, &mut r);
+            }
+        }
+        // Le liseré du haut : une ligne claire, bien plus courte que la barre.
+        let y = (r.top as f32 - left[1]) as u32 + 2;
+        let line: Vec<f32> = (r.left..r.right).filter_map(|x| {
+            let x = (x as f32 - left[0]) as u32;
+            let l = |y| a.get_pixel_checked(x, y).map(|p| p.0.iter().map(|v| *v as f32).sum::<f32>() / 3.0);
+            Some(l(y)? - l(y - 5)?)
+        }).collect();
+        let long = line.iter().filter(|v| **v > 18.0).count();
+        check(long > 120 && long < line.len() * 9 / 10, &format!("îlot du {name} écran : liseré de {long} points sur {}", line.len()));
+    }
     desk.close();
     Ok(())
 }
@@ -353,18 +412,31 @@ fn desk() -> Result<()> {
     check(apart(bar, above) < 34.0, &format!("îlot : rien à côté des applications : {bar:.0?}, au-dessus {above:.0?}"));
     let apps: Vec<_> = ["charmap.exe", "notepad.exe", "mspaint.exe"].iter().filter_map(|a| std::process::Command::new(a).spawn().ok()).collect();
     pause(4500);
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        // Une vraie souris, qui traverse la barre.
-        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        for x in 0..30 {
-            let to = |v: i32, m: i32| v * 65535 / m.max(1);
-            SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: to(w / 2 - 90 + x * 4, w), dy: to(h - 22, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() } } }], std::mem::size_of::<INPUT>() as i32);
-            pause(16);
-        }
-    }
+    sweep(-90, 4, 30);
     pause(700);
     photo("11-ilot-agrandi");
+    // Le halo, sans fond qui bouge derrière : la même barre, avec puis sans la souris.
+    shared.config.lock().choice = None;
+    desk.show();
+    pause(1500);
+    unsafe {
+        let _ = SetCursorPos(500, 300);
+    }
+    pause(1500);
+    let dark = photo("13-sans-souris");
+    sweep(-20, 2, 12);
+    pause(900);
+    let lit = photo("14-avec-souris");
+    let mean = |i: &image::RgbImage, x0: u32, x1: u32| {
+        // Tout en haut de l'îlot, au-dessus des icônes.
+        let y = i.height() - 45;
+        (x0..x1).map(|x| i.get_pixel(x, y).0.iter().map(|v| *v as f32).sum::<f32>() / 3.0).sum::<f32>() / (x1 - x0) as f32
+    };
+    let mid = lit.width() / 2;
+    let (near, before) = (mean(&lit, mid - 25, mid + 25), mean(&dark, mid - 25, mid + 25));
+    check(near > before + 4.0, &format!("halo sous la souris : {before:.0} puis {near:.0}"));
+    shared.config.lock().choice = Some(Choice::Scene("verre".into()));
+    desk.show();
     for mut a in apps {
         let _ = a.kill();
     }

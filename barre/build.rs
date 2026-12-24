@@ -26,6 +26,7 @@ Windows.Win32.System.Threading.WT_EXECUTEONLYONCE
 Windows.Win32.System.Threading.INFINITE
 Windows.Win32.UI.WindowsAndMessaging.CreateWindowExW
 Windows.Win32.UI.WindowsAndMessaging.DefWindowProcW
+Windows.Win32.UI.WindowsAndMessaging.DestroyWindow
 Windows.Win32.UI.WindowsAndMessaging.RegisterClassW
 Windows.Win32.UI.WindowsAndMessaging.PostMessageW
 Windows.Win32.UI.WindowsAndMessaging.HWND_MESSAGE

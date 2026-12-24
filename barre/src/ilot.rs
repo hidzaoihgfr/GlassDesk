@@ -93,7 +93,7 @@ impl Glass {
         fill(&body, &slope(&[(0.0, color(0.17, 255)), (0.55, color(0.055, 255)), (1.0, color(0.075, 255))])?.0.cast()?)?;
         stroke(&body, &slope(&[(0.0, color(0.46, 255)), (0.45, color(0.10, 255)), (1.0, color(0.24, 255))])?.0.cast()?, 1.0)?;
         // Le halo et le liseré éclairé, là où passe la souris.
-        let light = round(130.0, 80.0, &[(0.0, color(0.24, 255)), (0.42, color(0.08, 255)), (1.0, color(0.0, 255))])?;
+        let light = round(130.0, 80.0, &[(0.0, color(0.36, 255)), (0.42, color(0.12, 255)), (1.0, color(0.0, 255))])?;
         let edge = round(110.0, 90.0, &[(0.0, color(0.95, 255)), (0.35, color(0.45, 255)), (1.0, color(0.0, 255))])?;
         fill(&halo, &light.cast()?)?;
         stroke(&halo, &edge.cast()?, 1.4)?;
@@ -289,7 +289,8 @@ impl Island {
         let m = self.motion.get();
         let size = self.back.cast::<FrameworkElement>().and_then(|f| Ok((f.ActualWidth()?, f.ActualHeight()?)));
         let Ok((w, h)) = size else { return };
-        let (l, r) = (m.now.0 - SIDE, m.now.1 + SIDE);
+        // Une barre alignée à gauche, ou pleine, touche le bord de l'écran : l'arrondi doit rester visible.
+        let (l, r) = ((m.now.0 - SIDE).max(TOP), (m.now.1 + SIDE).min(w as f32 - TOP));
         let height = h as f32 - 2.0 * TOP;
         let _ = self.fill.SetMargin(Thickness { Left: l as f64, Top: TOP as f64, Right: (w - r as f64).max(0.0), Bottom: TOP as f64 });
         let _ = self.fill.SetRadiusX(ROUND as f64);

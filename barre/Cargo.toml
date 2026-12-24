@@ -20,3 +20,5 @@ windows-bindgen = "0.65"
 [features]
 # Note tout ce que contient la barre des tâches, pour les essais.
 essai = []
+# Se fait passer pour la version d'après, pour essayer le passage de l'une à l'autre.
+suivante = []

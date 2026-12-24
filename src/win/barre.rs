@@ -9,13 +9,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Les mêmes que dans `barre/src/lib.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
-const CLASS: PCWSTR = w!("GlassDeskBarre2");
+/// Chaque version de la bibliothèque, et l'aspect le plus récent qu'elle connaît. La première est celle livrée ici.
+const KNOWN: [(PCWSTR, u8); 2] = [(w!("GlassDeskBarre2"), 3), (w!("GlassDeskBarre1"), 2)];
 const SET: u32 = WM_APP + 1;
+const LEAVE: u32 = WM_APP + 3;
 
-/// Les fenêtres par lesquelles la barre reçoit ses réglages. Vide : la bibliothèque n'est pas encore chargée.
-fn doors() -> Vec<HWND> {
+/// Les fenêtres par lesquelles une version de la bibliothèque reçoit ses réglages. Vide : elle n'est pas chargée.
+fn doors(class: PCWSTR) -> Vec<HWND> {
     let (mut v, mut last) = (vec![], None);
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, CLASS, None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, class, None) } {
         if h.is_invalid() || v.contains(&h) {
             break;
         }
@@ -24,8 +26,17 @@ fn doors() -> Vec<HWND> {
     }
     v
 }
+/// La bibliothèque de cette version est-elle en place ?
 pub fn is_loaded() -> bool {
-    !doors().is_empty()
+    !doors(KNOWN[0].0).is_empty()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    Done,
+    /// Une ancienne bibliothèque tient la barre, et ne connaît pas cet aspect.
+    Old,
+    Missing,
 }
 
 /// Le programme qui dessine la barre des tâches. `None` : il est en train de démarrer.
@@ -38,16 +49,46 @@ pub fn explorer() -> Option<u32> {
     }
 }
 
-/// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre, 3 îlot ; `veil` : voile noir. `false` : pas encore chargée.
-pub fn set(look: u8, veil: u8) -> bool {
-    let doors = doors();
-    let pid = std::process::id() as isize;
-    for h in &doors {
-        unsafe {
-            let _ = SendMessageTimeoutW(*h, SET, WPARAM(look as usize | (veil as usize) << 8), LPARAM(pid), SMTO_ABORTIFHUNG, 2000, None);
+fn send(h: HWND, msg: u32, w: usize) -> bool {
+    let mut r = 0usize;
+    unsafe { SendMessageTimeoutW(h, msg, WPARAM(w), LPARAM(std::process::id() as isize), SMTO_ABORTIFHUNG, 2000, Some(&mut r)) };
+    r == 1
+}
+
+/// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre, 3 îlot ; `veil` : voile noir.
+pub fn set(look: u8, veil: u8) -> Reach {
+    let mut old = false;
+    for (class, most) in KNOWN {
+        let doors = doors(class);
+        if doors.is_empty() {
+            continue;
         }
+        // À défaut, une ancienne version montre au moins la barre transparente.
+        let known = look <= most;
+        for h in doors {
+            send(h, SET, if known { look } else { 1 } as usize | (veil as usize) << 8);
+        }
+        if known {
+            return Reach::Done;
+        }
+        old = true;
     }
-    !doors.is_empty()
+    if old { Reach::Old } else { Reach::Missing }
+}
+
+/// Demande aux anciennes versions de céder leur place. `true` : c'est fait.
+pub fn clear_old() -> bool {
+    KNOWN[1..].iter().flat_map(|(c, _)| doors(*c)).fold(true, |all, h| send(h, LEAVE, 0) && all)
+}
+
+/// Essais : fait partir la bibliothèque livrée ici, comme le ferait la version d'après.
+#[cfg(feature = "essai")]
+pub fn give_way() -> bool {
+    doors(KNOWN[0].0).into_iter().fold(true, |all, h| send(h, LEAVE, 0) && all)
+}
+#[cfg(feature = "essai")]
+pub fn is_next_loaded() -> bool {
+    !doors(w!("GlassDeskBarre3")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
@@ -61,11 +102,12 @@ pub fn load(library: &Path, look: u8, veil: u8) -> Result<()> {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
         let mut last = HRESULT(0);
-        // Chaque outil branché sur l'explorateur prend un numéro : on cherche le premier libre.
         for i in 1..=60 {
             let name = wide(&format!("VisualDiagConnection{i}"));
             last = f(PCWSTR(name.as_ptr()), pid, PCWSTR::null(), PCWSTR(path.as_ptr()), ID, PCWSTR(first.as_ptr()));
             if last != HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+                #[cfg(feature = "essai")]
+                println!("        branché sur {i} : {:#010x}", last.0);
                 break;
             }
         }
@@ -162,8 +204,11 @@ impl Drop for Keeper {
 fn say(shared: &Shared, b: Bar) {
     let mut now = shared.bar.lock();
     if *now != b {
-        if let Bar::Failed(e) = &b {
-            crate::journal!("barre des tâches : {e}");
+        match &b {
+            Bar::Dressed => crate::journal!("barre des tâches habillée"),
+            Bar::Stale => crate::journal!("barre des tâches : une ancienne version la tient, elle est à relancer"),
+            Bar::Failed(e) => crate::journal!("barre des tâches : {e}"),
+            _ => {}
         }
         *now = b;
         crate::ui::wake();
@@ -182,12 +227,21 @@ fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
         }, c.shade())
     };
     let calm = Duration::from_secs(4);
-    if set(look, veil) {
-        say(shared, if look == 0 { Bar::Plain } else { Bar::Dressed });
-        return calm;
-    }
+    let old = match set(look, veil) {
+        Reach::Done => {
+            say(shared, if look == 0 { Bar::Plain } else { Bar::Dressed });
+            return calm;
+        }
+        Reach::Old => true,
+        Reach::Missing => false,
+    };
     if look == 0 {
         say(shared, Bar::Plain);
+        return calm;
+    }
+    // La toute première version ne sait pas céder sa place : il faut relancer la barre, une fois.
+    if old && !clear_old() {
+        say(shared, Bar::Stale);
         return calm;
     }
     let Some(pid) = explorer() else {
@@ -218,7 +272,8 @@ fn step(shared: &Shared, tried: &mut Option<(u32, Instant, u32)>) -> Duration {
     let until = Instant::now() + Duration::from_secs(6);
     while r.is_ok() && Instant::now() < until {
         if is_loaded() {
-            crate::journal!("barre des tâches habillée");
+            // Relancée plus tard, elle aura droit à de nouveaux essais.
+            *tried = None;
             return Duration::ZERO;
         }
         std::thread::sleep(Duration::from_millis(100));

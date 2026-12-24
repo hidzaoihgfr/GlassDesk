@@ -99,8 +99,8 @@ fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
     };
     (mean(r.top + 6, r.bottom - 6), mean(r.top - 40, r.top - 8))
 }
-/// Largeur de ce qui a changé dans une barre entre deux photos, et largeur de cette barre.
-fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, usize) {
+/// Ce qui a changé dans une barre entre deux photos : son début, sa fin, et la largeur de cette barre.
+fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, usize, usize) {
     let mut r = RECT::default();
     unsafe {
         if let Ok(h) = FindWindowW(class, None) {
@@ -110,7 +110,9 @@ fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, u
     }
     // Le haut de la barre, au-dessus des icônes et de l'horloge.
     let other = |x: i32| (r.top + 2..r.top + 6).any(|y| a.get_pixel_checked(x as u32, y as u32).zip(b.get_pixel_checked(x as u32, y as u32)).is_some_and(|(p, q)| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 7)));
-    ((r.left..r.right).filter(|x| other(*x)).count(), (r.right - r.left) as usize)
+    let from = (r.left..r.right).find(|x| other(*x)).unwrap_or(r.left);
+    let to = (r.left..r.right).rev().find(|x| other(*x)).map_or(from, |x| x + 1);
+    ((from - r.left) as usize, (to - r.left) as usize, (r.right - r.left) as usize)
 }
 /// Photographie l'îlot tel qu'il est, puis la même barre transparente. Le fond d'écran doit être immobile.
 /// Renvoie la largeur de l'îlot de chaque barre.
@@ -126,8 +128,13 @@ fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) ->
     look(Look::Island);
     let one = |(class, who): &(PCWSTR, &str)| {
         let beside = apart(bar_of(&a, *class).0, bar_of(&b, *class).0);
-        let (wide, all) = changed(&a, &b, *class);
-        check(beside < 3.0 && wide > 120 && wide < all * 9 / 10, &format!("{who} : îlot de {wide} points sur {all}, et rien à côté ({beside:.1})"));
+        let (from, to, all) = changed(&a, &b, *class);
+        let wide = to - from;
+        // Windows centre ses icônes, du menu Démarrer à la dernière application : le verre doit être centré lui aussi.
+        // L'autre machine manque de place : ses icônes sont poussées vers la gauche.
+        let off = (from + to) as i32 / 2 - all as i32 / 2;
+        let whole = off.abs() <= 5 || cfg!(target_arch = "aarch64");
+        check(beside < 3.0 && wide > 120 && wide < all * 9 / 10 && whole, &format!("{who} : îlot de {from} à {to} sur {all}, décalé de {off}, et rien à côté ({beside:.1})"));
         wide
     };
     bars.iter().map(one).collect()

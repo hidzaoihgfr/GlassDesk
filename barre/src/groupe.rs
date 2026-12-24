@@ -12,18 +12,30 @@ pub fn is_app(i: &Item) -> bool {
     i.kind.ends_with("Button") && i.kind != "Taskbar.AugmentedEntryPointButton" && (8.0..480.0).contains(&(i.right - i.left))
 }
 
-/// Du premier au dernier bouton du plus grand groupe : un bouton isolé à l'autre bout de la barre n'en fait pas partie.
+/// Du premier au dernier bouton du plus grand groupe. Ce qui n'est pas un bouton peut relier deux voisins, comme la recherche
+/// entre le menu Démarrer et les applications, mais n'agrandit jamais le groupe.
 pub fn span(items: &[Item]) -> Option<(f32, f32)> {
-    let mut all: Vec<(f32, f32)> = items.iter().filter(|i| is_app(i)).map(|i| (i.left, i.right)).collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut groups: Vec<(f32, f32, usize)> = vec![];
-    for (l, r) in all {
-        match groups.last_mut() {
-            Some(g) if l - g.1 < 48.0 => (g.1, g.2) = (g.1.max(r), g.2 + 1),
-            _ => groups.push((l, r, 1)),
+    struct Group {
+        end: f32,
+        left: f32,
+        right: f32,
+        apps: usize,
+    }
+    let mut all: Vec<&Item> = items.iter().filter(|i| i.right - i.left < 480.0).collect();
+    all.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut groups: Vec<Group> = vec![];
+    for i in all {
+        if !groups.last().is_some_and(|g| i.left - g.end < 48.0) {
+            groups.push(Group { end: i.left, left: f32::MAX, right: f32::MIN, apps: 0 });
+        }
+        if let Some(g) = groups.last_mut() {
+            g.end = g.end.max(i.right);
+            if is_app(i) {
+                (g.left, g.right, g.apps) = (g.left.min(i.left), g.right.max(i.right), g.apps + 1);
+            }
         }
     }
-    groups.into_iter().rev().max_by_key(|g| g.2).map(|g| (g.0, g.1))
+    groups.into_iter().rev().filter(|g| g.apps > 0).max_by_key(|g| g.apps).map(|g| (g.left, g.right))
 }
 
 #[cfg(test)]
@@ -52,6 +64,20 @@ mod tests {
         assert_eq!(span(&v), Some((763.0, 1159.0)));
         v.push(at("Taskbar.SomethingButton", 1159.0, 761.0));
         assert_eq!(span(&v), Some((763.0, 1159.0)));
+        // Le même élément, à d'autres places possibles.
+        for (left, wide) in [(0.0, 1920.0), (1159.0, 224.0), (1696.0, 224.0), (700.0, 63.0)] {
+            let mut v = apps(763.0, 9);
+            v.push(at("Taskbar.TaskbarExtensionElement", left, wide));
+            assert_eq!(span(&v), Some((763.0, 1159.0)), "{left} {wide}");
+        }
+    }
+
+    /// Relevé sur un vrai Windows, avec la recherche en toutes lettres.
+    #[test]
+    fn goes_over_the_search_box() {
+        let mut v = vec![at("Taskbar.ExperienceToggleButton", 290.0, 45.0), at("Taskbar.TaskbarExtensionElement", 335.0, 224.0)];
+        v.extend(apps(559.0, 4));
+        assert_eq!(span(&v), Some((290.0, 735.0)));
     }
 
     #[test]

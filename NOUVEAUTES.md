@@ -1,5 +1,8 @@
 # Nouveautés
 
+## 0.3.2 | 2026-12-24
+- L'îlot de verre entoure aussi le menu Démarrer et la recherche, quand elle est affichée en toutes lettres.
+
 ## 0.3.1 | 2026-12-24
 - L'îlot de verre s'arrête bien après vos applications, sur tous vos écrans.
 

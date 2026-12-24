@@ -149,6 +149,22 @@ pub(crate) fn above(e: &UIElement, kind: &str) -> Result<UIElement> {
         }
     }
 }
+/// Le premier bouton visible à l'intérieur.
+fn button_in(e: &DependencyObject, depth: u32) -> Option<DependencyObject> {
+    for i in 0..VisualTreeHelper::GetChildrenCount(e).ok()? {
+        let c = VisualTreeHelper::GetChild(e, i).ok()?;
+        if c.cast::<UIElement>().and_then(|u| u.Visibility()) != Ok(Visibility::Visible) {
+            continue;
+        }
+        if class(&c).ends_with("Button") {
+            return Some(c);
+        }
+        if let Some(b) = depth.checked_sub(1).and_then(|d| button_in(&c, d)) {
+            return Some(b);
+        }
+    }
+    None
+}
 /// Le premier descendant qui porte ce nom.
 fn below(e: &DependencyObject, name: &str, depth: u32) -> Option<UIElement> {
     for i in 0..VisualTreeHelper::GetChildrenCount(e).ok()? {
@@ -242,20 +258,25 @@ impl Island {
     fn extent(&self) -> Option<(f32, f32)> {
         let icons: DependencyObject = self.icons()?.cast().ok()?;
         let wide = self.back.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).ok()? as f32;
+        // Sa place, s'il est visible. Une place gardée pour plus tard attend loin de l'écran.
+        let place = |c: &DependencyObject| -> Option<Item> {
+            let e = c.cast::<UIElement>().ok()?;
+            let w = c.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).unwrap_or(0.0) as f32;
+            if w < 8.0 || e.Visibility() != Ok(Visibility::Visible) {
+                return None;
+            }
+            let p = e.TransformToVisual(&self.back).and_then(|t| t.TransformPoint(Point { X: 0.0, Y: 0.0 })).ok()?;
+            (p.X >= -1.0 && p.X + w <= wide + 1.0).then(|| Item { kind: class(c), left: p.X, right: p.X + w })
+        };
         let mut items = vec![];
         for i in 0..VisualTreeHelper::GetChildrenCount(&icons).ok()? {
             let Ok(c) = VisualTreeHelper::GetChild(&icons, i) else { continue };
-            let Ok(e) = c.cast::<UIElement>() else { continue };
-            let w = c.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).unwrap_or(0.0) as f32;
-            if w < 8.0 || e.Visibility() != Ok(Visibility::Visible) {
-                continue;
+            let Some(item) = place(&c) else { continue };
+            // La recherche se cache dans un élément qui reste là même quand elle est masquée : c'est son bouton qui compte.
+            if !item.kind.ends_with("Button") {
+                items.extend(button_in(&c, 6).and_then(|b| place(&b)));
             }
-            // Une place gardée pour plus tard attend loin de l'écran.
-            let Ok(p) = e.TransformToVisual(&self.back).and_then(|t| t.TransformPoint(Point { X: 0.0, Y: 0.0 })) else { continue };
-            if p.X < -1.0 || p.X + w > wide + 1.0 {
-                continue;
-            }
-            items.push(Item { kind: class(&c), left: p.X, right: p.X + w });
+            items.push(item);
         }
         note(&items, wide);
         span(&items)

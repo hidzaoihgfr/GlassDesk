@@ -1,6 +1,7 @@
 //! Les fonds d'écran : les scènes livrées avec GlassDesk, et les fichiers ajoutés, choisis ou tout juste téléchargés.
 use crate::config::{store, Choice, Mine};
 use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -53,6 +54,23 @@ pub static SCENES: [Scene; 7] = [
 pub enum What {
     Scene(&'static Scene),
     File(PathBuf),
+}
+
+/// Quel fond sur quel écran.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Plan {
+    /// Celui des écrans qui n'en ont pas un à eux.
+    pub all: Option<What>,
+    /// `false` : seulement sur l'écran principal.
+    pub everywhere: bool,
+    pub own: HashMap<String, Option<What>>,
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Plan {
+    pub fn on(&self, screen: &str, main: bool) -> Option<What> {
+        self.own.get(screen).cloned().unwrap_or_else(|| self.all.clone().filter(|_| main || self.everywhere))
+    }
 }
 
 fn folder() -> PathBuf {
@@ -178,7 +196,7 @@ pub fn thumbnail(c: &Choice) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 pub fn still(file: &Path) -> Result<image::RgbImage> {
-    crate::win::fond::preview(file)
+    crate::win::images::preview(file)
 }
 #[cfg(not(windows))]
 pub fn still(file: &Path) -> Result<image::RgbImage> {

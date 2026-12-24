@@ -31,3 +31,29 @@ pub struct Shared {
     pub config: Mutex<Config>,
     pub bar: Mutex<Bar>,
 }
+
+/// Un écran, tel que la fenêtre le montre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub key: String,
+    pub name: String,
+    pub main: bool,
+    /// Celui d'Écho : un ordinateur portable.
+    pub echo: bool,
+    /// Gauche, haut, largeur, hauteur, en points.
+    pub at: [f32; 4],
+    /// Windows y montre-t-il une barre des tâches ?
+    pub bar: bool,
+}
+
+/// L'état de plusieurs écrans, résumé en un seul : le souci d'abord.
+pub fn sum(all: impl Iterator<Item = Status>) -> Status {
+    let rank = |s: &Status| match s {
+        Status::Failed(_) => 4,
+        Status::Playing => 3,
+        Status::Loading => 2,
+        Status::Paused(_) => 1,
+        Status::Off => 0,
+    };
+    all.max_by_key(rank).unwrap_or_default()
+}

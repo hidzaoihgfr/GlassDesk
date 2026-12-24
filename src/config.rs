@@ -1,6 +1,7 @@
 //! Les réglages, gardés sur ce PC.
-use crate::fonds::{self, What};
+use crate::fonds::{self, Plan};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Aspect de la barre des tâches.
@@ -34,7 +35,9 @@ pub struct Config {
     pub look: Look,
     /// Voile sombre derrière la barre, de 0 à 100.
     pub veil: u8,
+    /// Le fond de tous les écrans, sauf de ceux qui ont le leur. `None` : celui de Windows.
     pub choice: Option<Choice>,
+    pub own: HashMap<String, Option<Choice>>,
     pub mine: Vec<Mine>,
     pub everywhere: bool,
     /// On a déjà dit que GlassDesk reste près de l'horloge.
@@ -51,7 +54,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, choice: None, mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 
@@ -111,9 +114,39 @@ impl Config {
         }
     }
 
-    /// Le fond choisi, s'il est toujours là.
-    pub fn what(&self) -> Option<What> {
-        self.choice.as_ref().and_then(fonds::find)
+    /// Le fond choisi pour un écran.
+    pub fn on(&self, screen: &str, main: bool) -> Option<Choice> {
+        self.own.get(screen).cloned().unwrap_or_else(|| self.choice.clone().filter(|_| main || self.everywhere))
+    }
+
+    /// Choisit un fond, pour cet écran ou pour tous.
+    pub fn choose(&mut self, screen: Option<&str>, c: Option<Choice>) {
+        match screen {
+            Some(s) => drop(self.own.insert(s.into(), c)),
+            None => {
+                self.own.clear();
+                (self.choice, self.everywhere) = (c, true);
+            }
+        }
+        self.save();
+    }
+
+    /// Retire un fond ajouté, partout où il était montré.
+    pub fn drop_mine(&mut self, file: &str) {
+        let gone = Some(Choice::Mine(file.into()));
+        self.mine.retain(|m| m.file != file);
+        if self.choice == gone {
+            self.choice = None;
+        }
+        self.own.values_mut().filter(|c| **c == gone).for_each(|c| *c = None);
+        self.save();
+    }
+
+    /// Pour le moteur : quel fond sur quel écran, si les fichiers sont toujours là.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn plan(&self) -> Plan {
+        let find = |c: &Option<Choice>| c.as_ref().and_then(fonds::find);
+        Plan { all: find(&self.choice), everywhere: self.everywhere, own: self.own.iter().map(|(k, c)| (k.clone(), find(c))).collect() }
     }
 
     /// Voile de la barre, pour Windows : de 0 à 255.
@@ -161,6 +194,29 @@ mod tests {
         std::fs::write(&p, br#"{"look":"Glass","inconnu":3}"#).unwrap();
         assert_eq!(Config::from(p.clone()).look, Look::Glass);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn gives_each_screen_its_own() {
+        let (a, b, m) = (Choice::Scene("soie".into()), Choice::Scene("aurore".into()), Choice::Mine("film.mp4".into()));
+        let mut c = Config::default();
+        c.choose(None, Some(a.clone()));
+        assert_eq!((c.on("1", true), c.on("echo", false)), (Some(a.clone()), Some(a.clone())));
+        c.choose(Some("echo"), Some(m.clone()));
+        assert_eq!((c.on("1", true), c.on("echo", false)), (Some(a.clone()), Some(m)));
+        // Il survit à un aller-retour dans le fichier, comme un écran rendu à Windows.
+        c.choose(Some("1"), None);
+        let c2: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!((c2.on("1", true), c2.on("2", false), c2.own.len()), (None, Some(a), 2));
+        c.drop_mine("film.mp4");
+        assert_eq!(c.on("echo", false), None);
+        c.choose(None, Some(b.clone()));
+        assert_eq!((c.on("1", true), c.on("echo", false)), (Some(b.clone()), Some(b)));
+        // Réglage de la première version : seulement l'écran principal.
+        c.everywhere = false;
+        assert!(c.on("1", true).is_some() && c.on("echo", false).is_none());
+        let p = c.plan();
+        assert!(p.on("1", true).is_some() && p.on("echo", false).is_none());
     }
 
     #[test]

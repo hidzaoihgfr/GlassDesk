@@ -38,7 +38,7 @@ struct Ctx {
 static CTX: OnceLock<Ctx> = OnceLock::new();
 
 fn status(d: &Desk) -> &'static str {
-    match (d.status(), &*d.shared.bar.lock()) {
+    match (d.overall(), &*d.shared.bar.lock()) {
         (Status::Failed(_), _) | (_, Bar::Failed(_)) => "GlassDesk : un souci, ouvrez-le",
         (Status::Paused(_), _) => "GlassDesk : fond en pause",
         _ => "GlassDesk",
@@ -79,7 +79,7 @@ unsafe fn menu(hwnd: HWND, c: &Ctx) {
     add(1, "Ouvrir GlassDesk", false);
     let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
     add(2, "Barre des tâches transparente", clear);
-    if d.status() != Status::Off {
+    if d.overall() != Status::Off {
         add(3, "Fond d'écran en pause", d.held());
     }
     let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());

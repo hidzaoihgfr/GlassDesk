@@ -1,5 +1,5 @@
 //! La fenêtre de GlassDesk : un écran en miniature, où l'on clique sur ce qu'on veut changer, le fond ou la barre.
-use crate::app::{Bar, Shared, Status};
+use crate::app::{sum, Bar, Shared, Shown, Status};
 use crate::config::{Choice, Look, Mine};
 use crate::fonds::{self, SCENES};
 use crate::systeme::{self as system, Desk};
@@ -51,8 +51,12 @@ struct App<'a> {
     /// Rien n'a encore été touché : l'écran miniature explique à quoi il sert.
     new: bool,
     images: HashMap<String, Option<TextureHandle>>,
-    /// Le fond du bureau, en direct.
-    live: Option<(u64, TextureHandle)>,
+    /// Les écrans, et quand on les a comptés.
+    screens: (Vec<Shown>, Instant),
+    /// Celui dont on change le fond. `None` : tous.
+    target: Option<String>,
+    /// Le fond de chaque écran, en direct.
+    live: HashMap<String, (u64, TextureHandle)>,
     paper: Option<Receiver<egui::ColorImage>>,
     picking: Option<Receiver<Vec<PathBuf>>>,
     adding: Vec<Receiver<Result<Mine, String>>>,
@@ -309,7 +313,9 @@ impl<'a> App<'a> {
             shelf: if demo == "chercher" { Shelf::Find } else if demo == "moi" { Shelf::Mine } else { shelf },
             new: true,
             images: HashMap::new(),
-            live: None,
+            screens: (system::screens(), Instant::now()),
+            target: if demo == "echo" { Some("echo".into()) } else { None },
+            live: HashMap::new(),
             paper: Some(system::paper()),
             picking: None,
             adding: vec![],
@@ -327,16 +333,21 @@ impl<'a> App<'a> {
         }
     }
 
-    fn choice(&self) -> Option<Choice> {
-        self.shared.config.lock().choice.clone()
+    /// Les écrans dont on change le fond.
+    fn aimed(&self) -> impl Iterator<Item = &Shown> {
+        self.screens.0.iter().filter(|s| self.target.as_ref().is_none_or(|t| *t == s.key))
+    }
+
+    /// Le fond choisi pour ces écrans. `None` : ils n'ont pas tous le même.
+    fn choice(&self) -> Option<Option<Choice>> {
+        let c = self.shared.config.lock();
+        let mut all = self.aimed().map(|s| c.on(&s.key, s.main));
+        let first = all.next()?;
+        all.all(|x| x == first).then_some(first)
     }
 
     fn choose(&mut self, c: Option<Choice>) {
-        {
-            let mut s = self.shared.config.lock();
-            s.choice = c;
-            s.save();
-        }
+        self.shared.config.lock().choose(self.target.as_deref(), c);
         self.note = None;
         self.desk.show();
     }
@@ -355,27 +366,29 @@ impl<'a> App<'a> {
             .clone()
     }
 
-    /// Ce que montre l'écran miniature : le bureau en direct, sinon l'image du fond choisi, sinon celui de Windows.
-    fn view(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+    /// Ce que montre un écran miniature : le bureau en direct, sinon l'image du fond choisi, sinon celui de Windows.
+    fn view(&mut self, ctx: &egui::Context, screen: &Shown) -> Option<TextureHandle> {
         if let Some(i) = self.paper.as_ref().and_then(|r| r.try_recv().ok()) {
             self.images.insert("windows".into(), Some(ctx.load_texture("windows", i, egui::TextureOptions::LINEAR)));
             self.paper = None;
         }
-        let Some(c) = self.choice() else {
-            self.live = None;
+        let key = &screen.key;
+        let c = self.shared.config.lock().on(key, screen.main);
+        let Some(c) = c else {
+            self.live.remove(key);
             return self.images.get("windows").cloned().flatten();
         };
-        let seen = self.live.as_ref().map(|(n, _)| *n).unwrap_or(0);
-        if let Some((n, i)) = self.desk.mirror(seen) {
-            match &mut self.live {
+        let seen = self.live.get(key).map(|(n, _)| *n).unwrap_or(0);
+        if let Some((n, i)) = self.desk.mirror(key, seen) {
+            match self.live.get_mut(key) {
                 Some((k, t)) => {
                     *k = n;
                     t.set(i, egui::TextureOptions::LINEAR);
                 }
-                l => *l = Some((n, ctx.load_texture("direct", i, egui::TextureOptions::LINEAR))),
+                None => drop(self.live.insert(key.clone(), (n, ctx.load_texture(format!("direct {key}"), i, egui::TextureOptions::LINEAR)))),
             }
         }
-        match &self.live {
+        match self.live.get(key) {
             Some((_, t)) => Some(t.clone()),
             None => self.image(ctx, &c),
         }
@@ -438,51 +451,96 @@ impl<'a> App<'a> {
         if self.rival.1.elapsed() > Duration::from_secs(3) {
             self.rival = (system::rival(), Instant::now());
         }
+        if self.screens.1.elapsed() > Duration::from_secs(2) {
+            self.screens = (system::screens(), Instant::now());
+            // L'écran choisi vient d'être débranché.
+            if self.target.as_ref().is_some_and(|t| self.screens.0.len() < 2 || !self.screens.0.iter().any(|s| s.key == *t)) {
+                self.target = None;
+            }
+        }
     }
 
-    // ---------------- L'écran miniature ----------------
+    // ---------------- Les écrans miniatures ----------------
 
+    /// Tous les écrans, placés comme sur le vrai bureau.
     fn stage(&mut self, ui: &mut Ui) {
+        const GAP: f32 = 40.0;
+        let all = self.screens.0.clone();
+        if all.is_empty() {
+            return;
+        }
+        let [l, t, r, b] = all.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |m, s| [m[0].min(s.at[0]), m[1].min(s.at[1]), m[2].max(s.at[0] + s.at[2]), m[3].max(s.at[1] + s.at[3])]);
+        // Combien d'écrans tiennent entièrement à gauche, et au-dessus : autant d'espaces à laisser pour les cadres.
+        let before = |s: &Shown| (all.iter().filter(|o| o.at[0] + o.at[2] <= s.at[0] + 1.0).count() as f32, all.iter().filter(|o| o.at[1] + o.at[3] <= s.at[1] + 1.0).count() as f32);
+        let (cols, rows) = all.iter().map(before).fold((0.0f32, 0.0f32), |m, b| (m.0.max(b.0), m.1.max(b.1)));
+        let many = all.len() > 1;
+        let h = (ui.available_height() - if many { 372.0 } else { 330.0 }).clamp(170.0, 330.0);
+        let k = ((ui.available_width() - 60.0 - GAP * cols) / (r - l)).min((h - GAP * rows) / (b - t));
+        let (w, h) = ((r - l) * k + GAP * cols, (b - t) * k + GAP * rows);
+        let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + 40.0), Sense::hover());
+        let origin = pos2(place.center().x - w / 2.0, place.top() + 9.0);
+        for s in &all {
+            let (x, y) = before(s);
+            let view = Rect::from_min_size(origin + vec2((s.at[0] - l) * k + GAP * x, (s.at[1] - t) * k + GAP * y), vec2(s.at[2], s.at[3]) * k);
+            // Un écran posé sur un autre n'a pas de pied.
+            let free = !all.iter().any(|o| o.at[1] >= s.at[1] + s.at[3] - 1.0 && o.at[0] < s.at[0] + s.at[2] && o.at[0] + o.at[2] > s.at[0]);
+            self.one(ui, s, view, free, many);
+        }
+    }
+
+    fn one(&mut self, ui: &mut Ui, s: &Shown, view: Rect, foot: bool, many: bool) {
         let ctx = ui.ctx().clone();
-        let image = self.view(&ctx);
+        let image = self.view(&ctx, s);
         let (look, veil) = {
             let c = self.shared.config.lock();
             (c.look, c.veil)
         };
-        let shape = system::shape().clamp(1.4, 2.4);
-        let h = (ui.available_height() - 330.0).clamp(200.0, 330.0);
-        let w = (h * shape).min(ui.available_width() - 60.0);
-        let h = w / shape;
-        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + 40.0), Sense::hover());
-        let body = Rect::from_center_size(pos2(all.center().x, all.top() + h / 2.0 + 9.0), vec2(w + 18.0, h + 18.0));
+        let body = view.expand(9.0);
         let p = ui.painter().clone();
-        // Le pied.
         let c = body.center_bottom();
-        p.add(egui::Shape::convex_polygon(vec![c + vec2(-24.0, 0.0), c + vec2(24.0, 0.0), c + vec2(30.0, 17.0), c + vec2(-30.0, 17.0)], verre::white(0.055), Stroke::NONE));
-        let base = Rect::from_center_size(c + vec2(0.0, 19.0), vec2(118.0, 5.0));
-        p.rect_filled(base, 2.5, verre::white(0.10));
-        p.add(verre::rim(base, 2.5, 1.0));
+        if s.echo {
+            // Un portable : son clavier, vu de face.
+            let base = Rect::from_center_size(c + vec2(0.0, 7.0), vec2(body.width() + 34.0, 7.0));
+            p.rect_filled(base, CornerRadius { nw: 1, ne: 1, sw: 5, se: 5 }, verre::white(0.11));
+            p.add(verre::rim(base, 3.0, 1.0));
+            p.rect_filled(Rect::from_center_size(base.center_top() + vec2(0.0, 1.2), vec2(46.0, 2.4)), 1.2, verre::white(0.16));
+        } else if foot {
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(-24.0, 0.0), c + vec2(24.0, 0.0), c + vec2(30.0, 17.0), c + vec2(-30.0, 17.0)], verre::white(0.055), Stroke::NONE));
+            let base = Rect::from_center_size(c + vec2(0.0, 19.0), vec2(118.0, 5.0));
+            p.rect_filled(base, 2.5, verre::white(0.10));
+            p.add(verre::rim(base, 2.5, 1.0));
+        }
         p.extend(verre::panel(body, 20.0, 0.25));
-
-        let view = body.shrink(9.0);
         match &image {
             Some(t) => picture(&p, view, 12, t.id(), cover(t.resolution_vec2(), view)),
             None => drop(p.rect_filled(view, 12, Color32::from_rgb(17, 18, 22))),
         }
-        let bar = view.with_min_y(view.bottom() - (h * 0.085).max(20.0));
+        let bar = if s.bar { view.with_min_y(view.bottom() - (view.height() * 0.085).max(18.0)) } else { view.with_min_y(view.bottom()) };
         let wall = view.with_max_y(bar.top());
-        // Quelques icônes, comme sur un vrai bureau.
-        for i in 0..3 {
-            let at = view.min + vec2(17.0, 17.0 + 21.0 * i as f32);
-            p.rect_filled(Rect::from_center_size(at, vec2(10.0, 10.0)), 3, verre::white(0.62 - 0.14 * i as f32));
-            p.rect_filled(Rect::from_center_size(at + vec2(0.0, 8.5), vec2(12.0, 1.6)), 0.8, verre::white(0.40));
+        if s.main {
+            // Quelques icônes, comme sur un vrai bureau.
+            for i in 0..3 {
+                let at = view.min + vec2(17.0, 17.0 + 21.0 * i as f32);
+                p.rect_filled(Rect::from_center_size(at, vec2(10.0, 10.0)), 3, verre::white(0.62 - 0.14 * i as f32));
+                p.rect_filled(Rect::from_center_size(at + vec2(0.0, 8.5), vec2(12.0, 1.6)), 0.8, verre::white(0.40));
+            }
         }
-        let low = CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 };
-        small_bar(&p, bar, low, look, veil, Some(&system::clock()));
-
-        for (zone, r, radius, name) in [(Zone::Wall, wall, CornerRadius { nw: 11, ne: 11, sw: 4, se: 4 }, "Fond d'écran"), (Zone::Bar, bar, CornerRadius { nw: 4, ne: 4, sw: 11, se: 11 }, "Barre des tâches")] {
-            let resp = ui.interact(r, ui.scope_id().with(name), Sense::click());
-            let on = ctx.animate_bool(resp.id.with("choisi"), self.zone == zone);
+        if s.bar {
+            small_bar(&p, bar, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, look, veil, Some(&system::clock()));
+        }
+        let low = if s.bar { 4 } else { 11 };
+        for (zone, r, radius) in [(Zone::Wall, wall, CornerRadius { nw: 11, ne: 11, sw: low, se: low }), (Zone::Bar, bar, CornerRadius { nw: 4, ne: 4, sw: 11, se: 11 })] {
+            if r.height() < 4.0 {
+                continue;
+            }
+            let name = match zone {
+                Zone::Bar => "Barre des tâches",
+                _ if many => s.name.as_str(),
+                _ => "Fond d'écran",
+            };
+            let resp = ui.interact(r, ui.scope_id().with((&s.key, zone == Zone::Bar)), Sense::click());
+            let mine = self.zone == zone && (zone == Zone::Bar || self.target.as_ref().is_none_or(|t| *t == s.key));
+            let on = ctx.animate_bool(resp.id.with("choisi"), mine);
             let over = ctx.animate_bool(resp.id.with("dessus"), resp.hovered());
             let k = (on * 0.85).max(over * 0.55);
             if k > 0.01 {
@@ -490,8 +548,9 @@ impl<'a> App<'a> {
                 p.rect_filled(r.shrink(2.0), radius, verre::white(0.05 * over));
             }
             // Le nom de ce qu'on va changer, au survol ou à la première visite.
+            let room = zone == Zone::Wall || r.width() > 330.0;
             let say = over.max(if self.new { 1.0 } else { 0.0 });
-            if say > 0.01 {
+            if say > 0.01 && room {
                 let g = p.layout_no_wrap(name.into(), FontId::new(12.5, FontFamily::Name("gras".into())), TEXT.gamma_multiply(say));
                 let at = if zone == Zone::Wall { r.center() } else { pos2(r.left() + g.size().x / 2.0 + 22.0, r.center().y) };
                 if zone == Zone::Wall {
@@ -503,8 +562,30 @@ impl<'a> App<'a> {
             }
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 (self.zone, self.new) = (zone, false);
+                if zone == Zone::Wall && many {
+                    self.target = Some(s.key.clone());
+                }
             }
         }
+    }
+
+    /// Avec plusieurs écrans : lequel change ?
+    fn aim(&mut self, ui: &mut Ui) {
+        let all = self.screens.0.clone();
+        if all.len() < 2 || self.zone != Zone::Wall {
+            return;
+        }
+        let names: Vec<(Option<String>, &str)> = std::iter::once((None, if all.len() == 2 { "Les deux" } else { "Tous" })).chain(all.iter().map(|s| (Some(s.key.clone()), s.name.as_str()))).collect();
+        let wide: f32 = names.iter().map(|(_, n)| ui.painter().layout_no_wrap(n.to_string(), FontId::new(13.5, FontFamily::Name("gras".into())), TEXT).size().x + 30.0).sum();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
+            for (k, n) in names {
+                if chip(ui, n, self.target == k) {
+                    (self.target, self.new) = (k, false);
+                }
+            }
+        });
     }
 
     /// Une phrase sous l'écran : ce qui est montré, et ce qui ne va pas.
@@ -514,9 +595,9 @@ impl<'a> App<'a> {
             wrong = Some(n.clone());
             String::new()
         } else if self.new {
-            "Cliquez sur l'écran ou sur sa barre pour choisir quoi changer.".into()
+            if self.screens.0.len() > 1 { "Cliquez sur un écran pour lui choisir un fond, ou sur une barre pour la changer." } else { "Cliquez sur l'écran ou sur sa barre pour choisir quoi changer." }.into()
         } else {
-            match (self.zone, self.desk.status(), self.shared.bar.lock().clone()) {
+            match (self.zone, sum(self.aimed().map(|s| self.desk.status(&s.key))), self.shared.bar.lock().clone()) {
                 (Zone::Bar, _, Bar::Failed(e)) => {
                     wrong = Some(format!("La barre n'a pas pu être changée : {e}"));
                     String::new()
@@ -545,8 +626,9 @@ impl<'a> App<'a> {
     }
 
     fn name(&self) -> String {
+        let Some(now) = self.choice() else { return "Un fond différent sur chaque écran".into() };
         let c = self.shared.config.lock();
-        match &c.choice {
+        match &now {
             None => "Le fond de Windows".into(),
             Some(Choice::Scene(id)) => SCENES.iter().find(|s| s.id == id).map(|s| s.name.to_string()).unwrap_or_default(),
             Some(Choice::Mine(f)) => c.mine.iter().find(|m| m.file == *f).map(|m| m.name.clone()).unwrap_or_default(),
@@ -558,7 +640,7 @@ impl<'a> App<'a> {
     /// La vignette d'un fond, et son nom.
     fn tile(&mut self, ui: &mut Ui, w: f32, c: Option<&Choice>, name: &str) -> (Response, Rect) {
         let ctx = ui.ctx().clone();
-        let on = self.choice().as_ref() == c;
+        let on = self.choice().is_some_and(|now| now.as_ref() == c);
         let key = c.map(|c| {
             self.image(&ctx, c);
             format!("{c:?}")
@@ -739,7 +821,6 @@ impl<'a> App<'a> {
         for m in all {
             let c = Choice::Mine(m.file.clone());
             let sure = self.asking.as_ref().is_some_and(|(f, _)| *f == m.file);
-            let on = self.choice().as_ref() == Some(&c);
             let name = if sure { "Cliquez encore pour retirer".to_string() } else { m.name.clone() };
             let (resp, r) = self.tile(ui, w, Some(&c), &name);
             // La croix, seulement au survol.
@@ -756,14 +837,8 @@ impl<'a> App<'a> {
             if x.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 if sure {
                     self.asking = None;
-                    {
-                        let mut s = self.shared.config.lock();
-                        s.mine.retain(|k| k.file != m.file);
-                        s.save();
-                    }
-                    if on {
-                        self.choose(None);
-                    }
+                    self.shared.config.lock().drop_mine(&m.file);
+                    self.desk.show();
                     fonds::remove(&m);
                 } else {
                     self.asking = Some((m.file.clone(), Instant::now()));
@@ -778,7 +853,8 @@ impl<'a> App<'a> {
 
     fn bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let image = self.view(&ctx);
+        let main = self.screens.0.first().cloned();
+        let image = main.and_then(|s| self.view(&ctx, &s));
         let (mut look, mut veil) = {
             let c = self.shared.config.lock();
             (c.look, c.veil)
@@ -850,16 +926,6 @@ impl<'a> App<'a> {
             if let Err(e) = system::set_starts(self.starts) {
                 self.note = Some(format!("{e:#}"));
                 self.starts = system::starts();
-            }
-        }
-        if system::screens() > 1 {
-            let mut all = self.shared.config.lock().everywhere;
-            if switch(ui, &mut all, "Le fond sur tous les écrans", "Sur l'écran d'Écho, l'image reste fixe pour ne pas ralentir le réseau") {
-                let mut c = self.shared.config.lock();
-                c.everywhere = all;
-                c.save();
-                drop(c);
-                self.desk.everywhere();
             }
         }
         ui.label(soft("Le fond s'arrête tout seul pendant un jeu, ou quand vos fenêtres le cachent."));
@@ -946,6 +1012,7 @@ impl eframe::App for App<'_> {
                 });
             });
             self.stage(ui);
+            self.aim(ui);
             self.line(ui);
             // Tout le reste de la fenêtre : ce que l'on peut changer.
             let r = ui.available_rect_before_wrap();

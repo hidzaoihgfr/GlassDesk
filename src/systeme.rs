@@ -6,9 +6,9 @@ pub use self::real::*;
 
 #[cfg(windows)]
 mod real {
-    use crate::app::{Shared, Status};
+    use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, fond, veille, wide};
+    use crate::win::{barre, depot, ecrans, fond, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -16,6 +16,7 @@ mod real {
     use std::sync::mpsc::{channel, Receiver};
     use std::sync::Arc;
     use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::*;
@@ -33,18 +34,13 @@ mod real {
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
             let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), held: AtomicBool::new(false), shared };
-            d.everywhere();
             d.show();
             Arc::new(d)
         }
-        /// Montre le fond choisi dans les réglages.
+        /// Montre les fonds choisis dans les réglages.
         pub fn show(&self) {
-            let w = self.shared.config.lock().what();
-            self.fond.order(fond::Order::Show(w));
-        }
-        pub fn everywhere(&self) {
-            let on = self.shared.config.lock().everywhere;
-            self.fond.order(fond::Order::Everywhere(on));
+            let p = self.shared.config.lock().plan();
+            self.fond.order(fond::Order::Show(p));
         }
         /// Applique l'aspect de la barre choisi dans les réglages.
         pub fn dress(&self) {
@@ -64,16 +60,49 @@ mod real {
         pub fn held(&self) -> bool {
             self.held.load(Ordering::Relaxed)
         }
-        pub fn status(&self) -> Status {
-            self.fond.status.lock().clone()
+        /// Où en est un écran.
+        pub fn status(&self, screen: &str) -> Status {
+            self.fond.board.status.lock().get(screen).cloned().unwrap_or_default()
+        }
+        /// Où en est l'ensemble.
+        pub fn overall(&self) -> Status {
+            sum(self.fond.board.status.lock().values().cloned())
         }
 
-        /// Le fond du bureau en petit, s'il a changé depuis cette image.
-        pub fn mirror(&self, seen: u64) -> Option<(u64, eframe::egui::ColorImage)> {
-            let m = self.fond.mirror.image.lock();
-            let (n, size, b) = m.as_ref().filter(|(n, ..)| *n != seen)?;
+        /// Le fond d'un écran en petit, s'il a changé depuis cette image.
+        pub fn mirror(&self, screen: &str, seen: u64) -> Option<(u64, eframe::egui::ColorImage)> {
+            let all = self.fond.board.images.lock();
+            let (n, size, b) = all.get(screen).filter(|(n, ..)| *n != seen)?;
             Some((*n, eframe::egui::ColorImage::from_rgba_unmultiplied(*size, b)))
         }
+    }
+
+    /// Les écrans branchés, et ceux où Windows montre une barre des tâches.
+    pub fn screens() -> Vec<Shown> {
+        let mut bars = vec![];
+        unsafe {
+            let mut last = None;
+            while let Ok(h) = FindWindowExW(None, last, w!("Shell_SecondaryTrayWnd"), None) {
+                if h.is_invalid() || bars.len() > 8 {
+                    break;
+                }
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                bars.push(((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+                last = Some(h);
+            }
+        }
+        ecrans::all()
+            .into_iter()
+            .map(|e| Shown {
+                bar: e.main || bars.iter().any(|(x, y)| (e.all.left..e.all.right).contains(x) && (e.all.top..e.all.bottom).contains(y)),
+                at: [e.all.left, e.all.top, e.all.right - e.all.left, e.all.bottom - e.all.top].map(|v| v as f32),
+                key: e.key,
+                name: e.name,
+                main: e.main,
+                echo: e.echo,
+            })
+            .collect()
     }
 
     pub fn starts() -> bool {
@@ -87,14 +116,6 @@ mod real {
     }
     pub fn restart_explorer() {
         barre::restart_explorer()
-    }
-    pub fn screens() -> usize {
-        unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as usize
-    }
-
-    /// Forme de l'écran principal : largeur sur hauteur.
-    pub fn shape() -> f32 {
-        unsafe { GetSystemMetrics(SM_CXSCREEN).max(1) as f32 / GetSystemMetrics(SM_CYSCREEN).max(1) as f32 }
     }
     pub fn clock() -> String {
         let t = unsafe { GetLocalTime() };
@@ -180,7 +201,7 @@ mod real {
 
 #[cfg(not(windows))]
 mod none {
-    use crate::app::{Bar, Shared, Status};
+    use crate::app::{Bar, Shared, Shown, Status};
     use anyhow::Result;
     use std::path::PathBuf;
     use std::sync::mpsc::{channel, Receiver};
@@ -195,12 +216,11 @@ mod none {
             Arc::new(Desk { shared })
         }
         pub fn show(&self) {}
-        pub fn everywhere(&self) {}
         pub fn dress(&self) {}
-        pub fn status(&self) -> Status {
-            if self.shared.config.lock().choice.is_none() { Status::Off } else { Status::Playing }
+        pub fn status(&self, screen: &str) -> Status {
+            if self.shared.config.lock().on(screen, true).is_none() { Status::Off } else { Status::Playing }
         }
-        pub fn mirror(&self, _: u64) -> Option<(u64, eframe::egui::ColorImage)> {
+        pub fn mirror(&self, _: &str, _: u64) -> Option<(u64, eframe::egui::ColorImage)> {
             None
         }
     }
@@ -214,11 +234,13 @@ mod none {
         std::env::var_os("GLASSDESK_RIVAL").is_some()
     }
     pub fn restart_explorer() {}
-    pub fn screens() -> usize {
-        2
-    }
-    pub fn shape() -> f32 {
-        16.0 / 9.0
+    pub fn screens() -> Vec<Shown> {
+        let one = |key: &str, name: &str, main, at| Shown { key: key.into(), name: name.into(), main, echo: !main, at, bar: true };
+        let mut v = vec![one("1", "Écran principal", true, [0.0, 0.0, 1920.0, 1080.0])];
+        if std::env::var_os("GLASSDESK_ECRANS").is_some() {
+            v.push(one("echo", "Écran d'Écho", false, [1920.0, 0.0, 1920.0, 1080.0]));
+        }
+        v
     }
     pub fn clock() -> String {
         "12:45".into()

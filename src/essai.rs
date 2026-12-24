@@ -239,45 +239,61 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     n.min(100) as i32
 }
 
-/// Avec l'écran virtuel d'Écho : deux barres, deux fonds, et celui d'Écho reste fixe.
+/// Avec l'écran virtuel d'Écho : deux barres, et un fond à chacun, animé partout.
 fn screens() -> Result<()> {
-    let n = unsafe { GetSystemMetrics(SM_CMONITORS) };
-    check(n == 2, &format!("{n} écrans"));
+    let all = crate::systeme::screens();
+    all.iter().for_each(|s| println!("        {} {:?} barre : {} clé : {}", s.name, s.at, s.bar, s.key.len()));
+    check(all.len() == 2 && all[0].main && all[1].echo && all.iter().all(|s| s.bar), &format!("{} écrans, dont celui d'Écho, chacun avec sa barre", all.len()));
     let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
     {
         let mut c = shared.config.lock();
-        (c.look, c.choice) = (Look::Clear, Some(Choice::Scene("aurore".into())));
+        c.look = Look::Clear;
+        c.choose(None, Some(Choice::Scene("aurore".into())));
     }
     let desk = Desk::start(shared.clone());
-    let t = until(40, || *shared.bar.lock() == Bar::Dressed && desk.status() == Status::Playing);
+    let drawn = |k: &str| desk.fond.board.drawn.lock().get(k).copied().unwrap_or(0);
+    let t = until(40, || *shared.bar.lock() == Bar::Dressed && all.iter().all(|s| desk.status(&s.key) == Status::Playing));
     // Le temps que le fondu finisse, même sans carte graphique.
-    pause(7000);
+    pause(6000);
     let a = photo("21-deux-ecrans");
-    check(t.is_some() && desk.fond.counts.screens.load(Ordering::Relaxed) == 2, &format!("fond sur les deux écrans en {t:?}"));
+    check(t.is_some(), &format!("le même fond sur les deux écrans en {t:?}"));
     for (class, name) in [(w!("Shell_TrayWnd"), "premier"), (w!("Shell_SecondaryTrayWnd"), "deuxième")] {
         let (bar, above) = bar_of(&a, class);
         check(apart(bar, above) < 30.0, &format!("{name} écran, on voit à travers la barre : {bar:.0?}, au-dessus {above:.0?}"));
     }
-    pause(2500);
-    let b = photo("22-deux-ecrans-plus-tard");
-    // Où l'image a-t-elle bougé ? Partout sur le premier, nulle part sur celui d'Écho.
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32) };
-    let left = -unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) } as u32;
-    let mut moved = [0u32; 2];
-    for (x, y, p) in a.enumerate_pixels() {
-        let first = x >= left && x < left + w;
-        // Sans les barres, dont l'horloge avance.
-        if y + 60 < if first { h } else { a.height() } && b.get_pixel_checked(x, y).is_some_and(|q| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 6)) {
-            moved[if first { 0 } else { 1 }] += 1;
-        }
+
+    // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
+    shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));
+    desk.show();
+    pause(7000);
+    let a = photo("22-un-fond-chacun");
+    let before = all.iter().map(|s| drawn(&s.key)).collect::<Vec<_>>();
+    pause(3000);
+    let b = photo("23-un-peu-plus-tard");
+    let left = unsafe { [GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)] }.map(|v| v as f32);
+    for (i, s) in all.iter().enumerate() {
+        let [x, y, w, h] = [s.at[0] - left[0], s.at[1] - left[1], s.at[2], s.at[3]].map(|v| v as u32);
+        // Sans la barre, dont l'horloge avance.
+        let moved = (y..y + h - 60).step_by(2).flat_map(|y| (x..x + w).step_by(2).map(move |x| (x, y))).filter(|(x, y)| a.get_pixel_checked(*x, *y).zip(b.get_pixel_checked(*x, *y)).is_some_and(|(p, q)| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 5))).count();
+        let n = drawn(&s.key) - before[i];
+        check(moved > 500 && n > 3, &format!("{} : {n} images en 3 secondes, {moved} points ont bougé, {:?}", s.name, desk.status(&s.key)));
     }
-    check(moved[0] > 2000 && moved[1] == 0, &format!("points qui ont bougé : {} sur le premier écran, {} sur celui d'Écho", moved[0], moved[1]));
-    shared.config.lock().everywhere = false;
-    desk.everywhere();
-    let t = until(5, || desk.fond.counts.screens.load(Ordering::Relaxed) == 1);
-    check(t.is_some(), "seulement sur le premier écran, quand on le demande");
+
+    // Le fond de Windows sur le premier seulement, puis le même partout.
+    shared.config.lock().choose(Some(&all[0].key), None);
+    desk.show();
+    let t = until(5, || desk.status(&all[0].key) == Status::Off);
+    pause(1500);
+    let n = drawn(&all[0].key);
     pause(1200);
-    photo("23-un-seul-fond");
+    check(t.is_some() && drawn(&all[0].key) == n && desk.status(&all[1].key) == Status::Playing, "le premier écran retrouve le fond de Windows, l'autre garde le sien");
+    photo("24-un-seul");
+    shared.config.lock().choose(None, Some(Choice::Scene("verre".into())));
+    desk.show();
+    let t = until(8, || all.iter().all(|s| desk.status(&s.key) == Status::Playing));
+    pause(3500);
+    check(t.is_some(), &format!("de nouveau le même partout : {t:?}"));
+    photo("25-les-deux");
     desk.close();
     Ok(())
 }
@@ -296,7 +312,7 @@ fn desk() -> Result<()> {
     let desk = Desk::start(shared.clone());
     let (tell, _orders) = channel();
     let zone = win::zone::Zone::start(desk.clone(), tell)?;
-    let images = || desk.fond.counts.images.load(Ordering::Relaxed);
+    let images = || desk.fond.board.drawn.lock().values().sum::<u64>();
     let rate = |ms: u64| {
         let (a, t) = (images(), Instant::now());
         pause(ms);
@@ -310,8 +326,8 @@ fn desk() -> Result<()> {
     // La barre et le fond se mettent en place.
     let t = until(40, || *shared.bar.lock() == Bar::Dressed);
     check(t.is_some(), &format!("barre habillée en {t:?} : {:?}", shared.bar.lock()));
-    let t = until(15, || desk.status() == Status::Playing);
-    check(t.is_some(), &format!("fond montré en {t:?} : {:?}", desk.status()));
+    let t = until(15, || desk.overall() == Status::Playing);
+    check(t.is_some(), &format!("fond montré en {t:?} : {:?}", desk.overall()));
     pause(5000);
     let i = photo("2-route-transparente");
     let (bar, above) = bar_and_above(&i);
@@ -336,7 +352,7 @@ fn desk() -> Result<()> {
         choose(Choice::Scene(s.id.into()));
         pause(1300);
         let r = rate(1200);
-        check(desk.status() == Status::Playing && r > 1.0, &format!("scène {} : {r:.0} images par seconde", s.name));
+        check(desk.overall() == Status::Playing && r > 1.0, &format!("scène {} : {r:.0} images par seconde", s.name));
     }
     photo("4-ondes");
 
@@ -348,29 +364,29 @@ fn desk() -> Result<()> {
     let m = fonds::add(&files[0])?;
     std::fs::remove_file(&files[0])?;
     choose(Choice::Mine(m.file.clone()));
-    let t = until(8, || desk.status() == Status::Playing && images() > 0);
+    let t = until(8, || desk.overall() == Status::Playing && images() > 0);
     pause(1000);
     let r = rate(1500);
-    check(t.is_some() && r > 15.0, &format!("vidéo : {r:.0} images par seconde, {:?}", desk.status()));
+    check(t.is_some() && r > 15.0, &format!("vidéo : {r:.0} images par seconde, {:?}", desk.overall()));
     photo("5-video");
     // Trois secondes de film : elle a recommencé au moins une fois.
     pause(3500);
     let r = rate(1000);
-    check(desk.status() == Status::Playing && r > 15.0, &format!("la vidéo recommence : {r:.0} images par seconde"));
+    check(desk.overall() == Status::Playing && r > 15.0, &format!("la vidéo recommence : {r:.0} images par seconde"));
 
     // Un jeu en plein écran : tout s'arrête, puis reprend.
     let game = Cover::open(true);
-    let t = until(4, || matches!(desk.status(), Status::Paused(_)));
+    let t = until(4, || matches!(desk.overall(), Status::Paused(_)));
     pause(300);
     let (r, cpu) = (rate(800), load(Duration::from_millis(1500)));
-    check(t.is_some() && r == 0.0, &format!("jeu en plein écran : {:?} en {t:?}, {r:.0} image, {cpu:.1} % d'un cœur", desk.status()));
+    check(t.is_some() && r == 0.0, &format!("jeu en plein écran : {:?} en {t:?}, {r:.0} image, {cpu:.1} % d'un cœur", desk.overall()));
     drop(game);
-    let t = until(4, || desk.status() == Status::Playing);
+    let t = until(4, || desk.overall() == Status::Playing);
     let r = rate(800);
     check(t.is_some() && r > 15.0, &format!("le jeu se ferme : reprise en {t:?}, {r:.0} images par seconde"));
     let large = Cover::open(false);
-    let t = until(4, || desk.status() == Status::Paused("vos fenêtres le cachent"));
-    check(t.is_some(), &format!("fenêtre agrandie : {:?}", desk.status()));
+    let t = until(4, || desk.overall() == Status::Paused("vos fenêtres le cachent"));
+    check(t.is_some(), &format!("fenêtre agrandie : {:?}", desk.overall()));
     photo("6-fenetre-agrandie");
     drop(large);
 
@@ -384,7 +400,7 @@ fn desk() -> Result<()> {
     choose(Choice::Mine(fonds::add(&files[2])?.file));
     pause(2200);
     let (r, cpu) = (rate(800), load(Duration::from_millis(1500)));
-    check(desk.status() == Status::Playing && r == 0.0, &format!("image fixe : {r:.0} image par seconde, {cpu:.1} % d'un cœur"));
+    check(desk.overall() == Status::Playing && r == 0.0, &format!("image fixe : {r:.0} image par seconde, {cpu:.1} % d'un cœur"));
     photo("7-image");
 
     // Un fichier illisible est refusé, et le bureau revient.
@@ -393,12 +409,12 @@ fn desk() -> Result<()> {
     std::fs::create_dir_all(d.join("fonds"))?;
     std::fs::copy(&files[3], d.join("fonds").join("faux.mp4"))?;
     choose(Choice::Mine("faux.mp4".into()));
-    let t = until(8, || matches!(desk.status(), Status::Failed(_)));
-    check(t.is_some(), &format!("film abîmé : {:?}", desk.status()));
+    let t = until(8, || matches!(desk.overall(), Status::Failed(_)));
+    check(t.is_some(), &format!("film abîmé : {:?}", desk.overall()));
 
     // L'explorateur redémarre : tout revient tout seul.
     choose(Choice::Scene("aurore".into()));
-    until(5, || desk.status() == Status::Playing);
+    until(5, || desk.overall() == Status::Playing);
     let old = barre::explorer();
     barre::restart_explorer();
     let t = until(20, || barre::explorer().is_some_and(|p| Some(p) != old));
@@ -409,7 +425,7 @@ fn desk() -> Result<()> {
     let r = rate(2000);
     let i = photo("8-explorateur-relance");
     let (bar, above) = bar_and_above(&i);
-    check(r > 1.0 && desk.status() == Status::Playing, &format!("le fond revient : {r:.0} images par seconde, {:?}", desk.status()));
+    check(r > 1.0 && desk.overall() == Status::Playing, &format!("le fond revient : {r:.0} images par seconde, {:?}", desk.overall()));
     check(apart(bar, above) < 34.0, &format!("on voit à travers la barre : {bar:.0?}, au-dessus {above:.0?}"));
 
     // Au revoir : Windows redevient comme avant.

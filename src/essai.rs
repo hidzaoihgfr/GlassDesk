@@ -113,7 +113,8 @@ fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, u
     ((r.left..r.right).filter(|x| other(*x)).count(), (r.right - r.left) as usize)
 }
 /// Photographie l'îlot tel qu'il est, puis la même barre transparente. Le fond d'écran doit être immobile.
-fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) {
+/// Renvoie la largeur de l'îlot de chaque barre.
+fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) -> Vec<usize> {
     let look = |l| {
         shared.config.lock().look = l;
         desk.dress();
@@ -123,11 +124,13 @@ fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) {
     look(Look::Clear);
     let a = screen();
     look(Look::Island);
-    for (class, who) in bars {
+    let one = |(class, who): &(PCWSTR, &str)| {
         let beside = apart(bar_of(&a, *class).0, bar_of(&b, *class).0);
         let (wide, all) = changed(&a, &b, *class);
         check(beside < 3.0 && wide > 120 && wide < all * 9 / 10, &format!("{who} : îlot de {wide} points sur {all}, et rien à côté ({beside:.1})"));
-    }
+        wide
+    };
+    bars.iter().map(one).collect()
 }
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
@@ -509,20 +512,19 @@ fn desk() -> Result<()> {
     };
     let [a, b, c] = [&dark, &lit, &gone].map(near);
     check(b > a + 12.0 && (c - a).abs() < 3.0, &format!("halo sous la souris : {a:.0}, puis {b:.0}, et {c:.0} quand elle s'en va"));
-    islands(&shared, &desk, "15-ilot-seul", &[(w!("Shell_TrayWnd"), "avec trois applications de plus")]);
-    let wide = |i: &image::RgbImage, j: &image::RgbImage| changed(i, j, w!("Shell_TrayWnd")).0;
+    let main = |who| [(w!("Shell_TrayWnd"), who)];
+    let before = islands(&shared, &desk, "15-ilot-seul", &main("avec des applications de plus"))[0];
     for mut a in apps {
         let _ = a.kill();
     }
     let _ = std::process::Command::new("taskkill").args(["/f", "/im", "Notepad.exe", "/im", "mspaint.exe", "/im", "charmap.exe"]).output();
     pause(2500);
-    let small = photo("12-ilot-reduit");
+    let after = islands(&shared, &desk, "12-ilot-suit", &main("une fois fermées"))[0];
+    // Sur ARM, la place libérée sert à Windows pour déplier sa zone de recherche : l'îlot la suit.
+    let follows = after + 60 < before || cfg!(target_arch = "aarch64") && before.abs_diff(after) > 30;
+    check(follows, &format!("l'îlot suit les applications : {before} points, puis {after}"));
     shared.config.lock().look = Look::Clear;
     desk.dress();
-    pause(1500);
-    let bare = screen();
-    let (after, before) = (wide(&bare, &small), wide(&bare, &gone));
-    check(after > 120 && after + 60 < before, &format!("îlot de {before} points avec les applications, {after} une fois fermées"));
 
     // Chaque scène tourne.
     for s in &SCENES {

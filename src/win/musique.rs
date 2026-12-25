@@ -46,6 +46,10 @@ const OFTEN: usize = 2;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
 
+/// Essais : tout ce que la molette a tourné.
+#[cfg(feature = "essai")]
+pub static TURNED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 fn post(h: isize, msg: u32, w: usize) {
     unsafe {
         let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
@@ -326,6 +330,8 @@ impl Worker {
             4 => return open(&name_of(&s), &self.told.as_ref().map(|t| t.0.title.clone()).unwrap_or_default()),
             5 => {
                 // Un cran de molette vaut 120, et change le volume de 5 % ; un pavé tactile envoie de plus petits morceaux.
+                #[cfg(feature = "essai")]
+                TURNED.fetch_add(value as i32, std::sync::atomic::Ordering::Relaxed);
                 self.wheel += value;
                 let by = self.wheel / 24;
                 self.wheel %= 24;

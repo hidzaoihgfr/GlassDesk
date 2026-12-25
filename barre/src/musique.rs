@@ -14,6 +14,8 @@ const SONG: usize = 1;
 const PICTURE: usize = 2;
 /// Côté de la pochette envoyée, en pixels.
 const SIDE: usize = 96;
+/// La plus petite place des textes : « Volume 100 % » doit y tenir, même sous un titre court.
+const LEAST: f32 = 74.0;
 /// Un clic ou la molette, rapportés à GlassDesk. Le même que dans `src/win/zone.rs`.
 const PLAYER: u32 = WM_APP + 5;
 
@@ -349,7 +351,7 @@ impl Music {
         // Sans artiste, le titre se met au milieu.
         let _ = Canvas::SetTop(&self.title, if s.artist.is_empty() { 13.0 } else { 5.0 });
         let time = if s.long > 0.0 { width(&self.time) } else { 0.0 };
-        self.sizes.set((width(&self.title).max(width(&self.artist)).max(46.0), time));
+        self.sizes.set((width(&self.title).max(width(&self.artist)).max(LEAST), time));
         self.reveal();
         self.beat();
         self.paint();

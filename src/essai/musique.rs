@@ -273,7 +273,8 @@ pub fn run() -> Result<()> {
     photo("46-sous-la-souris");
     button(MOUSEEVENTF_WHEEL, -240);
     pause(500);
-    check(barre::explorer() == shell, "la molette ne gêne rien");
+    let turned = win::musique::TURNED.load(Ordering::Relaxed);
+    check(barre::explorer() == shell && turned == -240, &format!("la molette arrive jusqu'à GlassDesk : {turned}"));
     // Ces machines n'ont pas de son : le volume est annoncé à la main.
     away();
     barre::show_volume(30);

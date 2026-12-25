@@ -650,6 +650,8 @@ fn desk() -> Result<()> {
     let m = fonds::add(&files[0])?;
     std::fs::remove_file(&files[0])?;
     choose(Choice::Mine(m.file.clone()));
+    // La scène d'avant tourne encore un instant : on attend d'abord qu'elle laisse la place.
+    until(2, || desk.overall() != Status::Playing);
     // Une machine d'essai très chargée met parfois plus de dix secondes à ouvrir sa première vidéo.
     let t = until(30, || desk.overall() == Status::Playing && images() > 0);
     pause(1000);

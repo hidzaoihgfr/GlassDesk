@@ -14,7 +14,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Nos propres touches, pour les reconnaître au passage.
 const MARK: usize = 0x474c4153;
-/// Une touche qui n'existe sur aucun clavier.
+/// Une touche qui n'existe sur aucun clavier. Avec la touche Windows, elle forme un raccourci réservé au menu : Windows laisse
+/// toujours passer devant celui dont on vient de presser le raccourci.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 /// Une fenêtre invisible, sur le même fil : la barre des tâches lui confie les clics du bouton Démarrer.
@@ -44,6 +45,13 @@ static LAST: AtomicU32 = AtomicU32::new(0);
 static ALONE: AtomicBool = AtomicBool::new(false);
 /// Essais : ce fil guette-t-il en ce moment ?
 pub static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// Réserve ce raccourci à la fenêtre du menu.
+pub fn reserve(h: HWND) {
+    if let Err(e) = unsafe { RegisterHotKey(Some(h), 1, MOD_WIN | MOD_NOREPEAT, NOTHING.0 as u32) } {
+        crate::journal!("menu Démarrer, raccourci : {e}");
+    }
+}
 
 /// Presse et relâche des touches, à la place de la personne.
 pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {

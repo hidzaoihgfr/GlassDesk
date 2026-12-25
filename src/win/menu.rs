@@ -21,7 +21,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -280,12 +280,26 @@ fn unix() -> u64 {
 /// Passe devant toutes les autres fenêtres, et reçoit les touches.
 fn front(h: HWND) -> bool {
     unsafe {
-        // Un mouvement de souris nul : Windows accepte alors que cette fenêtre passe devant.
+        // Un mouvement de souris nul : Windows accepte alors le plus souvent que cette fenêtre passe devant.
         SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
         let _ = SetForegroundWindow(h);
         let _ = SetFocus(Some(h));
         GetForegroundWindow() == h
     }
+}
+/// De même après la touche Windows. Le raccourci réservé au menu arrive un instant après elle : avec lui, Windows accepte toujours.
+fn front_soon(h: HWND) -> bool {
+    let t = Instant::now();
+    let mut m = MSG::default();
+    let mut ok = front(h);
+    while !ok && t.elapsed() < Duration::from_millis(40) {
+        if unsafe { PeekMessageW(&mut m, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
+            return front(h);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        ok = unsafe { GetForegroundWindow() } == h;
+    }
+    ok
 }
 /// Les fenêtres de Windows lui-même : on ne leur rend pas la main, on la laisse à la suivante.
 fn is_shell(h: HWND) -> bool {
@@ -327,6 +341,8 @@ struct Face {
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
     left: Option<Instant>,
+    /// Un clic à refaire sur ce qu'il y a dessous, et depuis quand.
+    passing: Option<(PointerButton, Instant)>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
     warm: Option<Instant>,
     work: Sender<Work>,
@@ -355,6 +371,7 @@ impl Face {
             opened: Instant::now(),
             closed: None,
             left: None,
+            passing: None,
             warm: None,
             work,
             sky,
@@ -434,21 +451,24 @@ impl Face {
             return;
         }
         let t = Instant::now();
+        let before = unsafe { GetForegroundWindow() };
+        // Avant tout le reste, la fenêtre se montre, encore vide, et prend les touches : une lettre tapée aussitôt n'ira pas ailleurs.
+        unsafe {
+            let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        }
+        let ahead = front_soon(self.h);
+        let keys = t.elapsed();
+        self.before = if is_shell(before) || before == self.h { 0 } else { before.0 as isize };
         let s = spot();
         let same = self.spot == Some(s);
         self.settle(s);
         if self.canvas.is_none() {
             return;
         }
-        let before = unsafe { GetForegroundWindow() };
-        self.before = if is_shell(before) || before == self.h { 0 } else { before.0 as isize };
-        // Encore vide, la fenêtre se montre et prend les touches : une lettre tapée aussitôt n'ira pas ailleurs.
         unsafe {
             let r = s.place;
-            let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         }
-        let ahead = front(self.h);
-        let keys = t.elapsed();
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
@@ -572,15 +592,27 @@ impl Face {
         let s = self.menu.stage;
         Rect::from_min_size(pos2(s.left, s.top), SIZE)
     }
-    /// Un clic juste à côté du panneau, dans son ombre : le menu s'en va, et le clic atteint ce qu'il y a dessous.
+    /// Un clic juste à côté du panneau, dans son ombre : le menu s'en va, et le clic sera refait sur ce qu'il y a dessous.
     fn pass(&mut self, b: PointerButton) {
         self.hide();
-        self.closed = Some(Instant::now());
-        unsafe {
-            let right = (b == PointerButton::Secondary) != (GetSystemMetrics(SM_SWAPBUTTON) != 0);
-            let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: if right { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_LEFTDOWN }, ..Default::default() } } };
-            SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+        (self.closed, self.passing) = (Some(Instant::now()), Some((b, Instant::now())));
+        self.next = Some(Instant::now());
+    }
+    /// Refait ce clic, une fois le bouton relâché : ainsi, il ne reste jamais enfoncé. `false` : rien à refaire.
+    fn click_again(&mut self) -> bool {
+        let Some((b, since)) = self.passing else { return false };
+        let right = (b == PointerButton::Secondary) != unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+        if unsafe { GetAsyncKeyState(if right { VK_RBUTTON } else { VK_LBUTTON }.0 as i32) } < 0 {
+            // Encore tenu. Longtemps, ce n'est plus un clic.
+            self.passing = self.passing.filter(|_| since.elapsed() < Duration::from_millis(900));
+            self.next = Some(Instant::now() + Duration::from_millis(8));
+            return true;
         }
+        self.passing = None;
+        let one = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, ..Default::default() } } };
+        let (down, up) = if right { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+        unsafe { SendInput(&[one(down), one(up)], std::mem::size_of::<INPUT>() as i32) };
+        true
     }
 
     /// Quand dessiner la prochaine image. `None` : quand quelque chose arrivera.
@@ -590,6 +622,9 @@ impl Face {
 
     fn draw(&mut self) {
         self.next = None;
+        if self.click_again() {
+            return;
+        }
         if self.canvas.is_none() {
             return self.build();
         }
@@ -780,6 +815,8 @@ impl Drop for StartMenu {
 }
 
 fn run(shared: Arc<Shared>) {
+    // Ce fil travaille très peu, mais quand on l'appelle, il passe avant les autres.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     let h = match unsafe { open_window() } {
         Ok(h) => h,
         Err(e) => return crate::journal!("menu Démarrer : {e:#}"),
@@ -795,6 +832,7 @@ fn run(shared: Arc<Shared>) {
     std::thread::spawn(move || keep_apps(s, jobs));
     std::thread::spawn(move || keep_sky(t, asked));
     let _ = work.send(Work::Look);
+    touche::reserve(h);
     let mut f = Face::new(h, shared, work, sky);
     // Le dernier : à partir de là, on peut lui parler.
     BOARD.window.store(h.0 as isize, Relaxed);

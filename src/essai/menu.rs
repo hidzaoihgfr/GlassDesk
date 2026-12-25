@@ -328,8 +328,6 @@ pub fn run(part: &str) -> Result<()> {
 
 /// Ouvrir, chercher, ranger, et tout ce que Windows doit continuer à faire.
 fn gestures(shared: &Shared, start: Instant) {
-    let t = until(45, || shared.config.lock().pins.is_some());
-    check(t.is_some() && named(&stock().pins).len() >= 3, &format!("épinglées reprises en {t:?} : {:?}", named(&stock().pins)));
     let t = until(40, || stock().apps.iter().all(|a| a.icon.is_some()) || start.elapsed() > Duration::from_secs(50));
     let none: Vec<String> = stock().apps.iter().filter(|a| a.icon.is_none()).map(|a| a.name.clone()).collect();
     check(none.len() * 10 < stock().apps.len(), &format!("images prêtes en {t:?}, il en manque {} : {none:?}", none.len()));
@@ -397,13 +395,29 @@ fn gestures(shared: &Shared, start: Instant) {
     check(soon(700, || !ours()).is_some(), "un clic à côté le ferme");
     pause(300);
     // Dans l'ombre du panneau : le menu se ferme, et le clic atteint la fenêtre qui est dessous.
-    let under = plain_window();
+    let mine = plain_window();
     open();
     let (x, y) = at(-20.0, 200.0);
-    click(x, y, false);
-    let t = soon(1500, || front().0 as isize == under && !ours());
-    check(t.is_some(), &format!("un clic juste au bord le ferme aussi, et atteint la fenêtre dessous : {}", describe(front())));
-    finish(under);
+    keys("esc");
+    pause(500);
+    let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    for held in [30, 350] {
+        // Une autre devant, pour voir que le clic change quelque chose.
+        keys("win+d");
+        pause(700);
+        keys("win+d");
+        pause(700);
+        open();
+        go(x, y);
+        button(MOUSEEVENTF_LEFTDOWN, 0);
+        pause(held);
+        button(MOUSEEVENTF_LEFTUP, 0);
+        let t = soon(1500, || front() == under && !ours());
+        let free = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } >= 0;
+        check(t.is_some() && free, &format!("un clic de {held} ms juste au bord le ferme aussi, et atteint la fenêtre dessous : {}", describe(front())));
+        pause(300);
+    }
+    finish(mine);
     pause(400);
 
     println!("--- les raccourcis, pendant ce temps");
@@ -637,6 +651,10 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     pause(500);
     check(t.is_some() && u.is_some() && open(), &format!("tombé sur une erreur, Windows reprend la main en {t:?} ms, et il se relève en {u:?}"));
     tidy();
+
+    // Une machine toute neuve met parfois plus d'une minute à les donner, la première fois.
+    let t = until(100, || shared.config.lock().pins.is_some());
+    check(t.is_some() && named(&stock().pins).len() >= 3, &format!("épinglées de Windows reprises, {t:?} plus tard : {:?}", named(&stock().pins)));
 
     println!("--- au repos, et l'interrupteur");
     pause(2500);

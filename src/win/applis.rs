@@ -159,7 +159,7 @@ fn expand(s: &str) -> String {
     out
 }
 
-/// Les applications épinglées dans le menu de Windows, dans leur ordre. Windows met quelques secondes à les donner.
+/// Les applications épinglées dans le menu de Windows, dans leur ordre. Windows met quelques secondes à les donner, parfois une minute.
 pub fn pinned(all: &[App]) -> Result<Vec<String>> {
     let file = crate::config::store().join("epingles.json");
     let _ = std::fs::create_dir_all(crate::config::store());
@@ -168,7 +168,7 @@ pub fn pinned(all: &[App]) -> Result<Vec<String>> {
     let mut p = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn()?;
     let start = Instant::now();
     while p.try_wait()?.is_none() {
-        if start.elapsed() > Duration::from_secs(45) {
+        if start.elapsed() > Duration::from_secs(180) {
             let _ = p.kill();
             bail!("Windows met trop de temps à donner ses épinglées");
         }

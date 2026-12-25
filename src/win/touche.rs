@@ -53,6 +53,11 @@ pub fn reserve(h: HWND) {
     }
 }
 
+/// Alt lève le verrou qui empêche une fenêtre de passer devant. Accompagnée, elle n'ouvre le menu d'aucune application.
+pub fn unlock() {
+    press(&[(VK_MENU, false), (NOTHING, false), (NOTHING, true), (VK_MENU, true)]);
+}
+
 /// Presse et relâche des touches, à la place de la personne.
 pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
     let v: Vec<INPUT> = keys

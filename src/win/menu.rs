@@ -22,7 +22,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -183,6 +183,16 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
     LRESULT(0)
 }
 
+/// La fenêtre, tant qu'on la garde. Lâchée, même après une erreur, son raccourci est libre et plus rien ne peut lui parler.
+struct Window(HWND);
+impl Drop for Window {
+    fn drop(&mut self) {
+        BOARD.window.store(0, Relaxed);
+        touche::READY.store(false, Relaxed);
+        let _ = unsafe { DestroyWindow(self.0) };
+    }
+}
+
 unsafe fn open_window() -> Result<HWND> {
     let me = GetModuleHandleW(None)?;
     let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
@@ -281,29 +291,46 @@ fn unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
 
-/// Passe devant toutes les autres fenêtres, et reçoit les touches.
-fn front(h: HWND) -> bool {
+fn try_front(h: HWND) -> bool {
     unsafe {
-        // Un mouvement de souris nul : Windows accepte alors le plus souvent que cette fenêtre passe devant.
-        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
         let _ = SetForegroundWindow(h);
         let _ = SetFocus(Some(h));
         GetForegroundWindow() == h
     }
 }
-/// De même après la touche Windows. Le raccourci réservé au menu arrive un instant après elle : avec lui, Windows accepte toujours.
-fn front_soon(h: HWND) -> bool {
-    let t = Instant::now();
-    let mut m = MSG::default();
-    let mut ok = front(h);
-    while !ok && t.elapsed() < Duration::from_millis(40) {
-        if unsafe { PeekMessageW(&mut m, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
-            return front(h);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-        ok = unsafe { GetForegroundWindow() } == h;
+/// Passe devant toutes les autres fenêtres, et reçoit les touches. Windows s'en méfie : chaque essai insiste un peu plus.
+/// `key` : la touche Windows vient d'être pressée. Renvoie l'essai qui a marché, ou zéro.
+fn front(h: HWND, key: bool) -> usize {
+    // Un mouvement de souris nul suffit presque toujours.
+    unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
+    if try_front(h) {
+        return 1;
     }
-    ok
+    if key {
+        // Le raccourci réservé au menu arrive un instant après elle.
+        let (t, mut m) = (Instant::now(), MSG::default());
+        while t.elapsed() < Duration::from_millis(25) && !unsafe { PeekMessageW(&mut m, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if try_front(h) {
+            return 2;
+        }
+    }
+    touche::unlock();
+    if try_front(h) {
+        return 3;
+    }
+    // En dernier, comme si les deux fenêtres n'avaient qu'un seul clavier.
+    unsafe {
+        let there = GetForegroundWindow();
+        let (mine, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(there, None));
+        if other == 0 || other == mine || IsHungAppWindow(there).as_bool() || !AttachThreadInput(mine, other, true).as_bool() {
+            return 0;
+        }
+        let ok = try_front(h);
+        let _ = AttachThreadInput(mine, other, false);
+        if ok { 4 } else { 0 }
+    }
 }
 /// Les fenêtres de Windows lui-même : on ne leur rend pas la main, on la laisse à la suivante.
 fn is_shell(h: HWND) -> bool {
@@ -448,13 +475,14 @@ impl Face {
         matches!(self.phase, Phase::Opening(_) | Phase::Open)
     }
 
-    fn open(&mut self) {
+    /// `key` : avec la touche Windows, pas avec le bouton.
+    fn open(&mut self, key: bool) {
         if let Phase::Closing(..) = self.phase {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
             self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
             (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
-            front(self.h);
+            front(self.h, false);
             return;
         }
         let t = Instant::now();
@@ -463,7 +491,7 @@ impl Face {
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
-        let ahead = front_soon(self.h);
+        let ahead = front(self.h, key);
         let keys = t.elapsed();
         self.before = if is_shell(before) || before == self.h { 0 } else { before.0 as isize };
         let s = spot();
@@ -492,7 +520,7 @@ impl Face {
         self.draw();
         #[cfg(feature = "essai")]
         {
-            println!("        ouvert en {:.1?} : touches {keys:.1?} (devant : {ahead}), verre {glass:.1?}, attente avant {:.1?}", t.elapsed(), self.asked.take().map(|a| t - a).unwrap_or_default());
+            println!("        ouvert en {:.1?} : touches {keys:.1?} (devant à l'essai {ahead}), verre {glass:.1?}, attente avant {:.1?}", t.elapsed(), self.asked.take().map(|a| t - a).unwrap_or_default());
             SEEN.lock().1.push(t.elapsed().as_secs_f32() * 1000.0);
         }
         let _ = (ahead, keys, glass);
@@ -552,7 +580,7 @@ impl Face {
                     _ if self.is_seen() => self.close(true, false),
                     // Ce clic a peut-être déjà fermé le menu, en passant devant lui.
                     1 if self.closed.is_some_and(|c| c.elapsed() < Duration::from_millis(500)) => {}
-                    _ => self.open(),
+                    _ => self.open(what == 0),
                 }
             }
             Word::Soon => {
@@ -650,7 +678,7 @@ impl Face {
             if self.opened.elapsed() > Duration::from_millis(400) {
                 self.close(false, false);
             } else {
-                front(self.h);
+                front(self.h, false);
             }
         }
         let part = |t: Instant, all: Duration| (t.elapsed().as_secs_f32() / all.as_secs_f32()).min(1.0);
@@ -817,8 +845,6 @@ impl StartMenu {
                     break;
                 }
                 crate::journal!("le menu Démarrer est tombé");
-                touche::READY.store(false, Relaxed);
-                BOARD.window.store(0, Relaxed);
                 std::thread::sleep(Duration::from_secs(2));
             }
             let _ = left.send(());
@@ -837,10 +863,11 @@ impl Drop for StartMenu {
 fn run(shared: Arc<Shared>) {
     // Ce fil travaille très peu, mais quand on l'appelle, il passe avant les autres.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-    let h = match unsafe { open_window() } {
-        Ok(h) => h,
+    let window = match unsafe { open_window() } {
+        Ok(h) => Window(h),
         Err(e) => return crate::journal!("menu Démarrer : {e:#}"),
     };
+    let h = window.0;
     {
         let c = shared.config.lock();
         let mut b = BOARD.stock.lock();
@@ -898,10 +925,8 @@ fn run(shared: Arc<Shared>) {
         // Le signal est venu, ou il tarde trop : on dessine quand même.
         f.slot = now && (r == WAIT_TIMEOUT || signal.is_some() && r == WAIT_OBJECT_0);
     }
-    BOARD.window.store(0, Relaxed);
-    touche::READY.store(false, Relaxed);
     drop(f);
-    let _ = unsafe { DestroyWindow(h) };
+    drop(window);
 }
 
 // ---------------- Les applications ----------------

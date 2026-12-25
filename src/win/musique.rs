@@ -29,8 +29,14 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("GlassDeskMusique");
-/// Quelque chose a changé. `1` : peut-être aussi la pochette.
+/// Quelque chose a changé, et quoi.
 const LOOK: u32 = WM_APP + 1;
+const STATE: usize = 0;
+const TITLE: usize = 1;
+/// Seulement l'avancée : certains lecteurs l'annoncent sans arrêt, cela peut attendre.
+const PLACE: usize = 2;
+/// Un lecteur s'est ouvert ou fermé.
+const LIST: usize = 3;
 const STOP: u32 = WM_APP + 2;
 /// Un clic ou la molette sur la musique de la barre. Le même que dans `barre/src/musique.rs`.
 const PLAYER: u32 = WM_APP + 5;
@@ -61,7 +67,7 @@ impl Player {
             WORKER.with(|w| *w.borrow_mut() = Some(Worker::new(me, shared)));
             let _ = ok.send(me);
             if me != 0 {
-                post(me, LOOK, 1);
+                post(me, LOOK, STATE);
                 let mut m = MSG::default();
                 while GetMessageW(&mut m, None, 0, 0).as_bool() {
                     DispatchMessageW(&m);
@@ -75,7 +81,7 @@ impl Player {
     /// Les réglages ont changé.
     pub fn refresh(&self) {
         if self.window != 0 {
-            post(self.window, LOOK, 0);
+            post(self.window, LOOK, STATE);
         }
     }
 }
@@ -110,17 +116,21 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         // Un changement de morceau en annonce plusieurs d'affilée : une seule lecture suffit, un instant plus tard.
         LOOK => with(&|w| {
-            if wp.0 == 1 {
-                w.picture_until = Some(Instant::now() + Duration::from_secs(8));
+            match wp.0 {
+                TITLE => w.picture_until = Some(Instant::now() + Duration::from_secs(8)),
+                LIST => w.followed.clear(),
+                _ => {}
             }
-            if !std::mem::replace(&mut w.soon, true) {
-                SetTimer(Some(h), SOON, 70, None);
+            let wait = if wp.0 == PLACE { 500 } else { 70 };
+            if w.soon.is_none_or(|s| s > wait) {
+                w.soon = Some(wait);
+                SetTimer(Some(h), SOON, wait, None);
             }
         }),
         WM_TIMER => with(&|w| {
             if wp.0 == SOON {
                 let _ = KillTimer(Some(h), SOON);
-                w.soon = false;
+                w.soon = None;
             }
             w.look();
         }),
@@ -137,9 +147,9 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 struct Followed(Session, [i64; 3]);
 impl Followed {
     fn new(s: Session, me: isize) -> Result<Followed> {
-        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
-        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 0))))?;
-        let c = s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 0))))?;
+        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, TITLE))))?;
+        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, STATE))))?;
+        let c = s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, PLACE))))?;
         Ok(Followed(s, [a, b, c]))
     }
 }
@@ -161,8 +171,8 @@ fn is_playing(s: &Session) -> bool {
 struct Worker {
     me: isize,
     shared: Arc<Shared>,
-    /// Lecture prévue dans un instant.
-    soon: bool,
+    /// Lecture prévue dans ce temps-là, en millièmes de seconde.
+    soon: Option<u32>,
     /// Lecture de temps en temps, au cas où Windows oublierait de prévenir.
     often: bool,
     manager: Option<(Manager, i64, i64)>,
@@ -180,7 +190,7 @@ struct Worker {
 
 impl Worker {
     fn new(me: isize, shared: Arc<Shared>) -> Worker {
-        Worker { me, shared, soon: false, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0 }
+        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0 }
     }
 
     fn leave(&mut self) {
@@ -256,8 +266,8 @@ impl Worker {
             return Ok(m.clone());
         }
         let (m, me) = (Manager::RequestAsync()?.join()?, self.me);
-        let a = m.SessionsChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
-        let b = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
+        let a = m.SessionsChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, LIST))))?;
+        let b = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, TITLE))))?;
         self.manager = Some((m.clone(), a, b));
         Ok(m)
     }
@@ -331,8 +341,8 @@ impl Worker {
         self.told = None;
         let me = self.me;
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(450));
-            post(me, LOOK, 0);
+            std::thread::sleep(Duration::from_millis(900));
+            post(me, LOOK, STATE);
         });
     }
 }

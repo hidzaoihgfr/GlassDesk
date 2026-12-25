@@ -333,11 +333,16 @@ impl Music {
                 *d = Some(h.picture.clone());
             }
         }
+        // Caché faute de place, un texte n'a plus de largeur : il reparaît le temps de la mesurer.
+        for t in [&self.title, &self.artist, &self.time] {
+            let _ = t.SetVisibility(Visibility::Visible);
+        }
         // Le temps garde la place de sa plus longue écriture : la bulle ne tremble pas à chaque seconde.
         write(&self.time, &if s.long > 0.0 { format!("{0} / {0}", clock(s.long)) } else { String::new() });
         write(&self.artist, &s.artist);
         let time = if s.long > 0.0 { width(&self.time) } else { 0.0 };
         self.sizes.set((width(&self.title).max(width(&self.artist)).max(46.0), time));
+        self.reveal();
         self.beat();
         self.paint();
     }
@@ -414,6 +419,15 @@ impl Music {
         heard().song.filter(|s| s.shown).map(|_| [0, 1, 2].map(|t| plan::plan(text, time, t).wide))
     }
 
+    /// Montre les textes qui ont leur place.
+    fn reveal(&self) {
+        let p = self.plan.get();
+        for (e, at) in [(&self.title, p.text), (&self.artist, p.text), (&self.time, p.time)] {
+            let _ = e.SetVisibility(if at.is_some() { Visibility::Visible } else { Visibility::Collapsed });
+            let _ = Canvas::SetLeft(e, at.unwrap_or(0.0) as f64);
+        }
+    }
+
     /// Range tout pour cette taille-là.
     pub fn arrange(&self, tight: usize, high: f32) {
         let (text, time) = self.sizes.get();
@@ -423,13 +437,7 @@ impl Music {
         }
         self.plan.set(p);
         self.high.set(high);
-        let show = |e: &TextBlock, at: Option<f32>| {
-            let _ = e.SetVisibility(if at.is_some() { Visibility::Visible } else { Visibility::Collapsed });
-            let _ = Canvas::SetLeft(e, at.unwrap_or(0.0) as f64);
-        };
-        show(&self.title, p.text);
-        show(&self.artist, p.text);
-        show(&self.time, p.time);
+        self.reveal();
         for (i, b) in self.buttons.iter().enumerate() {
             let _ = Canvas::SetLeft(&b.face, (p.keys + KEY * i as f32 + 1.0) as f64);
         }

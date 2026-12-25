@@ -181,14 +181,15 @@ fn near(a: [u8; 3], b: [u8; 3]) -> bool {
     (0..3).all(|k| a[k].abs_diff(b[k]) < 16)
 }
 
+fn size(w: u32, h: u32) {
+    let m = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmPelsWidth: w, dmPelsHeight: h, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
+    println!("        écran en {w} sur {h} : {}", unsafe { ChangeDisplaySettingsW(Some(&m), CDS_TYPE(0)) }.0);
+    pause(4000);
+}
+
 pub fn run() -> Result<()> {
-    unsafe {
-        // Un écran de la taille habituelle : tout doit y tenir.
-        let m = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmPelsWidth: 1920, dmPelsHeight: 1080, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
-        let r = ChangeDisplaySettingsW(Some(&m), CDS_TYPE(0));
-        println!("        écran en 1920 sur 1080 : {}", r.0);
-    }
-    pause(3000);
+    // Un écran de la taille habituelle : tout doit y tenir.
+    size(1920, 1080);
     let wide = unsafe { GetSystemMetrics(SM_CXSCREEN) } as usize;
     let fake = Fake::new()?;
     let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
@@ -274,6 +275,24 @@ pub fn run() -> Result<()> {
     desk.dress();
     let t = until(5, || changed(&bare, &screen(), w!("Shell_TrayWnd")).0.len() == 4);
     check(t.is_some() && barre::explorer() == shell, &format!("remise, elle revient en {t:?}, l'explorateur tient bon"));
+
+    // Un petit écran : la bulle se fait plus petite, sans toucher les applications.
+    fake.play("Nightcall", "Kavinsky", INK)?;
+    fake.be_at(107.0, 258.0)?;
+    size(1024, 768);
+    shared.config.lock().look = Look::Clear;
+    desk.dress();
+    pause(1500);
+    away();
+    let little = screen();
+    shared.config.lock().look = Look::Island;
+    desk.dress();
+    pause(2500);
+    let s = look(&little, "52-petit-ecran");
+    let small = s.parts.first().map_or(0, |p| p.1 - p.0);
+    check(s.parts.len() == 4 && s.parts[0].1 + 6 < s.parts[1].0 && s.buttons.len() == 3 && (small as i32) < right - left && near(s.ink, INK), &format!("petit écran : {:?}, {small} points au lieu de {}", s.parts, right - left));
+    size(1920, 1080);
+    fake.play("Un autre", "Quelqu'un", [40, 90, 210])?;
 
     // L'explorateur redémarre pendant que la musique joue.
     barre::restart_explorer();

@@ -3,6 +3,7 @@
 use super::peintre::Canvas;
 use super::{applis, arret, reseau, touche, zone};
 use crate::app::Shared;
+use crate::config::Config;
 use crate::menu::temps::Now;
 use crate::menu::{flou, meteo, Act, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
 use anyhow::Result;
@@ -710,6 +711,13 @@ impl Face {
         acts.into_iter().for_each(|a| self.act(a));
     }
 
+    /// Retient un réglage. Le disque peut prendre son temps : le menu ne l'attend pas.
+    fn keep(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.shared.config.lock());
+        let s = self.shared.clone();
+        std::thread::spawn(move || s.config.lock().save());
+    }
+
     fn act(&mut self, a: Act) {
         if !self.is_seen() {
             return;
@@ -718,16 +726,16 @@ impl Face {
             Act::Close => self.close(true, false),
             Act::Open(id, admin) => {
                 self.close(false, true);
-                let now = unix();
-                let used = {
-                    let mut c = self.shared.config.lock();
-                    c.used.retain(|u| u.0 != id);
-                    c.used.insert(0, (id.clone(), now));
+                let one = (id.clone(), unix());
+                self.keep(|c| {
+                    c.used.retain(|u| u.0 != one.0);
+                    c.used.insert(0, one.clone());
                     c.used.truncate(16);
-                    c.save();
-                    c.used.clone()
-                };
-                BOARD.stock.lock().recent.splice(0..0, used.into_iter().take(1));
+                });
+                let mut b = BOARD.stock.lock();
+                b.recent.retain(|r| r.0 != one.0);
+                b.recent.insert(0, one);
+                drop(b);
                 std::thread::spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -739,9 +747,7 @@ impl Face {
             }
             Act::Pins(v) => {
                 BOARD.stock.lock().pins = v.clone();
-                let mut c = self.shared.config.lock();
-                c.pins = Some(v);
-                c.save();
+                self.keep(|c| c.pins = Some(v));
             }
             Act::Music(n) => {
                 super::musique::press(n);
@@ -768,10 +774,7 @@ impl Face {
                     let mut b = BOARD.stock.lock();
                     (b.city, b.weather) = (Some(c.name.clone()), None);
                 }
-                let mut s = self.shared.config.lock();
-                s.city = Some(c);
-                s.save();
-                drop(s);
+                self.keep(|s| s.city = Some(c));
                 let _ = self.sky.send(Sky::Now);
             }
         }

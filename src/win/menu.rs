@@ -681,7 +681,7 @@ impl Face {
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), time: Some(self.birth.elapsed().as_secs_f64()), focused: true, events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(s.scale);
         let (now, mut acts) = (moment(), vec![]);
-        let out = {
+        let mut out = {
             let stock = BOARD.stock.lock();
             let menu = &mut self.menu;
             self.ctx.run_ui(raw, |ui| acts = menu.show(ui, &stock, &now, shown))
@@ -691,6 +691,7 @@ impl Face {
         #[cfg(feature = "essai")]
         let ready = Instant::now();
         let r = self.canvas.as_mut().map(|c| c.paint(&shapes, &out.textures_delta, out.pixels_per_point));
+        out.textures_delta.clear();
         if let Some(Err(e)) = r {
             return self.lost(e);
         }

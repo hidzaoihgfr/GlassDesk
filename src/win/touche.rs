@@ -84,6 +84,12 @@ fn give_up() {
         theirs(WHAT.load(Relaxed) == 2);
     }
 }
+/// Le menu de Windows est-il déjà ouvert ? La touche le referme alors, comme d'habitude.
+fn is_theirs_open() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    super::musique::file_of(pid).is_some_and(|f| ["StartMenuExperienceHost.exe", "SearchHost.exe"].iter().any(|n| f.ends_with(n)))
+}
 /// Le menu de Windows, ou celui du clic droit sur son bouton.
 pub fn theirs(right: bool) {
     let x = VIRTUAL_KEY(b'X' as u16);
@@ -114,7 +120,7 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         // Déjà avec Ctrl, Alt ou Maj : c'est un raccourci, Windows s'en occupe.
                         ALONE.store(![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0), Relaxed);
                     }
-                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && ask(0) {
+                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && !is_theirs_open() && ask(0) {
                     // Une touche qui n'existe pas s'intercale : Windows croit à un raccourci, et n'ouvre pas son menu.
                     press(&[(NOTHING, false), (NOTHING, true), (VIRTUAL_KEY(k.vkCode as u16), true)]);
                     return LRESULT(1);

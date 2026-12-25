@@ -406,6 +406,15 @@ pub fn run() -> Result<()> {
     keys("win+d");
     pause(700);
     check(!ours() && !theirs(), &format!("win+d : devant, {}", describe(front())));
+    // Ctrl + Échap ouvre toujours celui de Windows, et la touche le referme sans ouvrir le nôtre.
+    keys("ctrl+esc");
+    let t = soon(2500, theirs);
+    pause(700);
+    keys("win");
+    let u = soon(2500, || !theirs());
+    pause(300);
+    check(t.is_some() && u.is_some() && !ours(), &format!("le menu de Windows, ouvert par Ctrl + Échap en {t:?} ms, se referme avec la touche"));
+    tidy();
     // Une touche Windows dont le relâchement n'est jamais vu, comme après Windows + L.
     key(VK_LWIN, false);
     pause(20);

@@ -836,10 +836,13 @@ impl Menu {
         let Some((id, at)) = self.context.clone() else { return };
         let pinned = stock.pins.contains(&id);
         let what = [if pinned { "Retirer des épinglées" } else { "Épingler" }, "Ouvrir en administrateur"];
+        // Windows ne le permet pas aux applications du Store, sauf à son terminal.
+        let store = id.contains('!') && !id.starts_with("Microsoft.WindowsTerminal");
+        let what = &what[..if store { 1 } else { 2 }];
         let size = vec2(218.0, 12.0 + 36.0 * what.len() as f32);
         let b = Rect::from_min_size(pos2(at.x.min(r.right() - size.x - 10.0), at.y.min(r.bottom() - size.y - 10.0)), size);
         self.over(ui, window, b, 15.0);
-        for (i, t) in what.into_iter().enumerate() {
+        for (i, t) in what.iter().enumerate() {
             let c = Rect::from_min_size(b.min + vec2(6.0, 6.0 + 36.0 * i as f32), vec2(size.x - 12.0, 36.0));
             let resp = ui.interact(c, Id::unique(("choix", i)), Sense::click());
             tile(ui, c.shrink(1.0), 10.0, lit(ui, &resp, resp.hovered()));

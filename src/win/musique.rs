@@ -419,7 +419,7 @@ fn picture(p: &Properties) -> anyhow::Result<Vec<u8>> {
 // ---------------- Le volume, et la fenêtre du lecteur ----------------
 
 /// Le fichier d'un programme en cours.
-fn file_of(pid: u32) -> Option<String> {
+pub fn file_of(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut b, mut n) = ([0u16; 1024], 1024);

@@ -477,6 +477,10 @@ impl Menu {
     fn pinned(&mut self, ui: &mut Ui, r: Rect, stock: &Stock, acts: &mut Vec<Act>) {
         let area = Rect::from_min_size(r.min + vec2(20.0, 124.0), vec2(6.0 * CELL.x, 3.0 * CELL.y));
         let mut order = self.order(stock);
+        // Celle qu'on déplaçait n'est plus là.
+        if self.drag.as_ref().is_some_and(|d| !order.iter().any(|a| a.id == d.id)) {
+            self.drag = None;
+        }
         if order.is_empty() {
             put(ui, area.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Rien d'épinglé pour l'instant", 15.0, true, TEXT, 500.0);
             put(ui, area.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Dans « Toutes », un clic droit sur une application l'ajoute ici.", 13.0, false, SOFT, 560.0);
@@ -626,8 +630,7 @@ impl Menu {
             y += half as f32 * ROW + 8.0;
             from = to;
         }
-        if let (Some(i), true) = (self.picked, ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })))) {
-            let s = spots[i.min(spots.len() - 1)].1;
+        if let (Some((_, s)), true) = (self.picked.and_then(|i| spots.get(i)), ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })))) {
             self.list.to = self.list.to.clamp((s.bottom() + 12.0 - area.height()).max(0.0), (s.top() - 34.0).max(0.0));
         }
         self.list.roll(ui, area, y, Self::wheel(ui));
@@ -1043,6 +1046,41 @@ mod tests {
         // En administrateur.
         p.press((200.0, 115.0), PointerButton::Secondary);
         assert_eq!(p.click((240.0, 175.0)), [Act::Open("Brave".into(), true)]);
+    }
+
+    /// La liste change pendant que le menu est ouvert, ou n'est pas encore là : il tient bon.
+    #[test]
+    fn survives_a_changing_list() {
+        for all in [false, true] {
+            let mut p = Play::new();
+            if all {
+                p.key(Key::Tab);
+            }
+            (0..5).for_each(|_| drop(p.key(Key::ArrowDown)));
+            let apps = std::mem::take(&mut p.stock.apps);
+            p.wait(2);
+            for k in [Key::ArrowDown, Key::ArrowUp, Key::Enter, Key::Tab, Key::Enter] {
+                assert!(p.key(k).is_empty());
+            }
+            p.write("a");
+            assert!(p.key(Key::Enter).is_empty());
+            p.stock.apps = apps[..2].to_vec();
+            p.wait(2);
+            assert_eq!(p.key(Key::Enter), open("Brave"));
+        }
+        // Une épinglée retirée d'ailleurs pendant qu'on la déplace.
+        let mut p = Play::new();
+        p.button(pin(0), PointerButton::Primary, true);
+        p.frame(vec![Event::PointerMoved(pos2(AROUND + 200.0, AROUND + 200.0))]);
+        p.wait(2);
+        p.stock.pins.clear();
+        p.wait(2);
+        assert!(p.button(pin(3), PointerButton::Primary, false).is_empty());
+        assert!(p.menu.drag.is_none());
+        p.stock.pins = vec!["Steam".into()];
+        // Le temps qu'elle glisse jusqu'à la première place.
+        p.wait(60);
+        assert_eq!(p.click(pin(0)), open("Steam"));
     }
 
     #[test]

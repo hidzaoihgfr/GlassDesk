@@ -27,6 +27,7 @@ pub fn run(what: &str) {
         recent: [("Discord", 120), ("Brave", 480), ("Steam", 3900), ("Bloc-notes", 7 * 3600), ("Photos", 90000)].map(|(n, t)| (n.to_string(), now - t)).to_vec(),
         song: (what != "sans-musique").then(|| Song { title: "Nightcall".into(), artist: "Kavinsky".into(), playing: true, can: [true; 3], cover: read("pochette.png").map(color) }),
         sleep: true,
+        offline: false,
         city: (what != "sans-ville").then(|| "Lyon".into()),
         towns: Some(Towns { asked: "lyo".into(), found: Some(vec![("Lyon", "Auvergne-Rhône-Alpes, France"), ("Lyons", "Géorgie, États-Unis"), ("Lyon", "Mississippi, États-Unis")].into_iter().map(|(n, p)| (City { name: n.into(), latitude: 0.0, longitude: 0.0 }, p.into())).collect()) }),
         weather: (what != "sans-ville").then_some(Weather { degrees: 8, low: 0, high: 11, sky: if what == "ciels" { meteo::Sky::Rain } else { meteo::Sky::Few }, day: true, words: "éclaircies" }),

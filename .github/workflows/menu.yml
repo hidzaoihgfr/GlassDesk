@@ -14,15 +14,17 @@ jobs:
       matrix:
         include:
           - { nom: x64, os: windows-latest }
+          - { nom: x64-avant, os: windows-latest }
           - { nom: arm, os: windows-11-arm }
           - { nom: arm2, os: windows-11-arm }
+          - { nom: arm-avant, os: windows-11-arm }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Outils vidéo de Windows
-        if: matrix.nom == 'x64'
+        if: startsWith(matrix.nom, 'x64')
         shell: pwsh
         run: Install-WindowsFeature Server-Media-Foundation | Out-Null
       - uses: dtolnay/rust-toolchain@stable
@@ -42,19 +44,23 @@ jobs:
         shell: pwsh
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
           Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 10
-      - name: La musique, dix fois
+      - name: La musique, huit fois
         timeout-minutes: 8
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          # « avant » : sans la correction, pour savoir si c'est bien elle qui change tout.
+          if ("${{ matrix.nom }}" -like "*avant") { $env:GLASSDESK_SANS_RELANCE = "1" }
           $mal = 0
-          1..10 | ForEach-Object { "=== fois $_"; target\release\glassdesk.exe --essai-lecteur; if ($LASTEXITCODE) { $mal++ } }
+          Get-Service NPSMSvc* | Format-Table Name, Status, StartType | Out-String
+          0, 100, 250, 400, 600, 1000, 2500, 0 | ForEach-Object { "=== lecteur $_ ms après"; target\release\glassdesk.exe --essai-lecteur $_; if ($LASTEXITCODE) { $mal++ } }
           "ratées : $mal"
           exit $mal

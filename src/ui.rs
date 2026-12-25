@@ -141,7 +141,8 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../icone/glassdesk.png")).unwrap_or_default()
 }
 
-fn style(ctx: &egui::Context) {
+/// Les polices et les couleurs de toutes les fenêtres.
+pub fn style(ctx: &egui::Context) {
     // Police de Windows, si elle est là.
     let mut fonts = egui::FontDefinitions::default();
     for (name, file, family) in [("segoe", "segoeui.ttf", FontFamily::Proportional), ("segoe-gras", "seguisb.ttf", FontFamily::Name("gras".into()))] {
@@ -885,9 +886,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -934,9 +935,11 @@ impl<'a> App<'a> {
             changed |= switch(ui, &mut side, "Du verre à droite aussi", "Une bulle pour les icônes, une autre pour l'heure");
             changed |= switch(ui, &mut grow, "Icônes qui grossissent sous la souris", "Seulement celles de vos applications");
         }
+        ui.add_space(4.0);
+        changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
         if changed {
             let mut c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music) = (look, veil, side, grow, music);
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu) = (look, veil, side, grow, music, menu);
             c.save();
             drop(c);
             self.desk.dress();

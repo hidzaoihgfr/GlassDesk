@@ -21,7 +21,8 @@ fn outline(r: Rect, radius: f32) -> Vec<(Pos2, Vec2)> {
         let (a, n) = v[v.len() - 1];
         let (c, from) = corners[(i + 1) % 4];
         let b = c + vec2(from.to_radians().cos(), from.to_radians().sin()) * k;
-        v.extend((1..10).map(|j| (a.lerp(b, j as f32 / 10.0), n)));
+        let n_parts = ((b - a).length() / 18.0).ceil().max(10.0) as usize;
+        v.extend((1..n_parts).map(|j| (a.lerp(b, j as f32 / n_parts as f32), n)));
     }
     v
 }
@@ -70,6 +71,87 @@ pub fn rim(r: Rect, radius: f32, strength: f32) -> Shape {
     band(&mut m, &edge, 0.9, 0.35, |i| (Color32::TRANSPARENT, shine(i)));
     band(&mut m, &edge, 0.35, -0.35, |i| (shine(i), shine(i)));
     band(&mut m, &edge, -0.35, -1.0, |i| (shine(i), Color32::TRANSPARENT));
+    Shape::mesh(m)
+}
+
+/// L'ombre d'une plaque, serrée là où la fenêtre s'arrête : elle ne s'y coupe jamais net.
+pub fn shadow(r: Rect, radius: f32, within: Rect, strength: f32) -> Shape {
+    const N: usize = 9;
+    let edge = outline(r, radius);
+    let reach = |q: Pos2, n: Vec2| {
+        let x = if n.x > 0.01 { (within.right() - q.x) / n.x } else if n.x < -0.01 { (within.left() - q.x) / n.x } else { f32::MAX };
+        let y = if n.y > 0.01 { (within.bottom() - q.y) / n.y } else if n.y < -0.01 { (within.top() - q.y) / n.y } else { f32::MAX };
+        x.min(y).clamp(0.0, 46.0)
+    };
+    let mut m = Mesh::default();
+    let row = edge.len() as u32;
+    for (q, n) in &edge {
+        // Plus dense en bas : la lumière vient d'en haut.
+        let (far, dense) = (reach(*q, *n), strength * (0.72 + 0.28 * n.y));
+        for j in 0..=N {
+            let t = j as f32 / N as f32;
+            m.colored_vertex(*q + *n * (far * t - 1.5 * (1.0 - t)), Color32::from_black_alpha((255.0 * dense * (1.0 - t).powi(2) * (1.0 - 0.35 * t)) as u8));
+        }
+    }
+    let n = N as u32 + 1;
+    for i in 0..row {
+        let (a, b) = (i * n, ((i + 1) % row) * n);
+        for j in 0..N as u32 {
+            m.add_triangle(a + j, a + j + 1, b + j);
+            m.add_triangle(a + j + 1, b + j + 1, b + j);
+        }
+    }
+    Shape::mesh(m)
+}
+
+/// La lumière d'en haut à gauche, sur une plaque de verre posée devant autre chose.
+pub fn sheet(r: Rect, radius: f32) -> Vec<Shape> {
+    let edge = outline(r, radius);
+    let light = |q: Pos2| 0.115 - 0.085 * ((q.x - r.left()) / r.width() * 0.3 + (q.y - r.top()) / r.height() * 0.9).min(1.0);
+    vec![fill(&edge, r.center(), |q| white(light(q))), fill(&outline(r.shrink(1.0), radius - 1.0), r.left_top() + vec2(r.width() * 0.24, r.height() * 0.26), |q| white((0.05 - 0.07 * ((q - r.left_top()) / r.size()).length()).max(0.0)))]
+}
+
+/// Une lueur ronde autour de la souris, sans jamais sortir de la plaque.
+pub fn halo(r: Rect, radius: f32, mouse: Pos2, wide: f32, strength: f32) -> Shape {
+    const N: u32 = 34;
+    // Distance au bord arrondi : négative à l'intérieur.
+    let out = |q: Pos2| {
+        let d = (q - r.center()).abs() - r.size() / 2.0 + vec2(radius, radius);
+        vec2(d.x.max(0.0), d.y.max(0.0)).length() + d.x.max(d.y).min(0.0) - radius
+    };
+    let area = Rect::from_center_size(mouse, vec2(wide, wide) * 2.0).intersect(r);
+    let mut m = Mesh::default();
+    if !area.is_positive() {
+        return Shape::mesh(m);
+    }
+    for y in 0..=N {
+        for x in 0..=N {
+            let q = area.min + area.size() * vec2(x as f32, y as f32) / N as f32;
+            let k = (1.0 - (q - mouse).length() / wide).max(0.0);
+            m.colored_vertex(q, white(k * k * (3.0 - 2.0 * k) * strength * (-out(q) / 3.0).clamp(0.0, 1.0)));
+        }
+    }
+    for y in 0..N {
+        for x in 0..N {
+            let i = y * (N + 1) + x;
+            m.add_triangle(i, i + 1, i + N + 1);
+            m.add_triangle(i + 1, i + N + 2, i + N + 1);
+        }
+    }
+    Shape::mesh(m)
+}
+
+/// La part du liseré que la souris éclaire.
+pub fn glint(r: Rect, radius: f32, mouse: Pos2, wide: f32, strength: f32) -> Shape {
+    let edge = outline(r.shrink(0.6), radius);
+    let shine = |i: usize| {
+        let k = (1.0 - (edge[i].0 - mouse).length() / wide).max(0.0);
+        white(k * k * strength)
+    };
+    let mut m = Mesh::default();
+    band(&mut m, &edge, 1.1, 0.5, |i| (Color32::TRANSPARENT, shine(i)));
+    band(&mut m, &edge, 0.5, -0.5, |i| (shine(i), shine(i)));
+    band(&mut m, &edge, -0.5, -1.4, |i| (shine(i), Color32::TRANSPARENT));
     Shape::mesh(m)
 }
 

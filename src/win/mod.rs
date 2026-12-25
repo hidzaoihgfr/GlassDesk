@@ -1,4 +1,6 @@
 //! Tout ce qui est propre à Windows : la barre des tâches, le bureau, l'installation, l'icône près de l'horloge.
+pub mod applis;
+pub mod arret;
 pub mod barre;
 pub mod bureau;
 pub mod carte;
@@ -7,8 +9,11 @@ pub mod ecrans;
 pub mod fenetres;
 pub mod fond;
 pub mod images;
+pub mod menu;
 pub mod musique;
+pub mod peintre;
 pub mod reseau;
+pub mod touche;
 pub mod veille;
 pub mod video;
 pub mod zone;

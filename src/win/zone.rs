@@ -71,7 +71,10 @@ unsafe fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, balloon: Option
 unsafe fn menu(hwnd: HWND, c: &Ctx) {
     let Ok(m) = CreatePopupMenu() else { return };
     let d = &c.desk;
-    let clear = d.shared.config.lock().look != Look::Plain;
+    let (clear, start) = {
+        let c = d.shared.config.lock();
+        (c.look != Look::Plain, c.menu)
+    };
     let add = |id: usize, t: &str, on: bool| {
         let t = wide(t);
         let _ = AppendMenuW(m, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, id, PCWSTR(t.as_ptr()));
@@ -79,6 +82,7 @@ unsafe fn menu(hwnd: HWND, c: &Ctx) {
     add(1, "Ouvrir GlassDesk", false);
     let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
     add(2, "Barre des tâches transparente", clear);
+    add(4, "Menu Démarrer en verre", start);
     if d.overall() != Status::Off {
         add(3, "Fond d'écran en pause", d.held());
     }
@@ -102,6 +106,13 @@ unsafe fn menu(hwnd: HWND, c: &Ctx) {
             d.dress();
         }
         3 => d.hold(!d.held()),
+        4 => {
+            let mut s = d.shared.config.lock();
+            s.menu = !start;
+            s.save();
+            drop(s);
+            d.dress();
+        }
         9 => drop(c.tell.send(Order::Quit)),
         _ => {}
     }

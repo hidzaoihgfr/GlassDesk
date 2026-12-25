@@ -15,7 +15,6 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Shutdown::*;
-use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -95,6 +94,18 @@ fn windows_key() {
     photo("1-menu-de-windows");
     tidy();
 
+    // Ce que font ces deux raccourcis sur cette machine, sans GlassDesk.
+    for (name, k) in [("Windows + V", "win+v"), ("Windows + Maj + S", "win+maj+s")] {
+        let before = shown();
+        keys(&[k]);
+        pause(3500);
+        info(&format!("sans GlassDesk, {name} : {:?}", shown().into_iter().filter(|s| !before.contains(s)).collect::<Vec<_>>()));
+        photo(&format!("0-{}", k.replace('+', "-")));
+        keys(&["esc"]);
+        let _ = Command::new("taskkill").args(["/F", "/IM", "PickerHost.exe", "/IM", "SnippingTool.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        pause(900);
+    }
+    tidy();
     let mut g = Watcher::start("touche", &[]);
     let mut theirs = 0;
     let mut mine = 0;
@@ -205,55 +216,28 @@ fn game() {
     g.dump();
 }
 
-fn integrity(token: HANDLE) -> u32 {
-    unsafe {
-        let (mut b, mut n) = ([0u8; 256], 0);
-        if GetTokenInformation(token, TokenIntegrityLevel, Some(b.as_mut_ptr() as *mut _), 256, &mut n).is_err() {
-            return 0;
-        }
-        let l = &*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL);
-        *GetSidSubAuthority(l.Label.Sid, *GetSidSubAuthorityCount(l.Label.Sid) as u32 - 1)
-    }
-}
-fn my_token() -> Result<HANDLE> {
-    let mut t = HANDLE::default();
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut t)? };
-    Ok(t)
-}
-
 /// Un GlassDesk ordinaire, et une fenêtre d'administrateur devant lui.
 fn admin() -> Result<()> {
     println!("--- devant une fenêtre d'administrateur");
-    let mine = my_token()?;
     let uac = unsafe {
         let (mut v, mut n) = (0u32, 4u32);
         let _ = RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"), w!("EnableLUA"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n));
         v
     };
-    info(&format!("cet essai est au niveau {:#x} ; contrôle des comptes : {uac}", integrity(mine)));
+    info(&format!("cet essai est au niveau {:#x} ; contrôle des comptes : {uac}", integrity()));
     let log = "C:\\sonde\\guetteur.txt";
     let _ = std::fs::create_dir_all("C:\\sonde");
     std::fs::copy(std::env::current_exe()?, "C:\\sonde\\sonde.exe")?;
     std::fs::write(log, "")?;
     let _ = Command::new("icacls").args(["C:\\sonde", "/grant", "*S-1-1-0:(OI)(CI)F", "/T"]).stdout(Stdio::null()).status();
-    unsafe {
-        let mut t = HANDLE::default();
-        CreateRestrictedToken(mine, LUA_TOKEN, None, None, None, &mut t)?;
-        let mut sid = PSID::default();
-        windows::Win32::Security::AllocateAndInitializeSid(&SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 16] }, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
-        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
-        SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
-        info(&format!("GlassDesk ordinaire : niveau {:#x}", integrity(t)));
-        let mut line = wide(&format!("C:\\sonde\\sonde.exe guetteur --journal {log}"));
-        let mut place = wide("winsta0\\default");
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(place.as_mut_ptr()), ..Default::default() };
-        let mut pi = PROCESS_INFORMATION::default();
-        CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
+    // Une tâche planifiée « sans privilèges » : Windows la lance avec les droits ordinaires de la personne.
+    let task = format!("$a = New-ScheduledTaskAction -Execute 'C:\\sonde\\sonde.exe' -Argument 'guetteur --journal {log}'; $p = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName Sonde -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask Sonde");
+    let r = Command::new("powershell").args(["-NoProfile", "-Command", &task]).status();
+    info(&format!("tâche : {r:?}"));
+    {
         let read = || std::fs::read_to_string(log).unwrap_or_default();
         let t = until(9000, || read().contains("PRÊT"));
-        let mut code = 0;
-        let _ = GetExitCodeProcess(pi.hProcess, &mut code);
-        info(&format!("lancé en {t:?} ms, code {code}"));
+        info(&format!("GlassDesk ordinaire lancé en {t:?} ms : {}", read().lines().find(|l| l.starts_with("NIVEAU")).unwrap_or("rien")));
         pause(400);
         // Devant le bureau, puis devant une fenêtre de cet essai, qui a les droits d'administrateur.
         keys(&["win+d"]);
@@ -276,7 +260,7 @@ fn admin() -> Result<()> {
         tidy();
         let _ = up.kill();
         read().lines().for_each(|l| println!("        | {l}"));
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pi.dwProcessId.to_string()]).stdout(Stdio::null()).status();
+        let _ = Command::new("powershell").args(["-NoProfile", "-Command", "Stop-ScheduledTask Sonde; Unregister-ScheduledTask Sonde -Confirm:$false"]).status();
     }
     pause(500);
     Ok(())
@@ -284,6 +268,9 @@ fn admin() -> Result<()> {
 
 fn start_button(library: &str) {
     println!("--- le bouton Démarrer");
+    // Sur ces machines, Windows ouvre parfois son menu tout seul au démarrage.
+    tidy();
+    info(&format!("menu de Windows au départ : {:?}", start_menu()));
     let place = format!("{}\\GlassDesk\\barre.txt", std::env::var("LOCALAPPDATA").unwrap_or_default());
     let _ = std::fs::create_dir_all(place.trim_end_matches("\\barre.txt"));
     let _ = std::fs::remove_file(&place);

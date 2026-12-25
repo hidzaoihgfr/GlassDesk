@@ -77,38 +77,6 @@ jobs:
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           target\release\sonde.exe bouton "$pwd\barre\demarrer.dll"
-      - name: Les dernières utilisées
-        if: matrix.partie == 'bouton' && !cancelled()
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe recentes
-          Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" | Select-Object Start_TrackProgs, Start_TrackDocs | Format-List | Out-String
-      - uses: actions/checkout@v4
-        if: matrix.os == 'windows-latest' && matrix.partie == 'bouton' && !cancelled()
-        with:
-          repository: hidzaoihgfr/echo
-          path: echo
-      - name: Deux écrans
-        if: matrix.os == 'windows-latest' && matrix.partie == 'bouton' && !cancelled()
-        timeout-minutes: 5
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          Push-Location echo; pilote\obtenir.ps1; Pop-Location
-          $c = (Get-AuthenticodeSignature echo\pilote\MttVDD.cat).SignerCertificate
-          $s = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add($c); $s.Close()
-          gh release download v0.3.0 -R hidzaoihgfr/echo -p Echo.exe -D echo --clobber
-          $p = Start-Process echo\Echo.exe "--installer-pilote" -Wait -PassThru
-          "écran virtuel : code $($p.ExitCode)"
-          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" MMTaskbarEnabled 1 -Type DWord
-          DisplaySwitch.exe /extend; Start-Sleep 5
-          Stop-Process -Name explorer -Force; Start-Sleep 12
-          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
-          target\release\sonde.exe ecrans "$pwd\barre\demarrer.dll"
       - name: Photos
         if: "!cancelled()"
         shell: pwsh

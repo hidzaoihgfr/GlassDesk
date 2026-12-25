@@ -185,3 +185,21 @@ pub fn type_all(list: &[String]) {
         pause(60);
     }
 }
+
+/// Le niveau de droits de ce programme : 0x2000 ordinaire, 0x3000 administrateur.
+pub fn integrity() -> u32 {
+    use windows::Win32::Security::*;
+    unsafe {
+        let (mut t, mut b, mut n) = (HANDLE::default(), [0u8; 256], 0);
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).is_err() || GetTokenInformation(t, TokenIntegrityLevel, Some(b.as_mut_ptr() as *mut _), 256, &mut n).is_err() {
+            return 0;
+        }
+        let l = &*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        *GetSidSubAuthority(l.Label.Sid, *GetSidSubAuthorityCount(l.Label.Sid) as u32 - 1)
+    }
+}
+pub fn my_token() -> windows::core::Result<HANDLE> {
+    let mut t = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), windows::Win32::Security::TOKEN_ALL_ACCESS, &mut t)? };
+    Ok(t)
+}

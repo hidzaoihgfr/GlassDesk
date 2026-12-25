@@ -309,6 +309,7 @@ pub fn run(library: Option<&str>, stuck: bool, log: Option<String>) -> anyhow::R
             say(&format!("BARRE {:?}", crate::barre::load(l)));
         }
         pause(200);
+        say(&format!("NIVEAU {:#x}", integrity()));
         say("PRÊT");
         if stuck {
             std::thread::sleep(std::time::Duration::from_secs(3600));

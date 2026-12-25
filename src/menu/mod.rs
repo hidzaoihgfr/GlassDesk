@@ -182,6 +182,8 @@ pub struct Menu {
     pub back: Option<TextureHandle>,
     mouse: Pos2,
     glow: f32,
+    /// De 0 à 1 pendant l'ouverture.
+    shown: f32,
 }
 
 pub fn font(size: f32, bold: bool) -> FontId {
@@ -273,6 +275,7 @@ impl Menu {
     /// Dessine le menu, et dit ce qui a été demandé. `shown` : de 0 à 1 pendant l'ouverture.
     pub fn show(&mut self, ui: &mut Ui, stock: &Stock, now: &Now, shown: f32) -> Vec<Act> {
         let mut acts = vec![];
+        self.shown = shown;
         let window = ui.max_rect();
         let grow = 1.0 - (1.0 - shown).powi(3);
         ui.set_opacity(shown.powf(0.8));
@@ -820,6 +823,8 @@ impl Menu {
 
     /// Quelques mots au-dessus d'un bouton survolé.
     fn hint(&self, ui: &Ui, at: Pos2, t: &str, k: f32) {
+        // Elle n'apparaît pas avant le menu lui-même.
+        let k = k * self.shown.powi(2);
         if k <= 0.01 {
             return;
         }

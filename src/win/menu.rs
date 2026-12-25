@@ -1014,7 +1014,8 @@ fn keep_sky(shared: Arc<Shared>, asked: Receiver<Sky>) {
             }
             Sky::Now => {
                 let Some(c) = shared.config.lock().city.clone() else { continue };
-                if last.as_ref().is_some_and(|(o, t)| *o == c && t.elapsed() < Duration::from_secs(900)) {
+                // Encore fraîche, et toujours affichée : la même ville a pu être choisie de nouveau.
+                if last.as_ref().is_some_and(|(o, t)| *o == c && t.elapsed() < Duration::from_secs(900)) && BOARD.stock.lock().weather.is_some() {
                     continue;
                 }
                 // Une météo de ce matin ne vaut plus rien ce soir.

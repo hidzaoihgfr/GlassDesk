@@ -697,6 +697,19 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         check(gone && again && n.iter().filter(|t| *t == "clic").count() == 1, &format!("un clic sur le jeu referme le menu, et le jeu le reçoit une fois : {n:?}"));
         check(g.pace() > 0 && !bar_is_seen(), "le jeu tourne toujours, sans la barre par-dessus");
 
+        // Juste au bord, dans l'ombre du menu.
+        keys("win");
+        soon(1500, ours);
+        pause(400);
+        g.news();
+        press(-14.0, 200.0, false);
+        let gone = soon(1500, || !ours()).is_some();
+        let again = soon(1500, || g.is_front()).is_some();
+        let low = soon(1500, || !bar_is_seen());
+        pause(200);
+        let n = g.news();
+        check(gone && again && low.is_some() && n.iter().filter(|t| *t == "clic").count() == 1, &format!("juste au bord aussi, et la barre repart en {low:?} ms : {n:?}"));
+
         // Un clic sur la barre : elle reste, jusqu'au retour dans le jeu.
         keys("win");
         soon(1500, ours);

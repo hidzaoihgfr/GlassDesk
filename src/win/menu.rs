@@ -445,6 +445,8 @@ struct Face {
     before: isize,
     /// La barre des tâches, amenée devant un jeu, et ce jeu.
     lifted: Option<(isize, isize)>,
+    /// Le menu parti, jusqu'à quand attendre que ce jeu revienne devant.
+    lower_by: Option<Instant>,
     opened: Instant,
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
@@ -476,7 +478,9 @@ impl Face {
             next: None,
             slot: false,
             birth: Instant::now(),
-            before: 0, lifted: None,
+            before: 0,
+            lifted: None,
+            lower_by: None,
             opened: Instant::now(),
             closed: None,
             left: None,
@@ -544,6 +548,8 @@ impl Face {
         }
         self.phase = Phase::Hidden;
         self.next = None;
+        self.lower_by = self.lifted.map(|_| Instant::now());
+        self.lower();
         self.build();
     }
 
@@ -597,10 +603,13 @@ impl Face {
             return;
         }
         // Comme avec le menu de Windows, la barre des tâches revient par-dessus le jeu.
-        self.lifted = bar_near(&s.place).filter(|b| game && !is_above(*b, before)).map(|b| {
-            order(b, HWND_TOPMOST);
-            (b.0 as isize, before.0 as isize)
-        });
+        self.lower_by = None;
+        if self.lifted.is_none_or(|(_, g)| g != before.0 as isize) {
+            self.lifted = bar_near(&s.place).filter(|b| game && !is_above(*b, before)).map(|b| {
+                order(b, HWND_TOPMOST);
+                (b.0 as isize, before.0 as isize)
+            });
+        }
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
@@ -645,16 +654,6 @@ impl Face {
         }
     }
     fn hide(&mut self) {
-        // Le jeu est revenu devant : la barre repasse derrière lui, si Windows ne l'a pas déjà fait.
-        if let Some((bar, game)) = self.lifted.take().map(|(b, g)| (HWND(b as *mut _), HWND(g as *mut _))) {
-            let mine = unsafe { GetForegroundWindow() } == game && is_above(bar, game);
-            #[cfg(feature = "essai")]
-            println!("        barre à remettre derrière le jeu : {mine}");
-            if mine {
-                order(bar, HWND_NOTOPMOST);
-                order(bar, game);
-            }
-        }
         (self.phase, self.next) = (Phase::Hidden, None);
         self.blank();
         unsafe {
@@ -663,6 +662,24 @@ impl Face {
             let _ = ShowWindow(self.h, SW_HIDE);
         }
         self.left = Some(Instant::now());
+        self.lower_by = self.lifted.map(|_| Instant::now() + Duration::from_millis(1500));
+        self.lower();
+    }
+    /// Le jeu revenu devant, la barre repasse derrière lui, si Windows ne l'a pas déjà fait. Une autre fenêtre à sa place : la barre reste.
+    fn lower(&mut self) {
+        let (Some((bar, game)), Some(by)) = (self.lifted.map(|(b, g)| (HWND(b as *mut _), HWND(g as *mut _))), self.lower_by) else { return };
+        let back = unsafe { GetForegroundWindow() } == game;
+        if back && is_above(bar, game) {
+            order(bar, HWND_NOTOPMOST);
+            order(bar, game);
+            #[cfg(feature = "essai")]
+            println!("        barre remise derrière le jeu");
+        }
+        if back || Instant::now() > by {
+            (self.lifted, self.lower_by) = (None, None);
+        } else {
+            self.next = Some(Instant::now() + Duration::from_millis(40));
+        }
     }
 
     fn hear(&mut self, w: Word) -> bool {
@@ -777,6 +794,12 @@ impl Face {
 
     fn draw(&mut self) {
         self.next = None;
+        // Le menu vient de partir de devant un jeu : la barre d'abord, puis le clic à refaire.
+        if self.phase == Phase::Hidden && self.lower_by.is_some() {
+            self.lower();
+            self.click_again();
+            return;
+        }
         if self.click_again() {
             return;
         }

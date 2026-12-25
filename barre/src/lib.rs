@@ -40,6 +40,8 @@ const GONE: u32 = WM_APP + 2;
 const LEAVE: u32 = WM_APP + 3;
 /// Le volume vient de changer, de 0 à 100 : à montrer un instant.
 const VOLUME: u32 = WM_APP + 4;
+/// Amener une fenêtre devant : celle du lecteur, après un clic sur la pochette.
+const FRONT: u32 = WM_APP + 6;
 /// Les minuteries : morceaux en attente, avancée de la musique, et volume à effacer.
 const WAIT: usize = 1;
 const BEAT: usize = 2;
@@ -386,6 +388,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             each_island(|i| i.music().iter().for_each(|m| m.beat()));
             SetTimer(Some(hwnd), HUSH, 1400, None);
             LRESULT(1)
+        }
+        FRONT => {
+            // L'explorateur a reçu le clic : Windows le laisse faire, alors qu'il refuse parfois à GlassDesk.
+            let ok = musique::wants_player() && SetForegroundWindow(HWND(wp.0 as *mut _)).as_bool();
+            LRESULT(ok as isize)
         }
         WM_TIMER if wp.0 == HUSH => {
             let _ = KillTimer(Some(hwnd), HUSH);

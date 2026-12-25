@@ -26,6 +26,7 @@ const KNOWN: [Known; 5] = [
 const SET: u32 = WM_APP + 1;
 const LEAVE: u32 = WM_APP + 3;
 const VOLUME: u32 = WM_APP + 4;
+const FRONT: u32 = WM_APP + 6;
 
 /// Les fenêtres par lesquelles une version de la bibliothèque reçoit ses réglages. Vide : elle n'est pas chargée.
 fn doors(class: PCWSTR) -> Vec<HWND> {
@@ -53,6 +54,11 @@ pub fn show_volume(v: usize) {
     for h in doors(KNOWN[0].class) {
         send(h, VOLUME, v);
     }
+}
+
+/// Demande à l'explorateur d'amener cette fenêtre devant. Il ne le fait que juste après un clic sur la pochette.
+pub fn bring(h: HWND) -> bool {
+    doors(KNOWN[0].class).into_iter().any(|d| send(d, FRONT, h.0 as usize))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

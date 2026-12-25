@@ -56,6 +56,8 @@ struct Heard {
     picture: Rc<Vec<u8>>,
     /// Le volume, montré un instant quand la molette tourne.
     volume: Option<u8>,
+    /// Dernier clic sur la pochette.
+    opened: Option<Instant>,
 }
 thread_local!(static HEARD: RefCell<Heard> = RefCell::default());
 
@@ -88,6 +90,10 @@ pub unsafe fn receive(teller: isize, what: &COPYDATASTRUCT) -> bool {
 }
 pub fn set_volume(v: Option<u8>) {
     hear(|h| h.volume = v);
+}
+/// La pochette vient-elle d'être touchée ? Rien d'autre ne permet de faire passer une fenêtre devant.
+pub fn wants_player() -> bool {
+    heard().opened.is_some_and(|t| t.elapsed().as_secs() < 3)
 }
 /// GlassDesk s'est fermé.
 pub fn forget() {
@@ -340,6 +346,8 @@ impl Music {
         // Le temps garde la place de sa plus longue écriture : la bulle ne tremble pas à chaque seconde.
         write(&self.time, &if s.long > 0.0 { format!("{0} / {0}", clock(s.long)) } else { String::new() });
         write(&self.artist, &s.artist);
+        // Sans artiste, le titre se met au milieu.
+        let _ = Canvas::SetTop(&self.title, if s.artist.is_empty() { 13.0 } else { 5.0 });
         let time = if s.long > 0.0 { width(&self.time) } else { 0.0 };
         self.sizes.set((width(&self.title).max(width(&self.artist)).max(46.0), time));
         self.reveal();
@@ -489,7 +497,10 @@ impl Music {
                     tell(2, 0);
                 }
                 (Spot::Next, Spot::Next) if s.can[2] => tell(3, 0),
-                (Spot::Cover, Spot::Cover) => tell(4, 0),
+                (Spot::Cover, Spot::Cover) => {
+                    hear(|h| h.opened = Some(Instant::now()));
+                    tell(4, 0);
+                }
                 (Spot::Line(_), Spot::Line(p)) if s.can[3] && s.long > 0.0 => {
                     let at = s.long * p as f64;
                     hear(|h| h.song = Some(Rc::new(Song { at, since: Instant::now(), ..(*s).clone() })));

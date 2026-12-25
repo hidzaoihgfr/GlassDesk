@@ -71,6 +71,7 @@ Windows.UI.Input.PointerPointProperties
 Windows.Win32.System.DataExchange.COPYDATASTRUCT
 Windows.Win32.UI.WindowsAndMessaging.WM_COPYDATA
 Windows.Win32.UI.WindowsAndMessaging.AllowSetForegroundWindow
+Windows.Win32.UI.WindowsAndMessaging.SetForegroundWindow
 Windows.UI.Xaml.Controls.Panel
 Windows.UI.Xaml.Controls.UIElementCollection
 Windows.UI.Xaml.Media.Transform

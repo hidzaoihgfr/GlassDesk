@@ -151,7 +151,7 @@ impl Seen {
         let (from, to) = parts.first().copied().unwrap_or_default();
         let top = i.height() as i32 - 46;
         let light = |x: usize, y: i32| i.get_pixel_checked(x as u32, y as u32).is_some_and(|p| p.0.iter().all(|v| *v > 200));
-        // Les seuls traits clairs aussi hauts : ceux des boutons. Fins pour reculer et avancer, larges pour la pause.
+        // Les seuls traits clairs aussi hauts : ceux des boutons, le premier pour reculer, le dernier pour avancer.
         let mut bars: Vec<(usize, usize)> = vec![];
         for x in (from + 40..to).filter(|x| (top + 15..top + 25).all(|y| light(*x, y))) {
             match bars.last_mut() {
@@ -159,10 +159,11 @@ impl Seen {
                 _ => bars.push((x, x + 1)),
             }
         }
-        let playing = bars.len() == 4;
         let at = |b: Option<&(usize, usize)>, more: i32| b.map(|b| b.0 as i32 + more).unwrap_or(-1);
         // Un bouton sur trente points : le recul commence à 7, l'avance finit à 21.
         let buttons = if bars.len() >= 2 { vec![at(bars.first(), 7), (at(bars.first(), 7) + at(bars.last(), -5)) / 2, at(bars.last(), -5)] } else { vec![] };
+        // La pause a deux larges barres ; la lecture n'a que le bord de son triangle.
+        let playing = buttons.get(1).is_some_and(|m| bars.iter().filter(|b| b.1 - b.0 >= 3 && (b.0 as i32 - m).abs() < 10).count() == 2);
         let y = top + 40;
         let done = (from + 13..to.saturating_sub(13)).filter(|x| light(*x, y)).count();
         let line = done as f32 / (to.saturating_sub(from + 26)).max(1) as f32;
@@ -195,7 +196,7 @@ pub fn run() -> Result<()> {
     let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
     (shared.config.lock().look, shared.config.lock().choice) = (Look::Clear, None);
     away();
-    let before = photo("40-avant");
+    photo("40-avant");
     let desk = Desk::start(shared.clone());
     let t = until(20, || *shared.bar.lock() == Bar::Dressed);
     pause(1500);
@@ -256,6 +257,13 @@ pub fn run() -> Result<()> {
     check(!front(), "le lecteur est réduit");
     click(left + 20, 26);
     let t = until(4, front);
+    if t.is_none() {
+        let mut name = [0u16; 128];
+        let h = unsafe { GetForegroundWindow() };
+        let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+        println!("        devant : {} ; lecteur réduit : {}", String::from_utf16_lossy(&name[..n]), unsafe { IsIconic(HWND(fake.window as *mut _)) }.as_bool());
+        photo("53-lecteur");
+    }
     check(t.is_some(), &format!("un clic sur la pochette le montre en {t:?}"));
     unsafe {
         let _ = ShowWindow(HWND(fake.window as *mut _), SW_MINIMIZE);
@@ -276,7 +284,10 @@ pub fn run() -> Result<()> {
     let t = until(5, || changed(&bare, &screen(), w!("Shell_TrayWnd")).0.len() == 4);
     check(t.is_some() && barre::explorer() == shell, &format!("remise, elle revient en {t:?}, l'explorateur tient bon"));
 
-    // Un petit écran : la bulle se fait plus petite, sans toucher les applications.
+    // Les icônes des applications, pour voir l'ensemble.
+    go(1051, 24);
+    photo("54-icones");
+    // Un petit écran : la bulle se fait plus petite, sans toucher les applications. Avec la météo, elle n'y tient plus.
     fake.play("Nightcall", "Kavinsky", INK)?;
     fake.be_at(107.0, 258.0)?;
     size(1024, 768);
@@ -290,7 +301,8 @@ pub fn run() -> Result<()> {
     pause(2500);
     let s = look(&little, "52-petit-ecran");
     let small = s.parts.first().map_or(0, |p| p.1 - p.0);
-    check(s.parts.len() == 4 && s.parts[0].1 + 6 < s.parts[1].0 && s.buttons.len() == 3 && (small as i32) < right - left && near(s.ink, INK), &format!("petit écran : {:?}, {small} points au lieu de {}", s.parts, right - left));
+    let fits = s.parts.len() == 4 && s.parts[0].1 + 6 < s.parts[1].0 && s.buttons.len() == 3 && (small as i32) < right - left && near(s.ink, INK);
+    check(fits || s.parts.len() == 3 && s.parts[0].0 < 285, &format!("petit écran : {:?}, {small} points au lieu de {}", s.parts, right - left));
     size(1920, 1080);
     fake.play("Un autre", "Quelqu'un", [40, 90, 210])?;
 
@@ -306,15 +318,21 @@ pub fn run() -> Result<()> {
     let t = until(6, || changed(&bare, &screen(), w!("Shell_TrayWnd")).0.len() == 3);
     check(t.is_some(), &format!("le lecteur se ferme : la bulle s'en va en {t:?}"));
 
-    // Tout redevient comme avant, l'écart de l'heure compris.
+    // Tout redevient comme avant, l'écart de l'heure compris : la barre doit être celle d'un explorateur tout neuf.
     let shell = barre::explorer();
     desk.close();
     pause(1500);
     away();
     let after = photo("51-apres");
+    check(barre::explorer() == shell, "GlassDesk fermé, l'explorateur tient bon");
+    barre::restart_explorer();
+    let t = until(30, || barre::explorer().is_some_and(|p| Some(p) != shell));
+    pause(9000);
+    away();
+    let fresh = photo("55-explorateur-neuf");
     let (w, h) = (after.width(), after.height());
     // Les icônes de droite, à gauche de l'heure qui a pu changer.
-    let other = (w - 215..w - 118).flat_map(|x| (h - 44..h - 4).map(move |y| (x, y))).filter(|(x, y)| (0..3).any(|k| before.get_pixel(*x, *y).0[k].abs_diff(after.get_pixel(*x, *y).0[k]) > 24)).count();
-    check(barre::explorer() == shell && other < 60, &format!("GlassDesk fermé, la droite de la barre est comme avant ({other} points changés)"));
+    let other = (w - 260..w - 118).flat_map(|x| (h - 44..h - 4).map(move |y| (x, y))).filter(|(x, y)| (0..3).any(|k| fresh.get_pixel(*x, *y).0[k].abs_diff(after.get_pixel(*x, *y).0[k]) > 24)).count();
+    check(t.is_some() && other < 60, &format!("la droite de la barre est bien celle de Windows ({other} points changés)"));
     Ok(())
 }

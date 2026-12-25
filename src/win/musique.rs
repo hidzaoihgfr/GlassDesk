@@ -445,6 +445,12 @@ fn open(player: &str, title: &str) {
                 let _ = ShowWindow(*h, SW_RESTORE);
             }
             let _ = SetForegroundWindow(*h);
+            #[cfg(feature = "essai")]
+            println!("        lecteur devant du premier coup : {}", GetForegroundWindow() == *h);
+            // Windows refuse parfois à un programme resté derrière.
+            if GetForegroundWindow() != *h {
+                barre::bring(*h);
+            }
         }
         return;
     }

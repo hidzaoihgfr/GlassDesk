@@ -233,6 +233,45 @@ pub fn alone() -> Result<()> {
     Ok(())
 }
 
+/// Agrandit tout, comme dans les paramètres de Windows : 0 pour 100 %, 1 pour 125 %, 2 pour 150 %.
+fn zoom(step: i32) -> bool {
+    use windows::Win32::Devices::Display::*;
+    #[repr(C)]
+    struct Get {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        least: i32,
+        now: i32,
+        most: i32,
+    }
+    #[repr(C)]
+    struct Set {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        to: i32,
+    }
+    unsafe {
+        let (mut n, mut m) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n, &mut m).is_err() {
+            return false;
+        }
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); m as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n, paths.as_mut_ptr(), &mut m, modes.as_mut_ptr(), None).is_err() || n == 0 {
+            return false;
+        }
+        let s = paths[0].sourceInfo;
+        // Ces deux demandes ne sont pas dans la documentation : ce sont celles des paramètres de Windows.
+        let head = |kind, size| DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind), size, adapterId: s.adapterId, id: s.id };
+        let mut g = Get { header: head(-3, 32), least: 0, now: 0, most: 0 };
+        if DisplayConfigGetDeviceInfo(&mut g.header) != 0 {
+            return false;
+        }
+        let to = Set { header: head(-4, 24), to: g.least + step };
+        let ok = DisplayConfigSetDeviceInfo(&to.header) == 0;
+        info(&format!("agrandissement de {} à {} : {ok}", g.now - g.least, step));
+        pause(3500);
+        ok
+    }
+}
+
 /// Une fenêtre qui couvre tout l'écran, comme un jeu.
 fn full() -> isize {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
@@ -300,6 +339,8 @@ fn named(ids: &[String]) -> Vec<String> {
 /// `part` : « gestes » ou « secours », pour les essayer en même temps sur deux machines. Sans rien, tout y passe.
 pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // Une de ces machines ouvre toute seule cette fenêtre, qui prend les touches de l'essai.
+    kill(&["wsl.exe"]);
     tidy();
     // Ce que fait cette machine, sans GlassDesk.
     keys("win");
@@ -336,7 +377,11 @@ fn gestures(shared: &Shared, start: Instant) {
     let (mut mine, mut wrong, mut shut) = (0, 0, 0);
     for i in 0..6 {
         keys("win");
-        mine += soon(1500, ours).is_some() as u32;
+        let up = soon(1500, ours).is_some();
+        mine += up as u32;
+        if !up {
+            info(&format!("à la pression {i}, devant : {} ; {}", describe(front()), state()));
+        }
         for _ in 0..5 {
             wrong += theirs() as u32;
             pause(50);
@@ -362,7 +407,11 @@ fn gestures(shared: &Shared, start: Instant) {
         keys("win");
         // Aussitôt après la touche, sans attendre que le menu soit là.
         write("note");
-        got += is("recherche=note ") as u32;
+        let whole = is("recherche=note ");
+        got += whole as u32;
+        if !whole {
+            info(&format!("reçu : {} ; devant : {}", state(), describe(front())));
+        }
         keys("esc");
         soon(700, || !ours());
         pause(150);
@@ -508,9 +557,19 @@ fn gestures(shared: &Shared, start: Instant) {
 /// La musique, la météo, l'arrêt, le bouton, puis tout ce qui peut mal tourner.
 fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
-    let f = Fake::new()?;
+    let mut f = Fake::new()?;
     f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-    let t = until(8, || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some()));
+    let there = || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some());
+    let mut t = until(8, there);
+    if t.is_none() {
+        // Une machine toute neuve n'a pas toujours fini de préparer cette partie de Windows.
+        let known = Fake::known();
+        info(&format!("lecteurs que Windows connaît : {known:?}"));
+        check(known.is_empty(), "si Windows connaît le lecteur, le menu aussi");
+        f = Fake::new()?;
+        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+        t = until(8, there);
+    }
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
@@ -604,6 +663,23 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
             go(x, y);
             pause(700);
             picture("76-grand-ecran");
+            keys("esc");
+            pause(400);
+            // Tout agrandi une fois et demie, comme sur beaucoup de portables.
+            if zoom(2) {
+                let up = open();
+                unsafe {
+                    let _ = GetWindowRect(window(), &mut r);
+                }
+                // Un clic doit encore tomber juste.
+                press(193.0, 99.0, false);
+                let hit = is("toutes=true");
+                picture("78-agrandi");
+                check(up && hit && (r.right - r.left - 1104).abs() < 3, &format!("à 150 %, le menu fait {} points de large, et les clics tombent juste", r.right - r.left));
+                keys("esc");
+                pause(400);
+                zoom(0);
+            }
         }
         keys("esc");
         pause(400);

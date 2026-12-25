@@ -38,7 +38,14 @@ impl Door {
         all.SetHorizontalAlignment(HorizontalAlignment::Left)?;
         all.SetWidth(0.0)?;
         let e: UIElement = all.cast()?;
-        let look = |how: &'static str| PointerEventHandler::new(move |_, _| Ok(crate::with_door(key, |d| d.look(how))));
+        let look = |how: &'static str| {
+            PointerEventHandler::new(move |_, _| {
+                // Entré, ou parti en glissant : aucun clic n'est en cours.
+                DOWN.set(false);
+                crate::with_door(key, |d| d.look(how));
+                Ok(())
+            })
+        };
         e.PointerEntered(&look("PointerOver"))?;
         e.PointerExited(&look("Normal"))?;
         e.PointerPressed(&PointerEventHandler::new(move |s, e| {

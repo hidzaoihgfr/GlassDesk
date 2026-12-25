@@ -113,6 +113,12 @@ impl Fake {
         t.SetEndTime(time(long))?;
         Ok(self.media.UpdateTimelineProperties(&t)?)
     }
+    /// Les lecteurs que Windows connaît en ce moment.
+    pub fn known() -> Vec<String> {
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+        let list = || -> windows::core::Result<Vec<String>> { Ok(Manager::RequestAsync()?.join()?.GetSessions()?.into_iter().map(|s| s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default()).collect()) };
+        list().unwrap_or_else(|e| vec![format!("{e}")])
+    }
     /// A-t-on reçu cette demande ?
     pub fn got(&self, what: &str) -> bool {
         let t = until(4, || self.asked.lock().iter().any(|a| a.starts_with(what)));

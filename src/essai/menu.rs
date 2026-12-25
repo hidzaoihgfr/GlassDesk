@@ -553,6 +553,29 @@ pub fn run() -> Result<()> {
         pause(400);
     }
 
+    // Un écran plus grand, puis de nouveau le petit : le menu suit.
+    shared.config.lock().look = Look::Island;
+    desk.dress();
+    for (w, h) in [(1920, 1080), (1024, 768)] {
+        super::musique::size(w, h);
+        pause(3500);
+        let up = open();
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(window(), &mut r);
+        }
+        let real = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        check(up && ((r.left + r.right) / 2 - real / 2).abs() < 3, &format!("écran de {real} points de large : le menu est au milieu, de {} à {}", r.left, r.right));
+        if w > 1024 {
+            let (x, y) = at(320.0, 180.0);
+            go(x, y);
+            pause(700);
+            picture("76-grand-ecran");
+        }
+        keys("esc");
+        pause(400);
+    }
+
     println!("--- pendant un jeu, puis figé");
     let g = full();
     let t = until(4, || !WATCHING.load(Ordering::Relaxed));

@@ -243,7 +243,7 @@ fn near(a: [u8; 3], b: [u8; 3]) -> bool {
     (0..3).all(|k| a[k].abs_diff(b[k]) < 16)
 }
 
-fn size(w: u32, h: u32) {
+pub fn size(w: u32, h: u32) {
     let m = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmPelsWidth: w, dmPelsHeight: h, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
     println!("        écran en {w} sur {h} : {}", unsafe { ChangeDisplaySettingsW(Some(&m), CDS_TYPE(0)) }.0);
     pause(4000);

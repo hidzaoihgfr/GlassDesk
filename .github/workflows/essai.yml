@@ -105,6 +105,9 @@ jobs:
           Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 10
+          # Ouverte malgré tout, cette fenêtre Linux se referme d'elle-même en une minute, et décalerait les icônes au milieu des mesures.
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-Process wsl -ErrorAction SilentlyContinue) -and $t.Elapsed.TotalSeconds -lt 75) { Start-Sleep 1 }
           # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
           (New-Object -ComObject Shell.Application).MinimizeAll()
           # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
@@ -138,6 +141,22 @@ jobs:
           Get-Content essai\reglages5\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           exit $c
+      # Un lecteur ne doit jamais être oublié : ni s'il démarre à l'instant où GlassDesk fait sa connaissance, ni si Windows relance son service.
+      - name: Lecteurs oubliés
+        if: ${{ matrix.partie == 'musique' && !cancelled() }}
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
+          $mal = 0
+          target\release\glassdesk.exe --essai-departs
+          if ($LASTEXITCODE) { $mal++ }
+          target\release\glassdesk.exe --essai-lecteur 300 arret
+          if ($LASTEXITCODE) { $mal++ }
+          target\release\glassdesk.exe --essai-lecteur 2500 relance
+          if ($LASTEXITCODE) { $mal++ }
+          exit $mal
       # De vraies touches et de vrais clics, puis tout ce qui peut mal tourner, jusqu'à l'arrêt brutal de GlassDesk.
       - name: Le menu Démarrer
         if: matrix.partie == 'gestes' || matrix.partie == 'secours'

@@ -851,7 +851,9 @@ fn run(shared: Arc<Shared>) {
     let (s, t) = (shared.clone(), shared.clone());
     std::thread::spawn(move || keep_apps(s, jobs));
     std::thread::spawn(move || keep_sky(t, asked));
+    // De quoi montrer dès la première ouverture.
     let _ = work.send(Work::Look);
+    let _ = sky.send(Sky::Now);
     touche::reserve(h);
     let mut f = Face::new(h, shared, work, sky);
     // Le dernier : à partir de là, on peut lui parler.

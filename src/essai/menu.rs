@@ -226,6 +226,59 @@ fn settings(look: Look, menu: bool) -> Arc<Shared> {
     shared
 }
 
+/// Le service de Windows qui connaît les lecteurs, arrêté puis relancé.
+fn restart_players() {
+    let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Service NPSMSvc_* | ForEach-Object { Restart-Service $_.Name -Force; (Get-Service $_.Name).Status }"]).output();
+    info(&format!("service de musique relancé : {}", done.map(|o| format!("{} {}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())).unwrap_or_else(|e| e.to_string())));
+}
+
+/// Un lecteur, et rien d'autre : le menu le voit-il, même quand le service de Windows vient de démarrer, ou redémarre en pleine lecture ?
+/// `late` : l'attente, en millisecondes, entre GlassDesk et le lecteur.
+pub fn player(late: u64) -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    restart_players();
+    let desk = Desk::start(settings(Look::Island, true));
+    pause(late);
+    let there = || stock().song.map(|s| (s.title, s.playing, s.cover.is_some()));
+    let tell = |what: &str, t: Option<u128>| info(&format!("{what} : menu {:?} en {t:?} ms ; Windows {:?} ; {}", there(), Fake::known(), crate::win::musique::SAID.lock()));
+    let is = |title: &str| there().is_some_and(|s| s == (title.to_string(), true, true));
+    let f = Fake::new()?;
+    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+    let mut t = soon(3000, || is("Nightcall"));
+    tell(&format!("lecteur {late} ms après"), t);
+    // Si Windows lui-même n'en sait rien, GlassDesk n'y peut rien : le lecteur se présente à nouveau.
+    if t.is_none() && !Fake::known().iter().any(|k| k.1 == "Nightcall") {
+        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+    }
+    if t.is_none() {
+        t = soon(15000, || is("Nightcall"));
+        tell("plus tard", t);
+    }
+    check(t.is_some(), "la musique arrive dans le menu");
+
+    restart_players();
+    f.play("Resonance", "Home", [40, 90, 200])?;
+    let t = soon(3000, || is("Resonance"));
+    tell("après le service", t);
+    let f = if t.is_none() && !Fake::known().iter().any(|k| k.1 == "Resonance") {
+        info("ce lecteur-là a perdu Windows : un autre prend la suite");
+        let f = Fake::new()?;
+        f.play("Resonance", "Home", [40, 90, 200])?;
+        f
+    } else {
+        f
+    };
+    let t = t.or_else(|| soon(15000, || is("Resonance")));
+    tell("et ensuite", t);
+    check(t.is_some(), "le service de Windows relancé, la musique revient dans le menu");
+    f.play("Midnight City", "M83", [150, 40, 160])?;
+    let t = soon(4000, || is("Midnight City"));
+    tell("morceau suivant", t);
+    check(t.is_some(), "et elle suit de nouveau les morceaux");
+    desk.close();
+    Ok(())
+}
+
 /// Un GlassDesk à part, qu'on pourra arrêter brutalement.
 pub fn alone() -> Result<()> {
     let _desk = Desk::start(settings(Look::Island, true));
@@ -557,7 +610,7 @@ fn gestures(shared: &Shared, start: Instant) {
 /// La musique, la météo, l'arrêt, le bouton, puis tout ce qui peut mal tourner.
 fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
-    let mut f = Fake::new()?;
+    let f = Fake::new()?;
     f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
     let there = || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some());
     let mut t = until(8, there);
@@ -565,8 +618,7 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
         // Une machine toute neuve n'a pas toujours fini de préparer cette partie de Windows.
         let known = Fake::known();
         info(&format!("lecteurs que Windows connaît : {known:?}"));
-        check(known.is_empty(), "si Windows connaît le lecteur, le menu aussi");
-        f = Fake::new()?;
+        check(!known.iter().any(|k| k.1 == "Nightcall" && k.2), "si Windows sait ce que joue le lecteur, le menu aussi");
         f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
         t = until(8, there);
     }

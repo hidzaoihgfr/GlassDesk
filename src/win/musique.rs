@@ -47,6 +47,8 @@ const OFTEN: usize = 2;
 const SLIDE: usize = 3;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
+/// Aucun lecteur depuis aussi longtemps : la liste est peut-être périmée, on la redemande.
+const RENEW: Duration = Duration::from_secs(10);
 
 /// La fenêtre de la musique, pour lui parler d'ailleurs.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -58,6 +60,10 @@ pub fn wake() {
 pub fn press(what: usize) {
     post(WINDOW.load(Ordering::Relaxed), PLAYER, what);
 }
+
+/// Essais : ce que la dernière lecture a donné.
+#[cfg(feature = "essai")]
+pub static SAID: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 
 /// Essais : tout ce que la molette a tourné.
 #[cfg(feature = "essai")]
@@ -199,7 +205,8 @@ struct Worker {
     soon: Option<u32>,
     /// Lecture de temps en temps, au cas où Windows oublierait de prévenir.
     often: bool,
-    manager: Option<(Manager, i64, i64)>,
+    /// La liste des lecteurs, telle que Windows l'a donnée, et quand.
+    manager: Option<(Manager, i64, i64, Instant)>,
     followed: Vec<Followed>,
     /// Le menu Démarrer montre aussi la musique, et ce qu'il en sait déjà.
     menu: bool,
@@ -222,12 +229,24 @@ impl Worker {
         Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
-    fn leave(&mut self) {
+    /// Demandée trop tôt, au démarrage de Windows, cette liste peut rester vide pour de bon. Et si Windows relance le service qui la
+    /// tient, elle ne répond plus. Dans les deux cas, on la redemande.
+    fn is_stale(&self) -> bool {
+        #[cfg(feature = "essai")]
+        if std::env::var_os("GLASSDESK_SANS_RELANCE").is_some() {
+            return false;
+        }
+        self.manager.as_ref().is_some_and(|m| m.0.GetSessions().is_err() || self.followed.is_empty() && m.3.elapsed() > RENEW)
+    }
+    fn drop_manager(&mut self) {
         self.followed.clear();
-        if let Some((m, a, b)) = self.manager.take() {
+        if let Some((m, a, b, _)) = self.manager.take() {
             let _ = m.RemoveSessionsChanged(a);
             let _ = m.RemoveCurrentSessionChanged(b);
         }
+    }
+    fn leave(&mut self) {
+        self.drop_manager();
         (self.told, self.picture) = (None, None);
         self.doors.clear();
         self.menu = false;
@@ -267,7 +286,17 @@ impl Worker {
         if self.doors.is_empty() && !menu {
             return;
         }
-        let (song, properties) = self.read().unwrap_or_default();
+        if self.is_stale() {
+            self.drop_manager();
+        }
+        let read = self.read();
+        #[cfg(feature = "essai")]
+        {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let sessions = self.manager.as_ref().map(|m| m.0.GetSessions().map(|s| s.Size()));
+            *SAID.lock() = format!("lecture {} : {:?}, lecteurs {sessions:?}, suivis {}", N.fetch_add(1, Ordering::Relaxed), read.as_ref().map(|r| (&r.0.title, r.0.playing, r.0.shown)).map_err(|e| e.to_string()), self.followed.len());
+        }
+        let (song, properties) = read.unwrap_or_default();
         let other = self.told.as_ref().is_none_or(|(o, _)| (&o.player, &o.title, &o.artist) != (&song.player, &song.title, &song.artist));
         if other {
             self.picture_until = Some(Instant::now() + Duration::from_secs(8));
@@ -309,7 +338,7 @@ impl Worker {
         let (m, me) = (Manager::RequestAsync()?.join()?, self.me);
         let a = m.SessionsChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, LIST))))?;
         let b = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, TITLE))))?;
-        self.manager = Some((m.clone(), a, b));
+        self.manager = Some((m.clone(), a, b, Instant::now()));
         Ok(m)
     }
 

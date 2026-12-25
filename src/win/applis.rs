@@ -30,8 +30,12 @@ impl Found {
 
     /// Son image, telle que Windows la montre.
     pub fn icon(&self) -> Option<ColorImage> {
+        // Une vieille icône n'existe qu'en petit : en grand, Windows l'entoure d'un cadre.
+        self.image(SIDE).filter(|i| !is_framed(i)).or_else(|| self.image(48)).or_else(|| self.image(32))
+    }
+    fn image(&self, side: i32) -> Option<ColorImage> {
         unsafe {
-            let b = self.item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: SIDE, cy: SIDE }, SIIGBF_ICONONLY | SIIGBF_SCALEUP).ok()?;
+            let b = self.item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY | SIIGBF_SCALEUP).ok()?;
             let mut about = BITMAP::default();
             GetObjectW(b.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));
             let (w, h) = (about.bmWidth.clamp(0, 512), about.bmHeight.abs().clamp(0, 512));
@@ -49,6 +53,18 @@ impl Found {
             Some(ColorImage::new([w as usize, h as usize], px.chunks_exact(4).map(|p| if solid { Color32::from_rgb(p[2], p[1], p[0]) } else { Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]) }).collect()))
         }
     }
+}
+
+/// Un trait fin tout autour, et du vide juste derrière.
+fn is_framed(i: &ColorImage) -> bool {
+    let [w, h] = i.resolution();
+    if w < 24 || h < 24 {
+        return false;
+    }
+    let ring = |d: usize| (d..w - d).flat_map(move |x| [(x, d), (x, h - 1 - d)]).chain((d..h - d).flat_map(move |y| [(d, y), (w - 1 - d, y)])).map(|(x, y)| i.pixels()[y * w + x].a());
+    let filled = |d: usize| ring(d).filter(|a| *a > 40).count() * 10 > ring(d).count() * 9;
+    // Le trait est tout au bord, ou presque.
+    (0..4).any(filled) && ring(7).filter(|a| *a < 20).count() * 10 > ring(7).count() * 9
 }
 
 fn name_of(i: &IShellItem, kind: SIGDN) -> String {
@@ -190,4 +206,27 @@ pub fn usual(all: &[App], recent: &[(String, u64)]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sees_a_frame() {
+        let image = |ink: &dyn Fn(usize, usize) -> bool| ColorImage::new([96, 96], (0..96 * 96).map(|i| if ink(i % 96, i / 96) { Color32::WHITE } else { Color32::TRANSPARENT }).collect());
+        let edge = |x: usize, y: usize| x.min(y).min(95 - x).min(95 - y);
+        let small = |x: usize, y: usize| (32..64).contains(&x) && (32..64).contains(&y);
+        assert!(is_framed(&image(&|x, y| edge(x, y) == 0 || small(x, y))));
+        assert!(is_framed(&image(&|x, y| edge(x, y) == 2 || small(x, y))));
+        // Une icône pleine, une ronde et une minuscule n'en ont pas.
+        assert!(!is_framed(&image(&|_, _| true)) && !is_framed(&image(&|x, y| (x as i32 - 48).pow(2) + (y as i32 - 48).pow(2) < 2300)) && !is_framed(&image(&small)));
+    }
+
+    #[test]
+    fn fills_in_the_folders() {
+        std::env::set_var("GLASSDESK_LIEU", "C:\\Ici");
+        assert_eq!(expand("%GLASSDESK_LIEU%\\Programs\\Steam.lnk"), "C:\\Ici\\Programs\\Steam.lnk");
+        assert_eq!(expand("sans rien"), "sans rien");
+    }
 }

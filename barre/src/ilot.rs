@@ -1,6 +1,6 @@
 //! Les bulles de verre de la barre : l'îlot des applications, qui grandit avec elles, à droite les icônes et l'heure, et à
 //! gauche la musique. Un halo suit la souris, et les icônes des applications grossissent sous elle.
-use crate::groupe::{is_app, span, Item};
+use crate::groupe::{is_app, span, tray, Item, Node};
 use crate::liens::*;
 use crate::musique::Music;
 use crate::plan::room;
@@ -320,24 +320,16 @@ struct Part {
     clock: bool,
 }
 
-/// Cherche ce que Windows range à droite, où qu'il le range : selon sa version, c'est à côté des applications, ou parmi elles.
-fn find_tray(e: &DependencyObject, depth: u32, out: &mut Vec<Part>) {
-    for c in children(e) {
-        let kind = class(&c);
-        if kind.starts_with("SystemTray.") && !kind.ends_with("Frame") {
-            let name = c.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default();
-            let clock = name == "NotificationCenterButton" || name == "SecondaryClockStack" || holds(&c, "SystemTray.DateTimeIconContent", 16);
-            if !name.starts_with("ShowDesktop") {
-                out.push(Part { what: c, name, clock });
-            }
-        } else if depth > 0 && !kind.ends_with("Button") {
-            find_tray(&c, depth - 1, out);
-        }
+impl Node for DependencyObject {
+    fn kind(&self) -> String {
+        class(self)
     }
-}
-/// Contient-il un élément de ce genre ?
-fn holds(e: &DependencyObject, kind: &str, depth: u32) -> bool {
-    children(e).iter().any(|c| class(c) == kind || depth > 0 && holds(c, kind, depth - 1))
+    fn name(&self) -> String {
+        self.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default()
+    }
+    fn inside(&self) -> Vec<DependencyObject> {
+        children(self)
+    }
 }
 /// Le tout premier parent.
 fn top(e: &DependencyObject) -> DependencyObject {
@@ -376,11 +368,9 @@ fn outline(e: &DependencyObject, back: &UIElement, depth: usize, t: &mut String)
         if t.len() > 60_000 || depth > 24 {
             return;
         }
-        let f = c.cast::<FrameworkElement>();
-        let name = f.as_ref().ok().and_then(|f| f.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
         let at = c.cast::<UIElement>().and_then(|e| e.TransformToVisual(back)?.TransformPoint(Point { X: 0.0, Y: 0.0 })).map(|p| p.X).unwrap_or(-1.0);
-        let w = f.and_then(|f| f.ActualWidth()).unwrap_or(-1.0);
-        *t += &format!("{}{} #{name} {at:.0}+{w:.0}\r\n", " ".repeat(depth), class(&c));
+        let w = c.cast::<FrameworkElement>().and_then(|f| f.ActualWidth()).unwrap_or(-1.0);
+        *t += &format!("{}{} #{} {at:.0}+{w:.0}\r\n", " ".repeat(depth), c.kind(), c.name());
         outline(&c, back, depth + 1, t);
     }
 }
@@ -549,10 +539,7 @@ impl Island {
     }
     /// Cherche ce que Windows range à droite. `true` : ce n'est plus la même chose.
     fn look_right(&self) -> bool {
-        let mut new = vec![];
-        if let Ok(f) = self.frame.cast() {
-            find_tray(&top(&f), 14, &mut new);
-        }
+        let new: Vec<Part> = self.frame.cast().map(|f| tray(top(&f))).unwrap_or_default().into_iter().map(|(what, name, clock)| Part { what, name, clock }).collect();
         let old = self.parts();
         if new.len() == old.len() && new.iter().zip(&old).all(|(a, b)| a.what == b.what && a.clock == b.clock) {
             return false;

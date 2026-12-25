@@ -226,6 +226,8 @@ struct Moving {
     last: Instant,
     /// Le dessin est en train de suivre un mouvement.
     beat: Option<i64>,
+    /// La taille de la barre au dernier dessin.
+    size: (f32, f32),
 }
 
 pub struct Island {
@@ -402,7 +404,7 @@ impl Island {
             Ok(())
         }))?;
         let (moved, left) = pointer(key, &frame.cast()?)?;
-        let moving = Moving { mouse: (0.0, 0.0), goal: (0.0, 0.0), last: Instant::now(), beat: None };
+        let moving = Moving { mouse: (0.0, 0.0), goal: (0.0, 0.0), last: Instant::now(), beat: None, size: (0.0, 0.0) };
         Ok(Island {
             key,
             back,
@@ -538,7 +540,9 @@ impl Island {
         if around.is_some() {
             note(&items, &side, wide);
         }
-        let mut moved = around.is_some_and(|(l, r)| self.apps.aim(Some((l - SIDE, r + SIDE))));
+        // Un autre écran, ou un autre zoom : tout est à redessiner, même ce qui n'a pas changé de place.
+        let mut moved = self.moving.get().size != (wide, high);
+        moved |= around.is_some_and(|(l, r)| self.apps.aim(Some((l - SIDE, r + SIDE))));
         moved |= right.is_some_and(|r| r.aim(&side));
         if let Some(t) = tune {
             let from = side.iter().map(|(_, i)| i.left).fold(wide, f32::min);
@@ -589,7 +593,10 @@ impl Island {
 
     fn place(&self) {
         let Some((wide, high)) = self.size() else { return };
-        let mouse = self.moving.get().mouse;
+        let mut m = self.moving.get();
+        m.size = (wide, high);
+        self.moving.set(m);
+        let mouse = m.mouse;
         self.each(|b| b.place(wide, high, mouse));
         if let Some(t) = self.tune() {
             let a = t.bubble.at.get();

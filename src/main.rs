@@ -9,6 +9,7 @@ mod essai;
 mod fonds;
 mod journal;
 mod maj;
+mod menu;
 mod morceau;
 mod systeme;
 mod ui;
@@ -35,6 +36,11 @@ fn main() {
     #[cfg(windows)]
     if let Some(code) = task(&args) {
         std::process::exit(code);
+    }
+    // Le menu seul, sur la machine de développement.
+    #[cfg(not(windows))]
+    if let Ok(what) = std::env::var("GLASSDESK_MENU") {
+        return menu::apercu::run(&what);
     }
     journal::open(config::folder());
     #[cfg(windows)]

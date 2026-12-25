@@ -204,7 +204,7 @@ impl Tune {
         self.bubble.leave(&self.holder);
     }
 }
-fn missing() -> windows_core::Error {
+pub(crate) fn missing() -> windows_core::Error {
     windows_core::HRESULT(-1).into()
 }
 
@@ -284,7 +284,7 @@ fn button_in(e: &DependencyObject, depth: u32) -> Option<DependencyObject> {
     None
 }
 /// Le premier descendant qui porte ce nom.
-fn below(e: &DependencyObject, name: &str, depth: u32) -> Option<UIElement> {
+pub(crate) fn below(e: &DependencyObject, name: &str, depth: u32) -> Option<UIElement> {
     for i in 0..VisualTreeHelper::GetChildrenCount(e).ok()? {
         let c = VisualTreeHelper::GetChild(e, i).ok()?;
         if c.cast::<FrameworkElement>().and_then(|f| f.Name()).is_ok_and(|n| n == name) {
@@ -309,7 +309,7 @@ fn place_of(c: &DependencyObject, back: &UIElement, wide: f32) -> Option<Item> {
     let p = e.TransformToVisual(back).and_then(|t| t.TransformPoint(Point { X: 0.0, Y: 0.0 })).ok()?;
     (p.X >= -1.0 && p.X + w <= wide + 1.0).then(|| Item { kind: class(c), left: p.X, right: p.X + w })
 }
-fn children(e: &DependencyObject) -> Vec<DependencyObject> {
+pub(crate) fn children(e: &DependencyObject) -> Vec<DependencyObject> {
     (0..VisualTreeHelper::GetChildrenCount(e).unwrap_or(0)).filter_map(|i| VisualTreeHelper::GetChild(e, i).ok()).collect()
 }
 

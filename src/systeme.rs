@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, ecrans, fond, musique, veille, wide};
+    use crate::win::{barre, depot, ecrans, fond, menu, musique, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -29,13 +29,15 @@ mod real {
         pub fond: fond::Engine,
         bar: Mutex<Option<barre::Keeper>>,
         music: Mutex<Option<musique::Player>>,
+        start: Mutex<Option<menu::StartMenu>>,
         held: AtomicBool,
     }
 
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
-            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), held: AtomicBool::new(false), shared };
+            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), held: AtomicBool::new(false), shared };
             d.show();
+            d.serve();
             Arc::new(d)
         }
         /// Montre les fonds choisis dans les réglages.
@@ -43,8 +45,17 @@ mod real {
             let p = self.shared.config.lock().plan();
             self.fond.order(fond::Order::Show(p));
         }
+        /// Met le menu Démarrer en place, ou rend celui de Windows.
+        fn serve(&self) {
+            let on = self.shared.config.lock().menu;
+            let mut s = self.start.lock();
+            if on != s.is_some() {
+                *s = on.then(|| menu::StartMenu::start(self.shared.clone()));
+            }
+        }
         /// Applique l'aspect de la barre choisi dans les réglages.
         pub fn dress(&self) {
+            self.serve();
             if let Some(b) = &*self.bar.lock() {
                 b.refresh();
             }
@@ -54,6 +65,7 @@ mod real {
         }
         /// Rend le bureau à Windows, comme il était.
         pub fn close(&self) {
+            drop(self.start.lock().take());
             drop(self.music.lock().take());
             drop(self.bar.lock().take());
             self.fond.close();

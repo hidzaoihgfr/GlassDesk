@@ -54,6 +54,16 @@ unsafe fn solid(h: HWND) -> Option<RECT> {
     Some(r)
 }
 
+/// Un jeu, ou autre chose en plein écran, est-il devant ? Répond tout de suite.
+pub fn is_full() -> bool {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        !front.is_invalid() && !IsZoomed(front).as_bool() && GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && solid(front).is_some_and(|r| inside(&m.rcMonitor, &r))
+    }
+}
+
 /// `screens` : pour chaque écran, sa place entière et sa place sans la barre des tâches.
 pub fn look(screens: &[(RECT, RECT)]) -> View {
     struct Seek<'a>(&'a [(RECT, RECT)], Vec<bool>);

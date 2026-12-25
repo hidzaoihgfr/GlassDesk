@@ -16,7 +16,8 @@ struct Known {
     leaves: bool,
 }
 /// La première est celle livrée ici.
-const KNOWN: [Known; 6] = [
+const KNOWN: [Known; 7] = [
+    Known { class: w!("GlassDeskBarre7"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre6"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre5"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre4"), most: 3, leaves: true },
@@ -93,7 +94,7 @@ fn send(h: HWND, msg: u32, w: usize) -> bool {
 }
 
 /// Un réglage de la barre. `look` : 0 normale, 1 transparente, 2 verre, 3 îlot. `veil` : voile noir.
-/// `options` : 1 pour les icônes qui grossissent, 2 pour le verre à droite, 4 pour la musique à gauche.
+/// `options` : 1 pour les icônes qui grossissent, 2 pour le verre à droite, 4 pour la musique à gauche, 8 pour le menu Démarrer.
 #[derive(Clone, Copy, Default)]
 pub struct Dress {
     pub look: u8,
@@ -139,7 +140,7 @@ pub fn give_way() -> bool {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre7")).is_empty()
+    !doors(w!("GlassDeskBarre8")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
@@ -286,7 +287,7 @@ fn step(shared: &Shared, tried: &mut Tried) -> Duration {
             Look::Glass => 2,
             Look::Island => 3,
         };
-        Dress { look, veil: c.shade(), options: c.grow as u8 | (c.side as u8) << 1 | (c.music as u8) << 2 }
+        Dress { look, veil: c.shade(), options: c.grow as u8 | (c.side as u8) << 1 | (c.music as u8) << 2 | (c.menu as u8) << 3 }
     };
     let look = d.look;
     let calm = Duration::from_secs(4);
@@ -300,7 +301,7 @@ fn step(shared: &Shared, tried: &mut Tried) -> Duration {
         Reach::Old => true,
         Reach::Missing => false,
     };
-    if look == 0 {
+    if look == 0 && d.options & 8 == 0 {
         say(shared, Bar::Plain);
         return calm;
     }

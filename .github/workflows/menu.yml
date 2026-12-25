@@ -1,0 +1,85 @@
+name: Menu
+
+# Seulement le menu Démarrer, pendant sa construction.
+on:
+  push:
+    branches: [menu]
+concurrency:
+  group: menu
+  cancel-in-progress: true
+jobs:
+  menu:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: x64, os: windows-latest }
+          - { nom: arm, os: windows-11-arm }
+    name: ${{ matrix.nom }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Outils vidéo de Windows
+        if: matrix.nom == 'x64'
+        shell: pwsh
+        run: |
+          'Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded | Out-File "$PSScriptRoot\video.txt"; New-Item "$PSScriptRoot\video.fini"' | Set-Content "$env:RUNNER_TEMP\video.ps1"
+          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\video.ps1`"" -WindowStyle Hidden
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bureau
+          cache-on-failure: true
+      - name: Compiler
+        shell: pwsh
+        run: |
+          cargo build --release -p barre --features essai
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\barre.dll barre\barre.dll
+          cargo build --release --features essai
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Outils vidéo prêts
+        if: matrix.nom == 'x64'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
+      - name: Essais du code
+        run: cargo test --release --features essai -- --nocapture
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 10
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+      - name: Le menu Démarrer
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-menu
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
+          exit $c
+      - name: Photos
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName; "photo $n"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }

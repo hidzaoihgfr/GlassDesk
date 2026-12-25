@@ -1,4 +1,5 @@
 //! Les réglages, gardés sur ce PC.
+use crate::menu::meteo::City;
 use crate::fonds::{self, Plan};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,6 +42,14 @@ pub struct Config {
     pub grow: bool,
     pub side: bool,
     pub music: bool,
+    /// Le menu Démarrer en verre, à la place de celui de Windows.
+    pub menu: bool,
+    /// Les applications épinglées dans ce menu. `None` : pas encore reprises de celui de Windows.
+    pub pins: Option<Vec<String>>,
+    /// Ouvertes depuis ce menu, et quand : Windows ne les compte pas lui-même.
+    pub used: Vec<(String, u64)>,
+    /// La ville de la météo.
+    pub city: Option<City>,
     /// Le fond de tous les écrans, sauf de ceux qui ont le leur. `None` : celui de Windows.
     pub choice: Option<Choice>,
     pub own: HashMap<String, Option<Choice>>,
@@ -60,7 +69,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

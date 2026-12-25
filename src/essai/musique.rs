@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 const INK: [u8; 3] = [226, 104, 32];
 
 /// Un lecteur : sa fenêtre, ce que Windows sait de lui, et ce qu'on lui a demandé.
-struct Fake {
+pub struct Fake {
     window: isize,
     media: SystemMediaTransportControls,
     asked: Arc<Mutex<Vec<String>>>,
@@ -23,7 +23,7 @@ fn time(s: f64) -> TimeSpan {
 }
 
 impl Fake {
-    fn new() -> Result<Fake> {
+    pub fn new() -> Result<Fake> {
         let (ok, made) = channel();
         std::thread::spawn(move || unsafe {
             unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -78,7 +78,7 @@ impl Fake {
         Ok(Fake { window, media, asked })
     }
 
-    fn play(&self, title: &str, artist: &str, ink: [u8; 3]) -> Result<()> {
+    pub fn play(&self, title: &str, artist: &str, ink: [u8; 3]) -> Result<()> {
         // Une pochette unie, avec un bord blanc que la bulle doit garder.
         let mut png = std::io::Cursor::new(vec![]);
         image::RgbImage::from_pixel(300, 300, image::Rgb(ink)).write_to(&mut png, image::ImageFormat::Png)?;
@@ -114,7 +114,7 @@ impl Fake {
         Ok(self.media.UpdateTimelineProperties(&t)?)
     }
     /// A-t-on reçu cette demande ?
-    fn got(&self, what: &str) -> bool {
+    pub fn got(&self, what: &str) -> bool {
         let t = until(4, || self.asked.lock().iter().any(|a| a.starts_with(what)));
         let all = std::mem::take(&mut *self.asked.lock());
         check(t.is_some() && all.len() == 1, &format!("le lecteur a reçu « {what} » en {t:?} : {all:?}"));

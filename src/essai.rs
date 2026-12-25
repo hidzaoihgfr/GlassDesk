@@ -1,4 +1,5 @@
 //! Essais sur un vrai Windows, avec sa vraie barre des tâches et son vrai bureau. Jamais dans une version donnée à quelqu'un.
+mod menu;
 mod musique;
 
 use crate::app::{Bar, Shared, Status};
@@ -303,6 +304,8 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let r = match what {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
+        "--essai-menu" => menu::run(),
+        "--essai-menu-seul" => menu::alone(),
         "--essai-musique" => musique::run(),
         "--essai-recent" => args.first().context("bibliothèque").and_then(|f| recent(Path::new(f))),
         "--essai-redemarrages" => restarts(),

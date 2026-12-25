@@ -1,11 +1,12 @@
 //! La musique en cours, quel que soit le lecteur : ce que Windows en sait, ses boutons et son volume.
 //! Rien n'est enregistré, et rien ne sort de ce PC : seule la barre des tâches le reçoit.
-use super::{barre, text, wide};
+use super::{barre, menu, text, wide};
 use crate::app::Shared;
 use crate::config::Look;
 use crate::morceau::{cover, program, Ramp, Song};
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,17 @@ const SLIDE: usize = 3;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
 
+/// La fenêtre de la musique, pour lui parler d'ailleurs.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Le menu Démarrer s'ouvre : que joue-t-on en ce moment ?
+pub fn wake() {
+    post(WINDOW.load(Ordering::Relaxed), LOOK, STATE);
+}
+/// Un bouton du menu Démarrer. 1 : précédent, 2 : pause, 3 : suivant, 4 : ouvrir le lecteur.
+pub fn press(what: usize) {
+    post(WINDOW.load(Ordering::Relaxed), PLAYER, what);
+}
+
 /// Essais : tout ce que la molette a tourné.
 #[cfg(feature = "essai")]
 pub static TURNED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -70,6 +82,7 @@ impl Player {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let me = open_window().map(|h| h.0 as isize).unwrap_or_default();
             WORKER.with(|w| *w.borrow_mut() = Some(Worker::new(me, shared)));
+            WINDOW.store(me, Ordering::Relaxed);
             let _ = ok.send(me);
             if me != 0 {
                 post(me, LOOK, STATE);
@@ -78,6 +91,7 @@ impl Player {
                     DispatchMessageW(&m);
                 }
             }
+            WINDOW.store(0, Ordering::Relaxed);
             drop(WORKER.with(|w| w.borrow_mut().take()));
             let _ = left.send(());
         });
@@ -187,10 +201,14 @@ struct Worker {
     often: bool,
     manager: Option<(Manager, i64, i64)>,
     followed: Vec<Followed>,
+    /// Le menu Démarrer montre aussi la musique, et ce qu'il en sait déjà.
+    menu: bool,
     /// Les fenêtres de la barre à qui parler, et ce qu'elles savent déjà.
     doors: Vec<isize>,
     told: Option<(Song, Instant)>,
     picture: Option<Vec<u8>>,
+    /// Celle que montre le menu.
+    shown: Option<Vec<u8>>,
     /// La pochette arrive parfois après le titre : on la relit jusque-là.
     picture_until: Option<Instant>,
     /// Le lecteur écouté en dernier, et quand.
@@ -201,7 +219,7 @@ struct Worker {
 
 impl Worker {
     fn new(me: isize, shared: Arc<Shared>) -> Worker {
-        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0, gain: None }
+        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
     fn leave(&mut self) {
@@ -212,13 +230,15 @@ impl Worker {
         }
         (self.told, self.picture) = (None, None);
         self.doors.clear();
+        self.menu = false;
+        menu::change(|s| s.song = None);
     }
 
-    /// Regarde ce qui joue, et le dit à la barre si quelque chose a changé.
+    /// Regarde ce qui joue, et le dit à la barre et au menu si quelque chose a changé.
     fn look(&mut self) {
-        let on = {
+        let (on, menu) = {
             let c = self.shared.config.lock();
-            c.music && c.look == Look::Island
+            (c.music && c.look == Look::Island, c.menu)
         };
         let h = HWND(self.me as *mut _);
         if on != self.often {
@@ -235,16 +255,16 @@ impl Worker {
         if self.gain.as_ref().is_some_and(|g| g.last.elapsed() > Duration::from_secs(2)) {
             self.gain = None;
         }
-        if !on {
+        if !on && !menu {
             return self.leave();
         }
-        let doors = barre::rooms();
-        if doors != self.doors {
+        let doors = if on { barre::rooms() } else { vec![] };
+        if doors != self.doors || menu != self.menu {
             // Une barre toute neuve ne sait encore rien.
-            self.doors = doors;
+            (self.doors, self.menu) = (doors, menu);
             (self.told, self.picture) = (None, None);
         }
-        if self.doors.is_empty() {
+        if self.doors.is_empty() && !menu {
             return;
         }
         let (song, properties) = self.read().unwrap_or_default();
@@ -258,6 +278,12 @@ impl Worker {
             if self.picture.as_ref() != Some(&new) && self.send(2, &new) {
                 self.picture = Some(new);
             }
+        }
+        if self.menu && self.told.as_ref().is_none_or(|(o, _)| (&o.title, &o.artist, o.playing, o.can, o.shown) != (&song.title, &song.artist, song.playing, song.can, song.shown)) || self.shown != self.picture {
+            self.shown = self.picture.clone();
+            let art = self.picture.as_deref().and_then(art);
+            let s = song.shown.then(|| crate::menu::Song { title: song.title.clone(), artist: song.artist.clone(), playing: song.playing, can: [song.can[0], song.can[1], song.can[2]], cover: art });
+            menu::change(|b| b.song = s);
         }
         if self.told.as_ref().is_none_or(|(o, t)| song.differs(o, t.elapsed().as_millis() as i64)) {
             self.told = self.send(1, song.text().as_bytes()).then(|| (song, Instant::now()));
@@ -369,6 +395,13 @@ impl Worker {
             post(me, LOOK, STATE);
         });
     }
+}
+
+/// La même pochette, pour le menu.
+fn art(b: &[u8]) -> Option<Arc<eframe::egui::ColorImage>> {
+    use eframe::egui::{Color32, ColorImage};
+    let side = crate::morceau::SIDE as usize;
+    (b.len() == side * side * 4).then(|| Arc::new(ColorImage::new([side, side], b.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3])).collect())))
 }
 
 /// La pochette du morceau, prête à être montrée.

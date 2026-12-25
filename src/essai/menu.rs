@@ -1,0 +1,596 @@
+//! Le menu Démarrer : de vraies touches, de vrais clics, et celui de Windows qui doit rester à sa place.
+use super::musique::Fake;
+use super::*;
+use crate::menu::{Stage, AROUND, GAP, SIZE};
+use crate::win::menu::{stock, FREEZE, SEEN};
+use crate::win::touche::WATCHING;
+use windows::core::BOOL;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{AppVisibility, IAppVisibility};
+
+fn soon(ms: u64, mut ok: impl FnMut() -> bool) -> Option<u128> {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(ms) {
+        if ok() {
+            return Some(t.elapsed().as_millis());
+        }
+        pause(8);
+    }
+    None
+}
+fn info(t: &str) {
+    println!("        {t}");
+}
+
+// ---------------- Les fenêtres ----------------
+
+fn program(pid: u32) -> String {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return "?".into() };
+        let (mut b, mut n) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        if ok { win::text(&b[..n as usize]).rsplit('\\').next().unwrap_or("?").to_string() } else { "?".into() }
+    }
+}
+fn describe(h: HWND) -> String {
+    if h.is_invalid() {
+        return "rien".into();
+    }
+    let (mut pid, mut c, mut t) = (0, [0u16; 128], [0u16; 128]);
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        GetClassNameW(h, &mut c);
+        GetWindowTextW(h, &mut t);
+    }
+    format!("{} / {} / {}", program(pid), win::text(&c), win::text(&t))
+}
+fn front() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+/// Les fenêtres vraiment affichées.
+fn shown() -> Vec<String> {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        let mut hidden = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4);
+        if IsWindowVisible(h).as_bool() && hidden == 0 {
+            (*(to.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
+    }
+    let mut v: Vec<HWND> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize));
+    }
+    v.into_iter().map(describe).collect()
+}
+/// Le menu de Windows est-il ouvert ?
+fn theirs() -> bool {
+    let says = unsafe { CoCreateInstance::<_, IAppVisibility>(&AppVisibility, None, CLSCTX_ALL).and_then(|a| a.IsLauncherVisible()) }.is_ok_and(|b| b.as_bool());
+    says || shown().iter().any(|s| s.starts_with("StartMenuExperienceHost.exe") || s.starts_with("SearchHost.exe"))
+}
+fn window() -> HWND {
+    unsafe { FindWindowW(w!("GlassDeskMenu"), None) }.unwrap_or_default()
+}
+/// Le nôtre est-il affiché, et devant ?
+fn ours() -> bool {
+    let h = window();
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+        !h.is_invalid() && IsWindowVisible(h).as_bool() && r.left > -30000 && front() == h
+    }
+}
+fn state() -> String {
+    SEEN.lock().0.clone()
+}
+
+// ---------------- Les gestes ----------------
+
+fn send(i: INPUT) {
+    unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+}
+fn key(vk: VIRTUAL_KEY, up: bool) {
+    let mut f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    if matches!(vk, VK_LWIN | VK_RWIN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+        f |= KEYEVENTF_EXTENDEDKEY;
+    }
+    let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: f, ..Default::default() } } });
+}
+/// « win », « win+maj+s », « esc »…
+fn keys(s: &str) {
+    let all: Vec<VIRTUAL_KEY> = s.split('+').map(|k| match k {
+        "win" => VK_LWIN,
+        "maj" => VK_SHIFT,
+        "ctrl" => VK_CONTROL,
+        "esc" => VK_ESCAPE,
+        "entrée" => VK_RETURN,
+        "tab" => VK_TAB,
+        "bas" => VK_DOWN,
+        "droite" => VK_RIGHT,
+        "retour" => VK_BACK,
+        k => VIRTUAL_KEY(k.to_uppercase().bytes().next().unwrap_or(b'A') as u16),
+    }).collect();
+    all.iter().for_each(|k| {
+        key(*k, false);
+        pause(18);
+    });
+    all.iter().rev().for_each(|k| {
+        key(*k, true);
+        pause(18);
+    });
+}
+fn write(t: &str) {
+    for c in t.bytes() {
+        let k = if c == b' ' { VK_SPACE } else { VIRTUAL_KEY(c.to_ascii_uppercase() as u16) };
+        key(k, false);
+        pause(9);
+        key(k, true);
+        pause(9);
+    }
+}
+fn mouse_to(x: i32, y: i32) {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let to = |v: i32, m: i32| (v * 65536 + 32768) / m;
+    send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: to(x, w), dy: to(y, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() } } });
+}
+fn button(f: MOUSE_EVENT_FLAGS, data: i32) {
+    send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, mouseData: data as u32, ..Default::default() } } });
+}
+fn go(x: i32, y: i32) {
+    for k in [18, 7, 2, 0] {
+        mouse_to(x + k, y);
+        pause(20);
+    }
+    pause(110);
+}
+fn click(x: i32, y: i32, right: bool) {
+    go(x, y);
+    button(if right { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_LEFTDOWN }, 0);
+    pause(50);
+    button(if right { MOUSEEVENTF_RIGHTUP } else { MOUSEEVENTF_LEFTUP }, 0);
+    pause(60);
+}
+/// Un endroit du panneau, en points, tel qu'il est à l'écran.
+fn at(x: f32, y: f32) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(window(), &mut r);
+    }
+    // Le menu est au-dessus de la barre : sa marge du bas est fixe, et l'échelle s'en déduit.
+    let k = (r.right - r.left) as f32 / (SIZE.x + 2.0 * AROUND);
+    let top = r.bottom as f32 - (GAP + SIZE.y) * k;
+    (r.left + ((AROUND + x) * k) as i32, (top + y * k) as i32)
+}
+fn press(x: f32, y: f32, right: bool) {
+    let (x, y) = at(x, y);
+    click(x, y, right);
+}
+/// Le milieu d'une épinglée.
+fn pin(i: usize) -> (f32, f32) {
+    (20.0 + 100.0 * (i % 6) as f32 + 50.0, 124.0 + 91.0 * (i / 6) as f32 + 36.0)
+}
+
+/// Ferme ce qui traîne : le menu de Windows, puis le nôtre.
+fn tidy() {
+    for _ in 0..3 {
+        if !theirs() && !ours() {
+            break;
+        }
+        keys("esc");
+        pause(420);
+    }
+}
+fn open() -> bool {
+    keys("win");
+    let t = soon(1500, ours);
+    pause(260);
+    t.is_some()
+}
+fn kill(names: &[&str]) {
+    let mut c = std::process::Command::new("taskkill");
+    for n in names {
+        c.args(["/F", "/IM", n]);
+    }
+    let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+fn settings(look: Look, menu: bool) -> Arc<Shared> {
+    let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
+    let mut c = shared.config.lock();
+    (c.look, c.menu) = (look, menu);
+    drop(c);
+    shared
+}
+
+/// Un GlassDesk à part, qu'on pourra arrêter brutalement.
+pub fn alone() -> Result<()> {
+    let _desk = Desk::start(settings(Look::Island, true));
+    pause(120_000);
+    Ok(())
+}
+
+/// Une fenêtre qui couvre tout l'écran, comme un jeu.
+fn full() -> isize {
+    unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    let (ok, made) = channel();
+    std::thread::spawn(move || unsafe {
+        let me = GetModuleHandleW(None).unwrap_or_default();
+        let c = WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("GlassDeskJeu"), hbrBackground: HBRUSH(GetStockObject(DKGRAY_BRUSH).0), ..Default::default() };
+        RegisterClassW(&c);
+        let h = CreateWindowExW(WS_EX_TOPMOST, w!("GlassDeskJeu"), w!("Faux jeu"), WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, Some(me.into()), None).unwrap_or_default();
+        send(INPUT { r#type: INPUT_MOUSE, ..Default::default() });
+        let _ = SetForegroundWindow(h);
+        let _ = ok.send(h.0 as isize);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            DispatchMessageW(&m);
+        }
+    });
+    made.recv().unwrap_or_default()
+}
+fn finish(h: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+pub fn run() -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    tidy();
+    // Ce que fait cette machine, sans GlassDesk.
+    keys("win");
+    let t = soon(2500, theirs);
+    check(t.is_some(), &format!("sans GlassDesk, la touche ouvre le menu de Windows : {t:?} ms"));
+    pause(500);
+    photo("60-menu-de-windows");
+    tidy();
+
+    let shared = settings(Look::Island, true);
+    shared.config.lock().city = Some(crate::menu::meteo::City { name: "Lyon".into(), latitude: 45.75, longitude: 4.85 });
+    let start = Instant::now();
+    let desk = Desk::start(shared.clone());
+    let t = until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
+    check(t.is_some(), &format!("prêt en {t:?}, {} applications", stock().apps.len()));
+    let t = until(45, || shared.config.lock().pins.is_some());
+    let named = |ids: &[String]| ids.iter().filter_map(|id| stock().apps.iter().find(|a| a.id == *id).map(|a| a.name.clone())).collect::<Vec<_>>();
+    check(t.is_some() && named(&stock().pins).len() >= 3, &format!("épinglées reprises en {t:?} : {:?}", named(&stock().pins)));
+    let t = until(40, || stock().apps.iter().all(|a| a.icon.is_some()) || start.elapsed() > Duration::from_secs(50));
+    let none: Vec<String> = stock().apps.iter().filter(|a| a.icon.is_none()).map(|a| a.name.clone()).collect();
+    check(none.len() * 10 < stock().apps.len(), &format!("images prêtes en {t:?}, il en manque {} : {none:?}", none.len()));
+    until(15, || *shared.bar.lock() == Bar::Dressed);
+    pause(1500);
+    info(&std::fs::read_to_string("C:\\Users\\Public\\glassdesk-bouton.txt").unwrap_or_default());
+
+    println!("--- la touche Windows");
+    let (mut mine, mut wrong) = (0, 0);
+    for i in 0..6 {
+        keys("win");
+        let t = soon(1500, ours);
+        mine += t.is_some() as u32;
+        for _ in 0..5 {
+            wrong += theirs() as u32;
+            pause(50);
+        }
+        if i == 0 {
+            go(at(320.0, 260.0).0, at(320.0, 260.0).1);
+            pause(400);
+            photo("61-notre-menu");
+        }
+        keys("win");
+        check(soon(700, || !ours()).is_some(), "la touche le referme");
+        pause(120);
+    }
+    check(mine == 6 && wrong == 0, &format!("la touche ouvre le nôtre {mine} fois sur 6 ; celui de Windows aperçu {wrong} fois"));
+    let times = std::mem::take(&mut SEEN.lock().1);
+    let slow = times.iter().copied().fold(0f32, f32::max);
+    check(slow < 250.0, &format!("ouvertures en {times:.0?} ms"));
+
+    println!("--- la recherche");
+    let mut got = 0;
+    for _ in 0..5 {
+        keys("win");
+        // Aussitôt après la touche, sans attendre que le menu soit là.
+        write("note");
+        pause(200);
+        got += state().split("toutes").next().unwrap_or_default().matches(|c: char| "note".contains(c)).count().min(99) as u32;
+        got = if state().starts_with("recherche=note ") { got } else { got.saturating_sub(100) };
+        keys("esc");
+        soon(700, || !ours());
+        pause(80);
+    }
+    let whole = state();
+    check(got > 0 && whole.starts_with("recherche=note "), &format!("tapé aussitôt après la touche, rien ne se perd : {whole}"));
+    let before = front();
+    open();
+    write("notep");
+    pause(500);
+    photo("62-recherche");
+    let had = shown();
+    keys("entrée");
+    let t = until(12, || shown().iter().any(|s| !had.contains(s) && s.to_lowercase().contains("notepad")));
+    check(t.is_some() && !ours(), &format!("Entrée ouvre la première trouvée en {t:?}"));
+    let t = until(4, || describe(front()).to_lowercase().contains("notepad"));
+    check(t.is_some(), &format!("elle s'ouvre devant : {}", describe(front())));
+    pause(400);
+    open();
+    pause(500);
+    check(stock().recent.first().is_some_and(|r| r.0.to_lowercase().contains("notepad")), &format!("elle est la dernière utilisée : {:?}", named(&stock().recent.iter().take(4).map(|r| r.0.clone()).collect::<Vec<_>>())));
+    photo("63-derniere-utilisee");
+    keys("esc");
+    pause(400);
+    check(describe(front()).to_lowercase().contains("notepad"), &format!("Échap rend la main à la fenêtre d'avant : {}", describe(front())));
+    write("abc");
+    kill(&["notepad.exe", "Notepad.exe"]);
+    pause(600);
+    let _ = before;
+
+    println!("--- les clics à côté");
+    open();
+    click(90, 120, false);
+    check(soon(700, || !ours()).is_some(), "un clic à côté le ferme");
+    open();
+    // Dans l'ombre du panneau : le menu se ferme, et le clic atteint ce qu'il y a dessous.
+    let (x, y) = at(-20.0, 200.0);
+    click(x, y, true);
+    let menu = soon(1500, || shown().iter().any(|s| s.contains("#32768") || s.contains("Xaml_WindowedPopupClass") || s.contains("PopupHost") || s.contains("DesktopContext")));
+    check(!ours(), &format!("un clic juste au bord le ferme aussi, et passe dessous : {menu:?}"));
+    photo("64-clic-au-bord");
+    keys("esc");
+    pause(500);
+
+    println!("--- les raccourcis, pendant ce temps");
+    for (k, what) in [("win+e", "cabinetwclass"), ("win+r", "#32770"), ("win+i", "settings")] {
+        let had = shown();
+        keys(k);
+        let t = until(7, || shown().iter().any(|s| !had.contains(s) && s.to_lowercase().contains(what)));
+        pause(300);
+        check(t.is_some() && !ours() && !theirs(), &format!("{k} marche comme avant : {t:?}"));
+        if k == "win+r" {
+            keys("esc");
+        }
+    }
+    kill(&["SystemSettings.exe"]);
+    keys("win+d");
+    pause(700);
+    check(!ours() && !theirs(), &format!("win+d : devant, {}", describe(front())));
+    keys("win+maj+s");
+    let t = until(5, || shown().iter().any(|s| s.to_lowercase().contains("snipping") || s.contains("PickerHost") || s.to_lowercase().contains("screenclip")));
+    info(&format!("win+maj+s : {t:?}"));
+    keys("esc");
+    kill(&["PickerHost.exe", "SnippingTool.exe", "ScreenClippingHost.exe"]);
+    pause(600);
+    // Une touche Windows dont le relâchement n'est jamais vu, comme après Windows + L.
+    key(VK_LWIN, false);
+    pause(20);
+    keys("maj");
+    pause(1400);
+    unsafe {
+        // Relâchée sans passer par nous.
+        let i = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, dwFlags: KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, dwExtraInfo: 0x474c4153, ..Default::default() } } };
+        SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+    }
+    pause(300);
+    check(open() && !theirs(), "après un relâchement perdu, la touche marche dès la première fois");
+    tidy();
+
+    println!("--- ranger, défiler");
+    open();
+    let was = stock().pins.clone();
+    let n = named(&was).len();
+    let (a, b) = (pin(0), pin(2.min(n - 1)));
+    let ((x, y), (u, v)) = (at(a.0, a.1), at(b.0, b.1));
+    go(x, y);
+    button(MOUSEEVENTF_LEFTDOWN, 0);
+    pause(60);
+    for i in 1..=14 {
+        mouse_to(x + (u - x) * i / 14, y + (v - y) * i / 14);
+        pause(16);
+    }
+    pause(250);
+    photo("65-deplacement");
+    button(MOUSEEVENTF_LEFTUP, 0);
+    pause(400);
+    let now = stock().pins.clone();
+    check(ours() && now != was && now.len() == was.len() && now.iter().position(|p| *p == was[0]) == Some(2.min(n - 1)) && shared.config.lock().pins.as_ref() == Some(&now), &format!("la première, glissée à la troisième place : {:?}", named(&now).iter().take(4).collect::<Vec<_>>()));
+    press(pin(1).0, pin(1).1, true);
+    pause(300);
+    let asked = state().contains("choix=true");
+    photo("66-clic-droit");
+    // Le premier choix, juste sous la souris.
+    press(pin(1).0 + 40.0, pin(1).1 + 24.0, false);
+    pause(350);
+    check(asked && stock().pins.len() == now.len() - 1 && !stock().pins.contains(&now[1]) && ours(), &format!("un clic droit, puis « Retirer des épinglées » : {:?}", named(&stock().pins).iter().take(4).collect::<Vec<_>>()));
+    keys("tab");
+    pause(350);
+    go(at(300.0, 330.0).0, at(300.0, 330.0).1);
+    let all = state().contains("toutes=true");
+    for _ in 0..6 {
+        button(MOUSEEVENTF_WHEEL, -120);
+        pause(60);
+    }
+    pause(700);
+    photo("67-toutes");
+    check(all && !state().contains("liste=0 "), &format!("la liste complète défile à la molette : {}", state()));
+    keys("esc");
+    pause(300);
+
+    println!("--- la musique et la météo");
+    let f = Fake::new()?;
+    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+    let t = until(8, || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some()));
+    check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
+    let t = until(12, || stock().weather.is_some());
+    check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
+    open();
+    pause(700);
+    photo("68-musique-et-meteo");
+    // Les boutons sont juste à gauche du trait, lui-même à gauche de l'arrêt.
+    let end = 640.0 - 37.0 - if stock().sleep { 84.0 } else { 42.0 } - 32.0;
+    let y = 566.0 - 36.0;
+    press(end - 27.0 - 31.0, y, false);
+    f.got("pause");
+    press(end - 27.0, y, false);
+    f.got("suivant");
+    let _ = until(3, || stock().song.as_ref().is_some_and(|s| !s.playing));
+    check(ours() && stock().song.as_ref().is_some_and(|s| !s.playing), "en pause, et le menu reste ouvert");
+    // Changer de ville : un clic sur la météo, puis quelques lettres.
+    let mut found = false;
+    for x in [170.0, 185.0, 200.0, 215.0] {
+        if !found {
+            press(x, y, false);
+            pause(200);
+            found = state().contains("ville=true");
+        }
+    }
+    write("marseille");
+    let t = until(12, || stock().towns.as_ref().is_some_and(|t| t.asked == "marseille" && t.found.as_ref().is_some_and(|f| !f.is_empty())));
+    pause(300);
+    photo("69-ville");
+    keys("entrée");
+    let u = until(12, || shared.config.lock().city.as_ref().is_some_and(|c| c.name == "Marseille") && stock().weather.is_some());
+    check(found && t.is_some() && u.is_some() && ours(), &format!("Marseille trouvée en {t:?}, sa météo en {u:?} : {:?}", stock().weather));
+    keys("esc");
+    pause(300);
+
+    println!("--- éteindre et redémarrer");
+    open();
+    press(640.0 - 37.0, y, false);
+    pause(350);
+    let asked = state().contains("question=Some(Off)");
+    photo("70-eteindre");
+    // « Annuler », puis on recommence et on confirme.
+    press(640.0 - 20.0 - 286.0 + 18.0 + 60.0, 566.0 - 72.0 - 12.0 - 34.0, false);
+    pause(250);
+    check(asked && ours() && state().contains("question=None"), "éteindre demande confirmation, et « Annuler » ne fait rien");
+    press(640.0 - 37.0 - 42.0, y, false);
+    pause(300);
+    let asked = state().contains("question=Some(Restart)");
+    press(640.0 - 20.0 - 60.0 - 18.0, 566.0 - 72.0 - 12.0 - 34.0, false);
+    pause(1200);
+    check(asked && !ours(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
+
+    println!("--- le bouton Démarrer");
+    tidy();
+    let place = || {
+        let t = std::fs::read_to_string(format!("{}\\GlassDesk\\barre.txt", std::env::var("LOCALAPPDATA").unwrap_or_default())).unwrap_or_default();
+        t.lines().find(|l| l.starts_with("+ ") && l.contains("ExperienceToggleButton")).and_then(|l| {
+            let mut n = l[2..].split(' ').next()?.split('-').filter_map(|v| v.parse::<i32>().ok());
+            Some((n.next()? + n.next()?) / 2)
+        })
+    };
+    let bottom = unsafe { GetSystemMetrics(SM_CYSCREEN) } - 24;
+    if let Some(x) = place() {
+        for look in [Look::Island, Look::Clear, Look::Plain] {
+            shared.config.lock().look = look;
+            desk.dress();
+            pause(1300);
+            let mut ok = 0;
+            for i in 0..4 {
+                click(x, bottom, false);
+                pause(520);
+                ok += (ours() == (i % 2 == 0) && !theirs()) as u32;
+                if i == 0 {
+                    photo(&format!("7{}-bouton-{}", 1 + look as u32, format!("{look:?}").to_lowercase()));
+                }
+            }
+            check(ok == 4, &format!("{look:?} : un clic l'ouvre, un autre le ferme, {ok} fois sur 4"));
+            tidy();
+        }
+        let had = shown();
+        click(x, bottom, true);
+        pause(1500);
+        let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
+        check(!new.is_empty() && !ours() && !theirs(), &format!("le clic droit garde le menu de Windows : {new:?}"));
+        photo("75-clic-droit-bouton");
+        keys("esc");
+        pause(400);
+    } else {
+        check(false, "bouton Démarrer introuvable");
+    }
+
+    println!("--- pendant un jeu, puis figé");
+    let g = full();
+    let t = until(4, || !WATCHING.load(Ordering::Relaxed));
+    keys("win");
+    let u = soon(2500, theirs);
+    check(t.is_some() && u.is_some() && !ours(), &format!("jeu vu en {t:?} : plus rien n'est guetté, la touche ouvre celui de Windows"));
+    tidy();
+    finish(g);
+    let t = until(4, || WATCHING.load(Ordering::Relaxed));
+    pause(300);
+    check(t.is_some() && open(), &format!("le jeu fermé, le nôtre revient en {t:?}"));
+    tidy();
+    unsafe {
+        let _ = PostMessageW(Some(window()), FREEZE, WPARAM(4500), LPARAM(0));
+    }
+    pause(300);
+    keys("win");
+    let t = soon(2500, theirs);
+    check(t.is_some(), &format!("figé, il laisse Windows ouvrir le sien : {t:?} ms"));
+    pause(2600);
+    tidy();
+    pause(1200);
+    check(open(), "réveillé, il répond de nouveau");
+    tidy();
+
+    println!("--- au repos, et l'interrupteur");
+    pause(2500);
+    let used = load(Duration::from_secs(4));
+    check(used < 3.0, &format!("fermé, il ne coûte presque rien : {used:.1} % d'un cœur, barre comprise"));
+    shared.config.lock().menu = false;
+    desk.dress();
+    pause(900);
+    keys("win");
+    let t = soon(2500, theirs);
+    check(t.is_some() && window().is_invalid(), &format!("interrupteur éteint : la touche ouvre celui de Windows en {t:?} ms"));
+    tidy();
+    if let Some(x) = place() {
+        pause(500);
+        click(x, bottom, false);
+        let t = soon(2500, theirs);
+        check(t.is_some(), &format!("et le bouton aussi, en {t:?} ms"));
+        tidy();
+    }
+    shared.config.lock().menu = true;
+    desk.dress();
+    let t = until(8, || WATCHING.load(Ordering::Relaxed));
+    pause(500);
+    check(t.is_some() && open(), &format!("rallumé, le nôtre revient en {t:?}"));
+    tidy();
+    desk.close();
+    pause(700);
+    keys("win");
+    check(soon(2500, theirs).is_some(), "GlassDesk fermé : celui de Windows revient");
+    tidy();
+
+    println!("--- si GlassDesk plante");
+    let mut p = std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn()?;
+    let t = until(25, || !window().is_invalid());
+    pause(4000);
+    let up = open();
+    keys("esc");
+    pause(300);
+    let _ = p.kill();
+    let _ = p.wait();
+    pause(800);
+    keys("win");
+    let u = soon(2500, theirs);
+    check(t.is_some() && up && u.is_some(), &format!("ouvert en {t:?}, puis arrêté brutalement : la touche rouvre celui de Windows en {u:?} ms"));
+    tidy();
+    if let Some(x) = place() {
+        pause(1500);
+        click(x, bottom, false);
+        let t = soon(2500, theirs);
+        check(t.is_some(), &format!("le bouton aussi, en {t:?} ms"));
+        tidy();
+    }
+    let _ = (Stage::default(), HWND::default());
+    Ok(())
+}

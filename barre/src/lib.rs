@@ -10,6 +10,7 @@ mod groupe;
 mod ilot;
 mod musique;
 mod plan;
+mod porte;
 mod verre;
 #[allow(warnings)]
 mod liens {
@@ -17,6 +18,7 @@ mod liens {
 }
 use ilot::{Island, Wish};
 use liens::*;
+use porte::Door;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -29,9 +31,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre6");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre7");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre8");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -54,6 +56,7 @@ struct State {
     /// Voile noir, de 0 (rien) à 255.
     veil: u8,
     /// 1 : les icônes grossissent sous la souris. 2 : du verre à droite aussi. 4 : la musique à gauche.
+    /// 8 : le bouton Démarrer ouvre le menu de GlassDesk, quel que soit l'aspect.
     options: u8,
     owner: u32,
 }
@@ -91,6 +94,7 @@ struct Piece {
     /// Le pinceau posé par GlassDesk, et pour quel réglage.
     ours: RefCell<Option<(State, Brush)>>,
     island: RefCell<Option<Rc<Island>>>,
+    door: RefCell<Option<Rc<Door>>>,
 }
 
 /// Ce que chaque fil d'affichage de l'explorateur connaît : ces objets ne se touchent que depuis leur fil.
@@ -116,7 +120,10 @@ thread_local!(static HERE: RefCell<Here> = RefCell::default());
 impl Piece {
     fn apply(&self, s: State) -> Result<()> {
         match self.kind {
-            Kind::Fill => self.paint(s),
+            Kind::Fill => {
+                self.open_door(s.options & 8 != 0);
+                self.paint(s)
+            }
             Kind::Line | Kind::Edge => {
                 // Visible alors qu'il devrait être caché : Windows vient de le remettre, à cette valeur.
                 let now = self.what.Opacity()?;
@@ -201,6 +208,19 @@ impl Piece {
         if s.look == 3 { Ok(()) } else { self.what.SetOpacity(self.opacity.get()) }
     }
 
+    /// Prend les clics du bouton Démarrer, ou les rend à Windows.
+    fn open_door(&self, on: bool) {
+        let old = self.door.try_borrow().ok().and_then(|d| d.clone());
+        if on != old.is_some() {
+            let new = on.then(|| Door::new(self.key, &self.what).ok().map(Rc::new)).flatten();
+            if let Ok(mut d) = self.door.try_borrow_mut() {
+                *d = new;
+            }
+            old.iter().for_each(|d| d.end());
+        }
+        with_door(self.key, |d| d.measure());
+    }
+
     /// Fait apparaître l'îlot, ou le retire.
     fn island(&self, s: Option<State>) {
         let old = self.island.try_borrow().ok().and_then(|i| i.clone());
@@ -232,6 +252,15 @@ pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
     let i = p.and_then(|p| p.island.try_borrow().ok().and_then(|i| i.clone()));
     if let Some(i) = i {
         f(&i);
+    }
+}
+
+/// Retrouve de même le calque du bouton Démarrer.
+pub(crate) fn with_door(key: u64, f: impl FnOnce(&Door)) {
+    let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
+    let d = p.and_then(|p| p.door.try_borrow().ok().and_then(|d| d.clone()));
+    if let Some(d) = d {
+        f(&d);
     }
 }
 
@@ -271,6 +300,7 @@ fn adopt(key: u64, kind: Kind, what: UIElement) {
         touched: Cell::new(false),
         ours: RefCell::new(None),
         island: RefCell::new(None),
+        door: RefCell::new(None),
     });
     HERE.with(|h| {
         if let Ok(mut h) = h.try_borrow_mut() {

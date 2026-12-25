@@ -920,44 +920,51 @@ impl<'a> App<'a> {
                 }
             }
         });
-        ui.add_space(4.0);
-        if look != Look::Plain {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Assombrir").size(14.0));
-                let room = ui.available_width() - 60.0;
-                changed |= slider(ui, &mut veil, room);
-                ui.label(soft(format!("{veil} %")));
-            });
-        }
-        if look == Look::Island {
+        // Dans une petite fenêtre, ou avec un avertissement en plus, le reste défile.
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            changed |= switch(ui, &mut music, "La musique à gauche", "Elle apparaît quand vous écoutez quelque chose");
-            changed |= switch(ui, &mut side, "Du verre à droite aussi", "Une bulle pour les icônes, une autre pour l'heure");
-            changed |= switch(ui, &mut grow, "Icônes qui grossissent sous la souris", "Seulement celles de vos applications");
-        }
-        ui.add_space(4.0);
-        changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
-        if menu {
-            changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, GlassDesk ne touche à rien pendant un jeu");
-        }
-        if changed {
-            let mut c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over) = (look, veil, side, grow, music, menu, over);
-            c.save();
-            drop(c);
-            self.desk.dress();
-        }
-        if self.rival.0 {
-            ui.label(RichText::new("TranslucentTB est ouvert et change aussi la barre : fermez-le pour que GlassDesk soit seul.").color(WARN).size(13.5));
-        }
-        if matches!(&*self.shared.bar.lock(), Bar::Failed(_) | Bar::Stale) {
-            ui.horizontal(|ui| {
-                if primary(ui, "Relancer la barre", true) {
-                    system::restart_explorer();
+            if look != Look::Plain {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Assombrir").size(14.0));
+                    let room = ui.available_width() - 60.0;
+                    changed |= slider(ui, &mut veil, room);
+                    ui.label(soft(format!("{veil} %")));
+                });
+            }
+            ui.add_space(4.0);
+            ui.columns(2, |c| {
+                let island = look == Look::Island;
+                if island {
+                    let ui = &mut c[0];
+                    changed |= switch(ui, &mut music, "La musique à gauche", "Elle apparaît quand vous écoutez quelque chose");
+                    changed |= switch(ui, &mut side, "Du verre à droite aussi", "Une bulle pour les icônes, une autre pour l'heure");
+                    changed |= switch(ui, &mut grow, "Icônes qui grossissent sous la souris", "Seulement celles de vos applications");
                 }
-                ui.label(soft("La barre disparaît quelques secondes, et vos dossiers ouverts se ferment."));
+                let ui = &mut c[island as usize];
+                changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
+                if menu {
+                    changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
+                }
             });
-        }
+            if changed {
+                let mut c = self.shared.config.lock();
+                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over) = (look, veil, side, grow, music, menu, over);
+                c.save();
+                drop(c);
+                self.desk.dress();
+            }
+            if self.rival.0 {
+                ui.label(RichText::new("TranslucentTB est ouvert et change aussi la barre : fermez-le pour que GlassDesk soit seul.").color(WARN).size(13.5));
+            }
+            if matches!(&*self.shared.bar.lock(), Bar::Failed(_) | Bar::Stale) {
+                ui.horizontal(|ui| {
+                    if primary(ui, "Relancer la barre", true) {
+                        system::restart_explorer();
+                    }
+                    ui.label(soft("La barre disparaît quelques secondes, et vos dossiers ouverts se ferment."));
+                });
+            }
+        });
     }
 
     // ---------------- Les réglages ----------------

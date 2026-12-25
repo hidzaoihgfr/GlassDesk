@@ -382,6 +382,38 @@ fn is_shell(h: HWND) -> bool {
     matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "")
 }
 
+/// La barre des tâches de cet écran.
+fn bar_near(r: &RECT) -> Option<HWND> {
+    let m = unsafe { MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) };
+    [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")].into_iter().find_map(|class| {
+        let mut last = None;
+        for _ in 0..16 {
+            let h = unsafe { FindWindowExW(None, last, class, None) }.ok().filter(|h| !h.is_invalid())?;
+            if unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONULL) } == m {
+                return Some(h);
+            }
+            last = Some(h);
+        }
+        None
+    })
+}
+/// La première de ces fenêtres est-elle au-dessus de la seconde ?
+fn is_above(a: HWND, b: HWND) -> bool {
+    let mut h = b;
+    for _ in 0..500 {
+        match unsafe { GetWindow(h, GW_HWNDPREV) } {
+            Ok(p) if p == a => return true,
+            Ok(p) if !p.is_invalid() => h = p,
+            _ => return false,
+        }
+    }
+    false
+}
+/// Place une fenêtre juste derrière une autre, ou devant toutes, sans attendre ni lui donner la main.
+fn order(h: HWND, after: HWND) {
+    let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+}
+
 // ---------------- Le menu ----------------
 
 #[derive(Clone, Copy, PartialEq)]
@@ -411,6 +443,8 @@ struct Face {
     birth: Instant,
     /// La fenêtre qui était devant.
     before: isize,
+    /// La barre des tâches, amenée devant un jeu, et ce jeu.
+    lifted: Option<(isize, isize)>,
     opened: Instant,
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
@@ -442,7 +476,7 @@ impl Face {
             next: None,
             slot: false,
             birth: Instant::now(),
-            before: 0,
+            before: 0, lifted: None,
             opened: Instant::now(),
             closed: None,
             left: None,
@@ -522,8 +556,7 @@ impl Face {
         }
     }
     /// Passe devant. `None` : un jeu garde la main, et Windows ouvre son menu à la place.
-    fn lead(&mut self, key: bool) -> Option<usize> {
-        let game = veille::is_full();
+    fn lead(&mut self, key: bool, game: bool) -> Option<usize> {
         let n = front(self.h, key, game);
         if n == 0 && game {
             self.hide();
@@ -544,16 +577,17 @@ impl Face {
             self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
             (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
-            self.lead(false);
+            self.lead(false, veille::is_full());
             return;
         }
         let t = Instant::now();
         let before = unsafe { GetForegroundWindow() };
+        let game = veille::is_full();
         // Avant tout le reste, la fenêtre se montre, encore vide, et prend les touches : une lettre tapée aussitôt n'ira pas ailleurs.
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
-        let Some(ahead) = self.lead(key) else { return };
+        let Some(ahead) = self.lead(key, game) else { return };
         let keys = t.elapsed();
         self.before = if is_shell(before) || before == self.h { 0 } else { before.0 as isize };
         let s = spot();
@@ -562,6 +596,11 @@ impl Face {
         if self.canvas.is_none() {
             return;
         }
+        // Comme avec le menu de Windows, la barre des tâches revient par-dessus le jeu.
+        self.lifted = bar_near(&s.place).filter(|b| game && !is_above(*b, before)).map(|b| {
+            order(b, HWND_TOPMOST);
+            (b.0 as isize, before.0 as isize)
+        });
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
@@ -606,6 +645,16 @@ impl Face {
         }
     }
     fn hide(&mut self) {
+        // Le jeu est revenu devant : la barre repasse derrière lui, si Windows ne l'a pas déjà fait.
+        if let Some((bar, game)) = self.lifted.take().map(|(b, g)| (HWND(b as *mut _), HWND(g as *mut _))) {
+            let mine = unsafe { GetForegroundWindow() } == game && is_above(bar, game);
+            #[cfg(feature = "essai")]
+            println!("        barre à remettre derrière le jeu : {mine}");
+            if mine {
+                order(bar, HWND_NOTOPMOST);
+                order(bar, game);
+            }
+        }
         (self.phase, self.next) = (Phase::Hidden, None);
         self.blank();
         unsafe {

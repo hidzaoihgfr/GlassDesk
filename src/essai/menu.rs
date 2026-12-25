@@ -455,6 +455,11 @@ enum Kind {
 }
 impl Game {
     fn start(kind: Kind) -> Result<Game> {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        Game::on(kind, [0, 0, w, h])
+    }
+    /// Sur un autre écran.
+    fn on(kind: Kind, [x, y, w, h]: [i32; 4]) -> Result<Game> {
         use windows::Win32::Graphics::Direct3D::*;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::{Common::*, *};
@@ -478,6 +483,8 @@ impl Game {
                     if on {
                         let mut r = RECT::default();
                         let _ = GetWindowRect(h, &mut r);
+                        // Enfermée un peu à l'écart des bords : on verra si elle en sort.
+                        let _ = InflateRect(&mut r, -40, -60);
                         let _ = ClipCursor(Some(&r));
                     } else {
                         let _ = ClipCursor(None);
@@ -503,9 +510,8 @@ impl Game {
             HEARD.with(|s| *s.borrow_mut() = (log, kind == Kind::Exclusive));
             let me = GetModuleHandleW(None).unwrap_or_default();
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("GlassDeskVraiJeu"), ..Default::default() });
-            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             let ex = if kind == Kind::Borderless { WINDOW_EX_STYLE(0) } else { WS_EX_TOPMOST };
-            let window = CreateWindowExW(ex, w!("GlassDeskVraiJeu"), w!("Un jeu"), WS_POPUP | WS_VISIBLE, 0, 0, w, h, None, None, Some(me.into()), None).unwrap_or_default();
+            let window = CreateWindowExW(ex, w!("GlassDeskVraiJeu"), w!("Un jeu"), WS_POPUP | WS_VISIBLE, x, y, w, h, None, None, Some(me.into()), None).unwrap_or_default();
             let draw = || -> Result<(ID3D11DeviceContext, IDXGISwapChain1, ID3D11RenderTargetView)> {
                 let (mut d, mut c) = (None, None);
                 let mut make = |kind| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c));
@@ -647,7 +653,9 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
             opened += up as u32;
             if i == 0 {
                 pause(500);
-                info(&format!("menu ouvert : barre vue {}, souris libre {}", bar_is_seen(), mouse_is_free()));
+                check(bar_is_seen(), "la barre des tâches est là aussi, comme avec le menu de Windows");
+                // Dès qu'on la bouge.
+                go(700, 400);
                 photo(&format!("8{}-menu-par-dessus-{}", if kind == Kind::Above { 3 } else { 1 }, if kind == Kind::Above { "un-jeu-toujours-devant" } else { "un-jeu" }));
                 check(mouse_is_free(), "la souris est libre, et se voit");
             }
@@ -689,6 +697,21 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         check(gone && again && n.iter().filter(|t| *t == "clic").count() == 1, &format!("un clic sur le jeu referme le menu, et le jeu le reçoit une fois : {n:?}"));
         check(g.pace() > 0 && !bar_is_seen(), "le jeu tourne toujours, sans la barre par-dessus");
 
+        // Un clic sur la barre : elle reste, jusqu'au retour dans le jeu.
+        keys("win");
+        soon(1500, ours);
+        pause(500);
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        click(w * 3 / 4 + 4, h - 22, false);
+        let gone = soon(1500, || !ours()).is_some();
+        pause(1200);
+        let kept = bar_is_seen();
+        info(&format!("après un clic sur la barre, devant : {}", describe(front())));
+        click(60, 200, false);
+        let again = soon(1500, || g.is_front()).is_some();
+        let low = soon(2500, || !bar_is_seen());
+        check(gone && kept && again && low.is_some(), &format!("un clic sur la barre la garde devant ({kept}), un clic dans le jeu la renvoie derrière en {low:?} ms"));
+
         // Une application lancée depuis le menu passe devant le jeu.
         if kind == Kind::Borderless {
             keys("win");
@@ -699,9 +722,15 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
             keys("entrée");
             let t = until(12, || describe(front()).to_lowercase().starts_with("notepad.exe"));
             check(t.is_some(), &format!("une application lancée par-dessus le jeu s'ouvre devant en {t:?} : {}", describe(front())));
+            check(bar_is_seen(), "avec la barre");
             photo("82-application-lancee");
             kill(&["notepad.exe"]);
             pause(800);
+            if !g.is_front() {
+                click(60, 200, false);
+            }
+            let low = soon(2500, || !bar_is_seen());
+            check(low.is_some() && g.is_front(), &format!("elle fermée, le jeu revient, et la barre repart en {low:?} ms"));
         }
     }
     pause(1500);
@@ -733,6 +762,24 @@ pub fn follows(screens: &[(String, [f32; 4])]) {
         photo(&format!("3{i}-menu-sur-{}", if i == 0 { "le-premier" } else { "le-deuxieme" }));
         keys("esc");
         pause(400);
+    }
+    // Un jeu sur le dernier écran : le menu et la barre de cet écran-là viennent par-dessus.
+    if let Some((name, r)) = screens.last().filter(|_| screens.len() > 1) {
+        let [x, y, w, h] = r.map(|v| v as i32);
+        let Ok(g) = Game::on(Kind::Borderless, [x, y, w, h]) else { return };
+        unsafe {
+            let _ = SetCursorPos(x + w / 2, y + 300);
+        }
+        pause(1500);
+        let bar = || describe(unsafe { GetAncestor(WindowFromPoint(POINT { x: x + w - 200, y: y + h - 20 }), GA_ROOT) }).contains("TrayWnd");
+        let (before, up) = (bar(), open());
+        pause(500);
+        let during = bar();
+        photo("38-jeu-sur-le-deuxieme");
+        keys("esc");
+        let back = soon(1500, || g.is_front()).is_some();
+        pause(500);
+        check(up && back && !before && during && !bar(), &format!("un jeu sur « {name} » : menu {up}, barre avant {before}, pendant {during}, après {}, jeu revenu {back}", bar()));
     }
 }
 

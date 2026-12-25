@@ -429,11 +429,31 @@ fn pointer(key: u64, on: &UIElement) -> Result<(i64, i64)> {
     Ok((moved, left))
 }
 
+/// Essais : range la droite de la barre à l'intérieur du cadre des applications, comme le font les Windows récents.
+#[cfg(feature = "recente")]
+fn like_recent(frame: &FrameworkElement) -> Result<()> {
+    let all = VisualTreeHelper::GetParent(&frame.cast::<DependencyObject>()?)?;
+    let Some(side) = children(&all).into_iter().find(|c| class(c) == "SystemTray.SystemTrayFrame") else { return Ok(()) };
+    let (side, from): (UIElement, _) = (side.cast()?, all.cast::<Panel>()?.Children()?);
+    let mut at = 0;
+    if from.IndexOf(&side, &mut at)? {
+        from.RemoveAt(at)?;
+    }
+    let (room, grid): (_, Panel) = (Border::new()?, below(&frame.cast()?, "RootGrid", 1).ok_or_else(missing)?.cast()?);
+    room.SetChild(&side)?;
+    room.SetHorizontalAlignment(HorizontalAlignment::Right)?;
+    Grid::SetColumnSpan(&room, 16)?;
+    Grid::SetRowSpan(&room, 16)?;
+    grid.Children()?.Append(&room)
+}
+
 impl Island {
     pub fn new(key: u64, fill: &UIElement) -> Result<Island> {
         let rect: Rectangle = fill.cast()?;
         let back = above(fill, "Taskbar.TaskbarBackground")?;
         let frame: FrameworkElement = above(&back, "Taskbar.TaskbarFrame")?.cast()?;
+        #[cfg(feature = "recente")]
+        let _ = like_recent(&frame);
         let was = (rect.Margin()?, rect.RadiusX()?, rect.RadiusY()?);
         let root = ElementCompositionPreview::GetElementVisual(&back)?.Compositor()?.CreateContainerVisual()?;
         ElementCompositionPreview::SetElementChildVisual(&back, &root)?;

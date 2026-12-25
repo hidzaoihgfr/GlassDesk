@@ -48,6 +48,10 @@ jobs:
             cargo build --locked --release -p barre --features suivante
             if ($LASTEXITCODE) { exit 1 }
             Copy-Item target\release\barre.dll barre\suivante.dll
+            # Et la même, sur une barre rangée comme celle des Windows récents.
+            cargo build --locked --release -p barre --features recente
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\barre.dll barre\recente.dll
           }
           cargo build --locked --release -p barre
           if ($LASTEXITCODE) { exit 1 }
@@ -153,6 +157,19 @@ jobs:
           target\release\glassdesk.exe --essai-suivante "$pwd\barre\suivante.dll"
           $c = $LASTEXITCODE
           Get-Content essai\reglages3\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
+      - name: La droite de la barre, comme sur un Windows récent
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages6"
+          target\release\glassdesk.exe --essai-recent "$pwd\barre\recente.dll"
+          $c = $LASTEXITCODE
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           Stop-Process -Name explorer -Force; Start-Sleep 12
           (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
           exit $c

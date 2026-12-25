@@ -78,6 +78,9 @@ fn bar_and_above(i: &image::RgbImage) -> ([f32; 3], [f32; 3]) {
     bar_of(i, w!("Shell_TrayWnd"))
 }
 fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
+    bar_between(i, class, 70, 130)
+}
+fn bar_between(i: &image::RgbImage, class: PCWSTR, from: i32, to: i32) -> ([f32; 3], [f32; 3]) {
     let mut r = RECT::default();
     unsafe {
         if let Ok(h) = FindWindowW(class, None) {
@@ -90,7 +93,7 @@ fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
         let mut s = [0f32; 3];
         let mut n = 0f32;
         for y in y0..y1 {
-            for x in r.left + 70..r.left + 130 {
+            for x in r.left + from..r.left + to {
                 if let Some(p) = i.get_pixel_checked(x as u32, y as u32) {
                     (0..3).for_each(|k| s[k] += p.0[k] as f32);
                     n += 1.0;
@@ -135,9 +138,12 @@ fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str, usiz
     let a = screen();
     look(Look::Island);
     let one = |(class, who, many): &(PCWSTR, &str, usize)| {
-        let beside = apart(bar_of(&a, *class).0, bar_of(&b, *class).0);
         let (parts, all) = changed(&a, &b, *class);
         let (from, to) = parts.first().copied().unwrap_or_default();
+        // Juste avant l'îlot : avec la recherche en toutes lettres, il commence parfois très à gauche.
+        let end = (from as i32 - 6).clamp(30, 130);
+        let [p, q] = [&a, &b].map(|i| bar_between(i, *class, (end - 60).max(10), end).0);
+        let beside = apart(p, q);
         let wide = to - from;
         // Windows centre ses icônes, du menu Démarrer à la dernière application : le verre doit être centré lui aussi.
         // Quand elles sont trop nombreuses pour ces petits écrans, Windows les pousse vers la gauche, loin de l'horloge.
@@ -298,6 +304,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
         "--essai-musique" => musique::run(),
+        "--essai-recent" => args.first().context("bibliothèque").and_then(|f| recent(Path::new(f))),
         "--essai-redemarrages" => restarts(),
         "--essai-sonde" => args.first().context("bibliothèque").and_then(|f| probe(Path::new(f))),
         "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
@@ -389,6 +396,36 @@ fn next(library: &Path) -> Result<()> {
     pause(1500);
     check(t.is_some(), &format!("la suivante est en place en {t:?}"));
     photo("31-suivante");
+    Ok(())
+}
+
+/// Les Windows récents rangent la droite de la barre parmi les applications. `library` la déplace ainsi avant de l'habiller.
+fn recent(library: &Path) -> Result<()> {
+    let bar = w!("Shell_TrayWnd");
+    let look = |look, options| {
+        let r = barre::set(barre::Dress { look, veil: 0, options });
+        pause(1500);
+        r
+    };
+    mouse((0, -300), (30, -330));
+    barre::load(library, barre::Dress { look: 1, veil: 0, options: 0 })?;
+    let t = until(10, barre::is_loaded);
+    pause(2000);
+    let (shell, bare) = (barre::explorer(), photo("32-barre-nue"));
+    look(3, 3);
+    let parts = || changed(&bare, &screen(), bar);
+    let u = until(8, || parts().0.len() == 3);
+    pause(1000);
+    photo("33-windows-recent");
+    let (p, all) = parts();
+    let right = p.len() == 3 && p[1].0 > all * 6 / 10 && p[2].1 + 16 > all && p[1].1 < p[2].0;
+    check(t.is_some() && right, &format!("rangée comme sur un Windows récent, la droite a ses deux bulles en {u:?} : {p:?} sur {all}"));
+    look(3, 1);
+    check(parts().0.len() == 1, &format!("l'option coupée, elles s'en vont : {:?}", parts().0));
+    look(3, 3);
+    check(parts().0.len() == 3, &format!("puis elles reviennent : {:?}", parts().0));
+    look(0, 0);
+    check(barre::explorer() == shell, "l'explorateur tient bon");
     Ok(())
 }
 

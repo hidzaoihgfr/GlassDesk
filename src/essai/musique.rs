@@ -96,6 +96,14 @@ impl Fake {
         self.media.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
         Ok(())
     }
+    fn radio(&self, title: &str) -> Result<()> {
+        let d = self.media.DisplayUpdater()?;
+        d.ClearAll()?;
+        d.SetType(MediaPlaybackType::Music)?;
+        d.MusicProperties()?.SetTitle(&HSTRING::from(title))?;
+        d.Update()?;
+        self.be_at(0.0, 0.0)
+    }
     fn be_at(&self, at: f64, long: f64) -> Result<()> {
         let t = SystemMediaTransportControlsTimelineProperties::new()?;
         t.SetStartTime(time(0.0))?;
@@ -112,6 +120,19 @@ impl Fake {
         check(t.is_some() && all.len() == 1, &format!("le lecteur a reçu « {what} » en {t:?} : {all:?}"));
         t.is_some()
     }
+}
+
+/// Temps de processeur déjà utilisé par un programme, en secondes.
+fn busy(pid: u32) -> f32 {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut t = [FILETIME::default(); 4];
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0.0 };
+        let [a, b, c, d] = &mut t;
+        let _ = GetProcessTimes(p, a, b, c, d);
+        let _ = CloseHandle(p);
+    }
+    [t[2], t[3]].iter().map(|f| (((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7) as f32).sum()
 }
 
 fn button(flags: MOUSE_EVENT_FLAGS, data: i32) {
@@ -165,7 +186,8 @@ impl Seen {
         // La pause a deux larges barres ; la lecture n'a que le bord de son triangle.
         let playing = buttons.get(1).is_some_and(|m| bars.iter().filter(|b| b.1 - b.0 >= 3 && (b.0 as i32 - m).abs() < 10).count() == 2);
         let y = top + 40;
-        let done = (from + 13..to.saturating_sub(13)).filter(|x| light(*x, y)).count();
+        // Un peu plus pâle quand elle montre le volume.
+        let done = (from + 13..to.saturating_sub(13)).filter(|x| i.get_pixel_checked(*x as u32, y as u32).is_some_and(|p| p.0.iter().all(|v| *v > 150))).count();
         let line = done as f32 / (to.saturating_sub(from + 26)).max(1) as f32;
         Seen { ink: i.get_pixel_checked(from as u32 + 22, top as u32 + 20).map(|p| p.0).unwrap_or_default(), parts, buttons, playing, line }
     }
@@ -251,8 +273,16 @@ pub fn run() -> Result<()> {
     photo("46-sous-la-souris");
     button(MOUSEEVENTF_WHEEL, -240);
     pause(500);
-    photo("47-volume");
     check(barre::explorer() == shell, "la molette ne gêne rien");
+    // Ces machines n'ont pas de son : le volume est annoncé à la main.
+    away();
+    barre::show_volume(30);
+    pause(400);
+    let s = Seen::read(&bare, &photo("47-volume"));
+    check((0.27..0.35).contains(&s.line), &format!("le volume à 30 % : la ligne en montre {:.2}", s.line));
+    pause(1500);
+    let s = look(&bare, "56-volume-passe");
+    check(s.line > 0.74, &format!("puis l'avancée revient : {:.2}", s.line));
     let front = || unsafe { GetForegroundWindow().0 as isize == fake.window && !IsIconic(HWND(fake.window as *mut _)).as_bool() };
     check(!front(), "le lecteur est réduit");
     click(left + 20, 26);
@@ -275,6 +305,17 @@ pub fn run() -> Result<()> {
     pause(1500);
     let s = look(&bare, "48-autre-morceau");
     check(s.parts.len() == 4 && near(s.ink, [40, 90, 210]) && s.line < 0.03, &format!("le morceau suivant : {:?}, pochette {:?}, avancée {:.2}", s.parts, s.ink, s.line));
+    // Ce que cela demande au PC, la musique affichée et la souris ailleurs.
+    let me = std::process::id();
+    let (a, b) = (busy(me), barre::explorer().map(busy).unwrap_or_default());
+    pause(8000);
+    let (a, b) = ((busy(me) - a) / 8.0 * 100.0, (barre::explorer().map(busy).unwrap_or_default() - b) / 8.0 * 100.0);
+    check(a < 4.0 && b < 8.0, &format!("musique affichée : GlassDesk {a:.1} % d'un cœur, l'explorateur {b:.1} %"));
+    // Une radio : ni pochette, ni artiste, ni durée.
+    fake.radio("Radio en direct")?;
+    pause(1500);
+    let s = look(&bare, "57-radio");
+    check(s.parts.len() == 4 && s.playing && s.line == 0.0 && s.parts[0].1 < 396, &format!("une radio : {:?}, sans temps ni avancée", s.parts));
     shared.config.lock().music = false;
     desk.dress();
     pause(1200);
@@ -331,8 +372,8 @@ pub fn run() -> Result<()> {
     away();
     let fresh = photo("55-explorateur-neuf");
     let (w, h) = (after.width(), after.height());
-    // Les icônes de droite, à gauche de l'heure qui a pu changer.
-    let other = (w - 260..w - 118).flat_map(|x| (h - 44..h - 4).map(move |y| (x, y))).filter(|(x, y)| (0..3).any(|k| fresh.get_pixel(*x, *y).0[k].abs_diff(after.get_pixel(*x, *y).0[k]) > 24)).count();
+    // Le réseau et le son, juste à gauche de l'heure. Plus loin, Windows ajoute parfois une icône entre les deux photos.
+    let other = (w - 164..w - 118).flat_map(|x| (h - 44..h - 4).map(move |y| (x, y))).filter(|(x, y)| (0..3).any(|k| fresh.get_pixel(*x, *y).0[k].abs_diff(after.get_pixel(*x, *y).0[k]) > 24)).count();
     check(t.is_some() && other < 60, &format!("la droite de la barre est bien celle de Windows ({other} points changés)"));
     Ok(())
 }

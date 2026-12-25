@@ -292,7 +292,13 @@ pub fn follows(screens: &[(String, [f32; 4])]) {
     }
 }
 
-pub fn run() -> Result<()> {
+/// Le nom de ces applications.
+fn named(ids: &[String]) -> Vec<String> {
+    ids.iter().filter_map(|id| stock().apps.iter().find(|a| a.id == *id).map(|a| a.name.clone())).collect()
+}
+
+/// `part` : « gestes » ou « secours », pour les essayer en même temps sur deux machines. Sans rien, tout y passe.
+pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     tidy();
     // Ce que fait cette machine, sans GlassDesk.
@@ -309,15 +315,24 @@ pub fn run() -> Result<()> {
     let desk = Desk::start(shared.clone());
     let t = until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
     check(t.is_some(), &format!("prêt en {t:?}, {} applications", stock().apps.len()));
+    until(15, || *shared.bar.lock() == Bar::Dressed);
+    pause(1500);
+    if part != "secours" {
+        gestures(&shared, start);
+    }
+    if part != "gestes" {
+        rescue(&shared, desk)?;
+    }
+    Ok(())
+}
+
+/// Ouvrir, chercher, ranger, et tout ce que Windows doit continuer à faire.
+fn gestures(shared: &Shared, start: Instant) {
     let t = until(45, || shared.config.lock().pins.is_some());
-    let named = |ids: &[String]| ids.iter().filter_map(|id| stock().apps.iter().find(|a| a.id == *id).map(|a| a.name.clone())).collect::<Vec<_>>();
     check(t.is_some() && named(&stock().pins).len() >= 3, &format!("épinglées reprises en {t:?} : {:?}", named(&stock().pins)));
     let t = until(40, || stock().apps.iter().all(|a| a.icon.is_some()) || start.elapsed() > Duration::from_secs(50));
     let none: Vec<String> = stock().apps.iter().filter(|a| a.icon.is_none()).map(|a| a.name.clone()).collect();
     check(none.len() * 10 < stock().apps.len(), &format!("images prêtes en {t:?}, il en manque {} : {none:?}", none.len()));
-    until(15, || *shared.bar.lock() == Bar::Dressed);
-    pause(1500);
-    info(&std::fs::read_to_string("C:\\Users\\Public\\glassdesk-bouton.txt").unwrap_or_default());
 
     println!("--- la touche Windows");
     let (mut mine, mut wrong, mut shut) = (0, 0, 0);
@@ -474,6 +489,10 @@ pub fn run() -> Result<()> {
     keys("esc");
     pause(300);
 
+}
+
+/// La musique, la météo, l'arrêt, le bouton, puis tout ce qui peut mal tourner.
+fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
     let f = Fake::new()?;
     f.play("Nightcall", "Kavinsky", [226, 104, 32])?;

@@ -69,8 +69,14 @@ fn ask(what: usize) -> bool {
         }
         let n = ASKED.fetch_add(1, Relaxed) + 1;
         WHAT.store(what, Relaxed);
-        SetTimer(Some(HWND(MINE.load(Relaxed) as *mut _)), CHECK, 400, None);
-        PostMessageW(Some(HWND(MENU.load(Relaxed) as *mut _)), menu::ASK, WPARAM(what), LPARAM(n as isize)).is_ok()
+        let sent = PostMessageW(Some(HWND(MENU.load(Relaxed) as *mut _)), menu::ASK, WPARAM(what), LPARAM(n as isize)).is_ok();
+        if sent {
+            SetTimer(Some(HWND(MINE.load(Relaxed) as *mut _)), CHECK, 400, None);
+        } else {
+            // Personne à qui parler : Windows s'en charge tout de suite, il n'y a rien à vérifier.
+            TAKEN.store(n, Relaxed);
+        }
+        sent
     }
 }
 /// Le menu a reçu cette demande. `false` : trop tard, Windows s'en est chargé.
@@ -98,10 +104,8 @@ fn is_theirs_open() -> bool {
     }
     // Sa recherche s'ouvre aussi toute seule, avec Windows + S : c'est le menu lui-même qui compte.
     let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Windows.UI.Core.CoreWindow"), None) } {
-        if h.is_invalid() {
-            break;
-        }
+    for _ in 0..40 {
+        let Some(h) = unsafe { FindWindowExW(None, last, w!("Windows.UI.Core.CoreWindow"), None) }.ok().filter(|h| !h.is_invalid()) else { break };
         let mut hidden = 0u32;
         let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4) };
         if hidden == 0 && belongs(h, &[START]) {

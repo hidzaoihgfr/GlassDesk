@@ -21,10 +21,12 @@ jobs:
           - { nom: x64, partie: installation, os: windows-latest }
           - { nom: x64, partie: version, os: windows-latest }
           - { nom: x64, partie: musique, os: windows-latest }
-          - { nom: x64, partie: menu, os: windows-latest }
+          - { nom: x64, partie: gestes, os: windows-latest }
+          - { nom: x64, partie: secours, os: windows-latest }
           - { nom: arm, partie: bureau, os: windows-11-arm }
           - { nom: arm, partie: musique, os: windows-11-arm }
-          - { nom: arm, partie: menu, os: windows-11-arm }
+          - { nom: arm, partie: gestes, os: windows-11-arm }
+          - { nom: arm, partie: secours, os: windows-11-arm }
     name: essai (${{ matrix.nom }}-${{ matrix.partie }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
@@ -40,7 +42,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ contains('musique menu', matrix.partie) && 'bureau' || matrix.partie }}
+          key: ${{ contains('musique gestes secours', matrix.partie) && 'bureau' || matrix.partie }}
           cache-on-failure: true
       - name: La partie qui habille la barre
         shell: pwsh
@@ -134,16 +136,16 @@ jobs:
           Get-Content essai\reglages5\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           exit $c
-      # De vraies touches et de vrais clics, jusqu'à l'arrêt brutal de GlassDesk.
+      # De vraies touches et de vrais clics, puis tout ce qui peut mal tourner, jusqu'à l'arrêt brutal de GlassDesk.
       - name: Le menu Démarrer
-        if: matrix.partie == 'menu'
-        timeout-minutes: 8
+        if: matrix.partie == 'gestes' || matrix.partie == 'secours'
+        timeout-minutes: 6
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          target\release\glassdesk.exe --essai-menu
+          target\release\glassdesk.exe --essai-menu ${{ matrix.partie }}
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
@@ -227,7 +229,7 @@ jobs:
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
-        if: contains('bureau musique menu', matrix.partie) && !cancelled()
+        if: contains('bureau musique gestes secours', matrix.partie) && !cancelled()
         shell: pwsh
         run: |
           Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {

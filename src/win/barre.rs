@@ -16,7 +16,8 @@ struct Known {
     leaves: bool,
 }
 /// La première est celle livrée ici.
-const KNOWN: [Known; 4] = [
+const KNOWN: [Known; 5] = [
+    Known { class: w!("GlassDeskBarre5"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre4"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre3"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre2"), most: 3, leaves: true },
@@ -72,8 +73,17 @@ fn send(h: HWND, msg: u32, w: usize) -> bool {
     r == 1
 }
 
-/// Envoie un réglage : `look` 0 normale, 1 transparente, 2 verre, 3 îlot ; `veil` : voile noir.
-pub fn set(look: u8, veil: u8) -> Reach {
+/// Un réglage de la barre. `look` : 0 normale, 1 transparente, 2 verre, 3 îlot. `veil` : voile noir.
+/// `options` : 1 pour les icônes qui grossissent, 2 pour le verre à droite.
+#[derive(Clone, Copy, Default)]
+pub struct Dress {
+    pub look: u8,
+    pub veil: u8,
+    pub options: u8,
+}
+
+/// Envoie un réglage à la barre.
+pub fn set(d: Dress) -> Reach {
     let mut old = false;
     for (i, k) in KNOWN.iter().enumerate() {
         let doors = doors(k.class);
@@ -81,9 +91,9 @@ pub fn set(look: u8, veil: u8) -> Reach {
             continue;
         }
         // En attendant mieux, une ancienne version montre au moins la barre transparente.
-        let known = look <= k.most;
+        let known = d.look <= k.most;
         for h in doors {
-            send(h, SET, if known { look } else { 1 } as usize | (veil as usize) << 8);
+            send(h, SET, if known { d.look } else { 1 } as usize | (d.veil as usize) << 8 | (d.options as usize) << 16);
         }
         if known && (i == 0 || !k.leaves) {
             return Reach::Done;
@@ -110,16 +120,16 @@ pub fn give_way() -> bool {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre5")).is_empty()
+    !doors(w!("GlassDeskBarre6")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
 
 /// Demande à Windows de charger la bibliothèque dans l'explorateur, avec son premier réglage.
-pub fn load(library: &Path, look: u8, veil: u8) -> Result<()> {
+pub fn load(library: &Path, d: Dress) -> Result<()> {
     let pid = explorer().context("la barre des tâches n'est pas encore là")?;
     let path = wide(&library.to_string_lossy());
-    let first = wide(&format!("{look},{veil},{}", std::process::id()));
+    let first = wide(&format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options));
     unsafe {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
@@ -249,17 +259,19 @@ struct Tried {
 
 /// Une vérification. Renvoie le temps à attendre avant la suivante.
 fn step(shared: &Shared, tried: &mut Tried) -> Duration {
-    let (look, veil) = {
+    let d = {
         let c = shared.config.lock();
-        (match c.look {
+        let look = match c.look {
             Look::Plain => 0,
             Look::Clear => 1,
             Look::Glass => 2,
             Look::Island => 3,
-        }, c.shade())
+        };
+        Dress { look, veil: c.shade(), options: c.grow as u8 | (c.side as u8) << 1 }
     };
+    let look = d.look;
     let calm = Duration::from_secs(4);
-    let old = match set(look, veil) {
+    let old = match set(d) {
         Reach::Done => {
             // Relancé plus tard, l'explorateur aura droit à de nouveaux essais.
             *tried = Tried::default();
@@ -305,7 +317,7 @@ fn step(shared: &Shared, tried: &mut Tried) -> Duration {
         return Duration::from_millis(700);
     }
     tried.times += 1;
-    match library().and_then(|l| load(&l, look, veil)) {
+    match library().and_then(|l| load(&l, d)) {
         Ok(()) => {
             tried.inside = Some(Instant::now());
             Duration::from_millis(100)

@@ -99,8 +99,8 @@ fn bar_of(i: &image::RgbImage, class: PCWSTR) -> ([f32; 3], [f32; 3]) {
     };
     (mean(r.top + 6, r.bottom - 6), mean(r.top - 40, r.top - 8))
 }
-/// Ce qui a changé dans une barre entre deux photos : son début, sa fin, et la largeur de cette barre.
-fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, usize, usize) {
+/// Les morceaux d'une barre qui ont changé entre deux photos, de gauche à droite, et la largeur de cette barre.
+fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (Vec<(usize, usize)>, usize) {
     let mut r = RECT::default();
     unsafe {
         if let Ok(h) = FindWindowW(class, None) {
@@ -110,13 +110,19 @@ fn changed(a: &image::RgbImage, b: &image::RgbImage, class: PCWSTR) -> (usize, u
     }
     // Le haut de la barre, au-dessus des icônes et de l'horloge.
     let other = |x: i32| (r.top + 2..r.top + 6).any(|y| a.get_pixel_checked(x as u32, y as u32).zip(b.get_pixel_checked(x as u32, y as u32)).is_some_and(|(p, q)| (0..3).any(|k| p.0[k].abs_diff(q.0[k]) > 7)));
-    let from = (r.left..r.right).find(|x| other(*x)).unwrap_or(r.left);
-    let to = (r.left..r.right).rev().find(|x| other(*x)).map_or(from, |x| x + 1);
-    ((from - r.left) as usize, (to - r.left) as usize, (r.right - r.left) as usize)
+    let mut v: Vec<(usize, usize)> = vec![];
+    for x in (r.left..r.right).filter(|x| other(*x)).map(|x| (x - r.left) as usize) {
+        match v.last_mut() {
+            Some(s) if x < s.1 + 4 => s.1 = x + 1,
+            _ => v.push((x, x + 1)),
+        }
+    }
+    v.retain(|s| s.1 - s.0 > 8);
+    (v, (r.right - r.left) as usize)
 }
-/// Photographie l'îlot tel qu'il est, puis la même barre transparente. Le fond d'écran doit être immobile.
-/// Renvoie la largeur de l'îlot de chaque barre.
-fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) -> Vec<usize> {
+/// Photographie les bulles telles qu'elles sont, puis la même barre transparente. Le fond d'écran doit être immobile.
+/// Pour chaque barre : sa fenêtre, son nom, et combien de bulles elle doit avoir. Renvoie la largeur de l'îlot des applications.
+fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str, usize)]) -> Vec<usize> {
     let look = |l| {
         shared.config.lock().look = l;
         desk.dress();
@@ -126,18 +132,26 @@ fn islands(shared: &Shared, desk: &Desk, name: &str, bars: &[(PCWSTR, &str)]) ->
     look(Look::Clear);
     let a = screen();
     look(Look::Island);
-    let one = |(class, who): &(PCWSTR, &str)| {
+    let one = |(class, who, many): &(PCWSTR, &str, usize)| {
         let beside = apart(bar_of(&a, *class).0, bar_of(&b, *class).0);
-        let (from, to, all) = changed(&a, &b, *class);
+        let (parts, all) = changed(&a, &b, *class);
+        let (from, to) = parts.first().copied().unwrap_or_default();
         let wide = to - from;
         // Windows centre ses icônes, du menu Démarrer à la dernière application : le verre doit être centré lui aussi.
         // Quand elles sont trop nombreuses pour ces petits écrans, Windows les pousse vers la gauche, loin de l'horloge.
         let off = (from + to) as i32 / 2 - all as i32 / 2;
         let whole = off.abs() <= 5 || wide * 2 > all || cfg!(target_arch = "aarch64");
-        check(beside < 3.0 && wide > 120 && wide < all * 9 / 10 && whole, &format!("{who} : îlot de {from} à {to} sur {all}, décalé de {off}, et rien à côté ({beside:.1})"));
+        // Le reste doit tenir tout à droite, sans rien entre les deux.
+        let right = parts[1.min(parts.len())..].iter().all(|p| p.0 > all * 6 / 10) && parts.last().is_some_and(|p| *many == 1 || p.1 + 16 > all);
+        check(beside < 3.0 && wide > 120 && wide < all * 9 / 10 && whole && parts.len() == *many && right, &format!("{who} : bulles {parts:?} sur {all}, décalage {off}, et rien à côté ({beside:.1})"));
         wide
     };
     bars.iter().map(one).collect()
+}
+/// Taille de l'icône colorée qui se trouve sous ce point de la barre, compté depuis le milieu de l'écran.
+fn color_at(i: &image::RgbImage, x: i32) -> usize {
+    let (m, h) = (i.width() as i32 / 2 + x, i.height());
+    (m - 26..m + 26).flat_map(|x| (h - 46..h - 5).map(move |y| (x as u32, y))).filter(|(x, y)| i.get_pixel_checked(*x, *y).is_some_and(|p| p.0.iter().max().unwrap_or(&0) - p.0.iter().min().unwrap_or(&0) > 110)).count()
 }
 fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
@@ -367,7 +381,7 @@ fn next(library: &Path) -> Result<()> {
     check(barre::give_way(), "l'ancienne bibliothèque accepte de partir");
     pause(1500);
     check(!barre::is_loaded(), "elle est partie");
-    barre::load(library, 3, 0)?;
+    barre::load(library, barre::Dress { look: 3, veil: 0, options: 3 })?;
     let t = until(10, barre::is_next_loaded);
     pause(1500);
     check(t.is_some(), &format!("la suivante est en place en {t:?}"));
@@ -395,7 +409,7 @@ fn probe(library: &Path) -> Result<()> {
     let lines = || std::fs::read_to_string(log).map(|t| t.lines().count()).unwrap_or(0);
     let all = crate::systeme::screens();
     until(20, || barre::explorer().is_some());
-    barre::load(library, 3, 0)?;
+    barre::load(library, barre::Dress { look: 3, veil: 0, options: 3 })?;
     until(10, barre::is_loaded);
     pause(2500);
     println!("sonde | au départ : {} lignes, {} écrans", lines(), all.len());
@@ -474,7 +488,7 @@ fn screens() -> Result<()> {
     photo("25-les-deux");
 
     // Un îlot sur chaque barre, et rien à côté des applications. Sur un fond immobile, pour comparer.
-    let both = [(w!("Shell_TrayWnd"), "premier écran"), (w!("Shell_SecondaryTrayWnd"), "écran d'Écho")];
+    let both = [(w!("Shell_TrayWnd"), "premier écran", 3), (w!("Shell_SecondaryTrayWnd"), "écran d'Écho", 2)];
     shared.config.lock().look = Look::Island;
     desk.dress();
     pause(1500);
@@ -580,7 +594,10 @@ fn desk() -> Result<()> {
     let [a, b, c] = [&dark, &lit, &gone].map(near);
     // Un peu de jeu : sur ARM, la zone de recherche se déplie parfois entre deux photos.
     check(b > a + 20.0 && (c - a).abs() < 8.0, &format!("halo sous la souris : {a:.0}, puis {b:.0}, et {c:.0} quand elle s'en va"));
-    let main = |who| [(w!("Shell_TrayWnd"), who)];
+    let main = |who| [(w!("Shell_TrayWnd"), who, 3)];
+    // L'icône sous la souris grossit, puis retrouve sa taille.
+    let [a, b, c] = [&dark, &lit, &gone].map(|i| color_at(i, 10));
+    check(a > 60 && b * 10 > a * 13 && b < a * 4 && c.abs_diff(a) * 20 < a, &format!("icône sous la souris : {a} points, puis {b}, et {c} quand elle s'en va"));
     let before = islands(&shared, &desk, "15-ilot-seul", &main("avec des applications de plus"))[0];
     for mut a in apps {
         let _ = a.kill();
@@ -588,6 +605,25 @@ fn desk() -> Result<()> {
     let _ = std::process::Command::new("taskkill").args(["/f", "/im", "Notepad.exe", "/im", "mspaint.exe", "/im", "charmap.exe"]).output();
     pause(2500);
     let after = islands(&shared, &desk, "12-ilot-suit", &main("une fois fermées"))[0];
+    // Sans les options : l'îlot des applications, et rien d'autre.
+    let options = |on: bool| {
+        let mut c = shared.config.lock();
+        (c.side, c.grow) = (on, on);
+        drop(c);
+        desk.dress();
+        pause(1200);
+    };
+    options(false);
+    islands(&shared, &desk, "16-sans-options", &[(w!("Shell_TrayWnd"), "options coupées", 1)]);
+    // Le dossier de l'explorateur, là où il se trouve sur chacune des deux machines.
+    let at = if cfg!(target_arch = "aarch64") { 0 } else { 113 };
+    mouse((at - 60, -22), (at, -22));
+    pause(900);
+    let still = color_at(&screen(), at);
+    away();
+    let base = color_at(&screen(), at);
+    check(base > 60 && still.abs_diff(base) * 10 < base, &format!("options coupées, l'icône ne bouge pas : {base} puis {still}"));
+    options(true);
     // Sur ARM, la place libérée sert à Windows pour déplier sa zone de recherche : l'îlot la suit.
     let follows = after + 60 < before || cfg!(target_arch = "aarch64") && before.abs_diff(after) > 30;
     check(follows, &format!("l'îlot suit les applications : {before} points, puis {after}"));

@@ -8,11 +8,12 @@
 
 mod groupe;
 mod ilot;
+mod verre;
 #[allow(warnings)]
 mod liens {
     include!(concat!(env!("OUT_DIR"), "/liens.rs"));
 }
-use ilot::Island;
+use ilot::{Island, Wish};
 use liens::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,10 +27,10 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre4");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre5");
-/// Nouveau réglage : l'aspect (premier octet) et le voile (deuxième), puis le numéro du programme GlassDesk.
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre6");
+/// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
 const GONE: u32 = WM_APP + 2;
@@ -42,9 +43,13 @@ struct State {
     look: u8,
     /// Voile noir, de 0 (rien) à 255.
     veil: u8,
+    /// 1 : les icônes grossissent sous la souris. 2 : du verre à droite aussi.
+    options: u8,
     owner: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { look: 0, veil: 0, owner: 0 });
+/// La barre de Windows, telle quelle.
+const PLAIN: State = State { look: 0, veil: 0, options: 0, owner: 0 };
+static STATE: Mutex<State> = Mutex::new(PLAIN);
 
 fn state() -> State {
     *STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -146,7 +151,7 @@ impl Piece {
             if !self.touched.replace(false) {
                 return Ok(());
             }
-            self.island(false, 0.0);
+            self.island(None);
             if let Ok(mut o) = self.ours.try_borrow_mut() {
                 *o = None;
             }
@@ -161,26 +166,18 @@ impl Piece {
         if let Some((_, b)) = ours.filter(|(o, _)| (o.look, o.veil) == (s.look, s.veil)) {
             // Au démarrage de l'explorateur, l'îlot n'a peut-être pas encore trouvé sa place.
             if s.look == 3 {
-                self.island(true, s.veil as f32 / 255.0);
+                self.island(Some(s));
             }
             return if kept { Ok(()) } else { shape.SetFill(&b) };
         }
         let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
         let veil = s.veil as f64 / 255.0;
-        let blur = |tint: f64| -> Result<Brush> {
-            let b = AcrylicBrush::new()?;
-            b.SetBackgroundSource(AcrylicBackgroundSource::HostBackdrop)?;
-            b.SetTintColor(black(255))?;
-            b.SetTintOpacity(tint)?;
-            b.SetFallbackColor(black(if s.look == 3 { 40 } else { 120 }))?;
-            b.cast()
-        };
         let b: Brush = match s.look {
-            2 => blur(0.10 + 0.75 * veil)?,
-            3 => blur(0.05)?,
+            2 => verre::blur(0.10 + 0.75 * veil, 120)?,
+            3 => verre::blur(0.05, 40)?,
             _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
         };
-        self.island(s.look == 3, veil as f32);
+        self.island(Some(s).filter(|s| s.look == 3));
         let _old = HERE.with(|h| {
             let mut h = h.try_borrow_mut().ok()?;
             h.made.push(b.clone());
@@ -195,27 +192,26 @@ impl Piece {
     }
 
     /// Fait apparaître l'îlot, ou le retire.
-    fn island(&self, on: bool, veil: f32) {
+    fn island(&self, s: Option<State>) {
         let old = self.island.try_borrow().ok().and_then(|i| i.clone());
-        match (on, old) {
-            (true, Some(i)) => i.shade(veil),
-            (true, None) => {
-                if let Ok(i) = Island::new(self.key, &self.what) {
-                    let i = Rc::new(i);
-                    if let Ok(mut s) = self.island.try_borrow_mut() {
-                        *s = Some(i.clone());
-                    }
-                    i.shade(veil);
-                    i.measure();
-                }
-            }
-            (false, Some(i)) => {
+        let Some(s) = s else {
+            if let Some(i) = old {
                 if let Ok(mut s) = self.island.try_borrow_mut() {
                     *s = None;
                 }
                 i.end();
             }
-            (false, None) => {}
+            return;
+        };
+        let i = old.or_else(|| {
+            let i = Rc::new(Island::new(self.key, &self.what).ok()?);
+            if let Ok(mut s) = self.island.try_borrow_mut() {
+                *s = Some(i.clone());
+            }
+            Some(i)
+        });
+        if let Some(i) = i {
+            i.set(Wish { veil: s.veil as f32 / 255.0, grow: s.options & 1 != 0, side: s.options & 2 != 0 });
         }
     }
 }
@@ -307,7 +303,7 @@ fn let_go() {
         if p.what.cast::<FrameworkElement>().and_then(|f| f.IsLoaded()).unwrap_or(false) {
             continue;
         }
-        let _ = p.apply(State { look: 0, veil: 0, owner: 0 });
+        let _ = p.apply(PLAIN);
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&key)));
     }
 }
@@ -324,7 +320,7 @@ fn apply_here() {
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         SET => {
-            let s = State { look: wp.0 as u8, veil: (wp.0 >> 8) as u8, owner: lp.0 as u32 };
+            let s = State { look: wp.0 as u8, veil: (wp.0 >> 8) as u8, options: (wp.0 >> 16) as u8, owner: lp.0 as u32 };
             let old = std::mem::replace(&mut *STATE.lock().unwrap_or_else(|e| e.into_inner()), s);
             if old.owner != s.owner {
                 watch(hwnd, s.owner);
@@ -336,7 +332,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             // Un GlassDesk plus récent a pu prendre le relais.
             if s.owner == lp.0 as u32 {
-                *s = State { look: 0, veil: 0, owner: 0 };
+                *s = PLAIN;
                 drop(s);
                 apply_here();
             }
@@ -344,7 +340,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         LEAVE => {
             LEFT.store(true, Ordering::Relaxed);
-            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: 0, veil: 0, owner: 0 };
+            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = PLAIN;
             apply_here();
             // Libérés hors de l'emprunt : cela peut rappeler cette bibliothèque.
             let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
@@ -540,8 +536,8 @@ impl IObjectWithSite_Impl for Entry_Impl {
         // Le premier réglage arrive avec le chargement : la barre n'est jamais montrée à moitié habillée.
         if let Ok(b) = unsafe { tools.GetInitializationData() } {
             let n: Vec<u32> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [look, veil, owner] = n[..] {
-                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, owner };
+            if let [look, veil, owner, options] = n[..] {
+                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner };
             }
         }
         LEFT.store(false, Ordering::Relaxed);

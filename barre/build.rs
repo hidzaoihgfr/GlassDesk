@@ -47,6 +47,10 @@ Windows.UI.Xaml.Media.AcrylicBackgroundSource
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border
+Windows.UI.Xaml.Controls.Panel
+Windows.UI.Xaml.Controls.UIElementCollection
+Windows.UI.Xaml.Media.Transform
+Windows.UI.Xaml.Media.ScaleTransform
 Windows.UI.Xaml.Thickness
 Windows.UI.Xaml.CornerRadius
 Windows.UI.Xaml.Visibility

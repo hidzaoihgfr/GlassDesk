@@ -37,6 +37,9 @@ pub struct Config {
     pub look: Look,
     /// Voile sombre derrière la barre, de 0 à 100.
     pub veil: u8,
+    /// Avec l'îlot : les icônes grossissent sous la souris, et du verre à droite aussi.
+    pub grow: bool,
+    pub side: bool,
     /// Le fond de tous les écrans, sauf de ceux qui ont le leur. `None` : celui de Windows.
     pub choice: Option<Choice>,
     pub own: HashMap<String, Option<Choice>>,
@@ -56,7 +59,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

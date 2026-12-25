@@ -593,6 +593,137 @@ fn mouse_is_free() -> bool {
     }
 }
 
+/// Comment faire revenir la barre par-dessus un jeu ? Plusieurs façons, l'une après l'autre.
+pub fn bar_over_game() -> Result<()> {
+    use windows::Win32::UI::Shell::*;
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let desk = Desk::start(settings(Look::Island, true));
+    until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
+    pause(2500);
+    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }?;
+    let top = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    // Quand elle se montre, et quand elle repart, en millisecondes.
+    let watch = |ms: u64| {
+        let (t, mut last, mut v) = (Instant::now(), None, vec![]);
+        while t.elapsed() < Duration::from_millis(ms) {
+            let now = (bar_is_seen(), top(tray));
+            if last != Some(now) {
+                v.push((t.elapsed().as_millis(), now));
+                last = Some(now);
+            }
+            pause(4);
+        }
+        v
+    };
+    let helper = {
+        let (ok, made) = channel();
+        std::thread::spawn(move || unsafe {
+            unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                DefWindowProcW(h, m, w, l)
+            }
+            let me = GetModuleHandleW(None).unwrap_or_default();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("GlassDeskAide"), ..Default::default() });
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("GlassDeskAide"), w!("Aide"), WS_POPUP, -200, -200, 10, 10, None, None, Some(me.into()), None).unwrap_or_default();
+            let _ = ok.send(h.0 as isize);
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.message == WM_APP {
+                    let _ = SetForegroundWindow(h);
+                }
+                DispatchMessageW(&m);
+            }
+        });
+        HWND(made.recv()? as *mut _)
+    };
+    let hook = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
+    let ways = ["rien", "devant, tout de suite", "la barre d'abord, puis le menu", "une fenêtre ordinaire d'abord", "le menu sans TOOLWINDOW, avec un propriétaire", "le dire à la barre (0)", "le dire à la barre (menu)", "ce jeu n'est pas en plein écran", "toujours devant, à nouveau", "le menu sans TOOLWINDOW, seul"];
+    for (i, way) in ways.iter().enumerate() {
+        let g = Game::start(Kind::Borderless)?;
+        soon(3000, || g.is_front());
+        pause(900);
+        let style = unsafe { GetWindowLongPtrW(window(), GWL_EXSTYLE) };
+        if i == 4 || i == 9 {
+            unsafe {
+                SetWindowLongPtrW(window(), GWL_EXSTYLE, style & !(WS_EX_TOOLWINDOW.0 as isize));
+                if i == 4 {
+                    SetWindowLongPtrW(window(), GWLP_HWNDPARENT, helper.0 as isize);
+                }
+            }
+        }
+        let before = bar_is_seen();
+        keys("win");
+        soon(1500, ours);
+        pause(350);
+        let first = bar_is_seen();
+        unsafe {
+            let to_all = |l: isize| {
+                // La liste des applications écoute sous ce nom ; la barre elle-même, sous l'autre.
+                let list = [w!("ReBarWindow32"), w!("MSTaskSwWClass")].iter().try_fold(tray, |h, c| FindWindowExW(Some(h), None, *c, None)).ok();
+                for h in [Some(tray), list].into_iter().flatten() {
+                    let _ = PostMessageW(Some(h), hook, WPARAM(4), LPARAM(l));
+                }
+                info(&format!("liste : {:?}", list.map(describe)));
+            };
+            let menu = window();
+            match i {
+                1 => drop(SetWindowPos(tray, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)),
+                2 => {
+                    // Le menu se ferme en perdant la main : ici, on regarde seulement ce que devient la barre.
+                    let _ = SetForegroundWindow(tray);
+                }
+                3 => {
+                    let _ = ShowWindow(helper, SW_SHOWNA);
+                    let _ = PostMessageW(Some(helper), WM_APP, WPARAM(0), LPARAM(0));
+                }
+                5 => to_all(0),
+                6 => to_all(menu.0 as isize),
+                7 => {
+                    let l: ITaskbarList2 = CoCreateInstance(&TaskbarList, None, CLSCTX_ALL)?;
+                    l.HrInit()?;
+                    l.MarkFullscreenWindow(HWND(g.window as *mut _), false)?;
+                }
+                8 => {
+                    let mut a = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: tray, ..Default::default() };
+                    let now = SHAppBarMessage(ABM_GETSTATE, &mut a);
+                    a.lParam = LPARAM(now as isize);
+                    SHAppBarMessage(ABM_SETSTATE, &mut a);
+                    info(&format!("état : {now}"));
+                }
+                _ => {}
+            }
+        }
+        let v = watch(1400);
+        info(&format!("devant : {}", describe(front())));
+        if i == 2 || i == 3 {
+            // Et si le menu repasse devant ensuite ?
+            keys("win");
+            let up = soon(1500, ours);
+            info(&format!("menu devant en {up:?}, barre ensuite : {:?}", watch(1200)));
+        }
+        photo(&format!("9{i}-barre-{i}"));
+        unsafe {
+            let _ = ShowWindow(helper, SW_HIDE);
+        }
+        keys("esc");
+        soon(1500, || !ours());
+        let after = watch(1200);
+        let back = g.is_front();
+        if !back {
+            click(60, 200, false);
+        }
+        let last = watch(900);
+        println!("BARRE {way} : avant {before}, menu ouvert {first}, puis {v:?} ; refermé {after:?}, jeu devant {back}, enfin {last:?}");
+        unsafe {
+            SetWindowLongPtrW(window(), GWL_EXSTYLE, style);
+            SetWindowLongPtrW(window(), GWLP_HWNDPARENT, 0);
+        }
+        drop(g);
+        pause(900);
+    }
+    desk.close();
+    Ok(())
+}
+
 /// Par-dessus de vrais jeux : il s'ouvre, prend les touches, puis rend tout comme il l'a trouvé.
 fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     // D'abord comme Windows : que devient la barre quand son menu s'ouvre par-dessus un jeu ?

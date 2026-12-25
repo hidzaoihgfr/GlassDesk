@@ -400,13 +400,13 @@ fn gestures(shared: &Shared, start: Instant) {
     let (x, y) = at(-20.0, 200.0);
     keys("esc");
     pause(500);
-    let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
     for held in [30, 350] {
-        // Une autre devant, pour voir que le clic change quelque chose.
+        // Tout disparaît puis revient : une autre fenêtre est peut-être passée devant.
         keys("win+d");
         pause(700);
         keys("win+d");
-        pause(700);
+        pause(900);
+        let under = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
         open();
         go(x, y);
         button(MOUSEEVENTF_LEFTDOWN, 0);

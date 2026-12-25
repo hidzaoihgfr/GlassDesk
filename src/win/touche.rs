@@ -151,7 +151,12 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let again = k.time.wrapping_sub(LAST.swap(k.time, Relaxed)) < 1200;
                     if !(HELD.swap(true, Relaxed) && again) {
                         // Déjà avec Ctrl, Alt ou Maj : c'est un raccourci, Windows s'en occupe.
-                        ALONE.store(![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0), Relaxed);
+                        let alone = ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+                        ALONE.store(alone, Relaxed);
+                        if alone && READY.load(Relaxed) {
+                            // Le menu s'ouvrira peut-être dans un instant : qu'il se prépare.
+                            let _ = PostMessageW(Some(HWND(MENU.load(Relaxed) as *mut _)), menu::SOON, WPARAM(0), LPARAM(0));
+                        }
                     }
                 } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && !is_theirs_open() && ask(0) {
                     // Une touche qui n'existe pas s'intercale : Windows croit à un raccourci, et n'ouvre pas son menu.

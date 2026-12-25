@@ -32,6 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const CLASS: PCWSTR = w!("GlassDeskMenu");
 /// La touche Windows vient d'être pressée seule (0), ou le bouton Démarrer : clic gauche (1) ou droit (2).
 pub const ASK: u32 = WM_APP + 1;
+/// La touche Windows vient d'être enfoncée : le menu s'ouvrira peut-être quand elle se relèvera.
+pub const SOON: u32 = WM_APP + 5;
 /// Quelque chose de nouveau à montrer.
 const NEWS: u32 = WM_APP + 2;
 const STOP: u32 = WM_APP + 3;
@@ -82,6 +84,7 @@ fn post(msg: u32, w: usize) {
 enum Word {
     /// S'ouvrir ou se fermer. Quel geste l'a demandé, et le numéro de la demande.
     Asked(usize, u32),
+    Soon,
     News,
     Stop,
     Launched,
@@ -135,6 +138,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
     };
     match m {
         ASK => put(Word::Asked(wp.0, lp.0 as u32)),
+        SOON => put(Word::Soon),
         NEWS => put(Word::News),
         STOP => put(Word::Stop),
         LAUNCHED => put(Word::Launched),
@@ -341,6 +345,8 @@ struct Face {
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
     left: Option<Instant>,
+    /// Ce qu'il y a derrière, photographié dès que la touche s'est enfoncée, et quand.
+    early: Option<(Spot, egui::ColorImage, Instant)>,
     /// Un clic à refaire sur ce qu'il y a dessous, et depuis quand.
     passing: Option<(PointerButton, Instant)>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
@@ -371,6 +377,7 @@ impl Face {
             opened: Instant::now(),
             closed: None,
             left: None,
+            early: None,
             passing: None,
             warm: None,
             work,
@@ -472,8 +479,11 @@ impl Face {
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
-            self.menu.back = Some(self.ctx.load_texture("derrière", behind(s.place), TextureOptions::LINEAR));
+            let early = self.early.take().filter(|(p, _, when)| *p == s && when.elapsed() < Duration::from_millis(600));
+            let back = early.map_or_else(|| behind(s.place), |e| e.1);
+            self.menu.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         }
+        self.early = None;
         let glass = t.elapsed() - keys;
         self.events.clear();
         self.opened = Instant::now();
@@ -543,6 +553,13 @@ impl Face {
                     // Ce clic a peut-être déjà fermé le menu, en passant devant lui.
                     1 if self.closed.is_some_and(|c| c.elapsed() < Duration::from_millis(500)) => {}
                     _ => self.open(),
+                }
+            }
+            Word::Soon => {
+                // À peine fermé, il est encore sur la photo.
+                if self.phase == Phase::Hidden && self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(250)) {
+                    let s = spot();
+                    self.early = Some((s, behind(s.place), Instant::now()));
                 }
             }
             Word::News => {

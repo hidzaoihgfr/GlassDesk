@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, ecrans, fond, menu, musique, veille, wide};
+    use crate::win::{barre, depot, ecrans, fond, menu, musique, touche, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -47,7 +47,11 @@ mod real {
         }
         /// Met le menu Démarrer en place, ou rend celui de Windows.
         fn serve(&self) {
-            let on = self.shared.config.lock().menu;
+            let (on, over) = {
+                let c = self.shared.config.lock();
+                (c.menu, c.over)
+            };
+            touche::OVER.store(over, Ordering::Relaxed);
             let mut s = self.start.lock();
             if on != s.is_some() {
                 *s = on.then(|| menu::StartMenu::start(self.shared.clone()));

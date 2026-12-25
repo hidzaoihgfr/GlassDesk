@@ -43,6 +43,8 @@ static WHAT: AtomicUsize = AtomicUsize::new(0);
 static HELD: AtomicBool = AtomicBool::new(false);
 static LAST: AtomicU32 = AtomicU32::new(0);
 static ALONE: AtomicBool = AtomicBool::new(false);
+/// Guetter aussi pendant un jeu, ou autre chose en plein écran ? Sinon, plus rien n'est écouté tant qu'il est devant.
+pub static OVER: AtomicBool = AtomicBool::new(true);
 /// Essais : ce fil guette-t-il en ce moment ?
 pub static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -181,7 +183,7 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     CallNextHookEx(None, code, w, l)
 }
 
-/// Guette la touche, tant qu'on le garde. Rien n'est guetté pendant un jeu, ni rien d'autre en plein écran.
+/// Guette la touche, tant qu'on le garde.
 pub struct Guard {
     thread: u32,
     join: Option<std::thread::JoinHandle<()>>,
@@ -207,7 +209,7 @@ impl Guard {
                 let now = GetTickCount();
                 // Au réveil du PC, Windows a pu oublier ce fil : on se représente.
                 let slept = now.wrapping_sub(std::mem::replace(&mut seen, now)) > 5000;
-                let full = veille::is_full();
+                let full = !OVER.load(Relaxed) && veille::is_full();
                 if full || slept {
                     if let Some(h) = hook.take() {
                         let _ = UnhookWindowsHookEx(h);

@@ -1,7 +1,7 @@
 //! Le menu Démarrer en verre, côté Windows : sa fenêtre, toujours prête, ce qui la remplit, et ce qu'il fait.
 //! Une seule règle : tout ce que Windows dit à la fenêtre est noté, puis lu l'un après l'autre par le même fil.
 use super::peintre::Canvas;
-use super::{applis, arret, reseau, touche, zone};
+use super::{applis, arret, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
 use crate::menu::temps::Now;
@@ -90,8 +90,10 @@ enum Word {
     Launched,
     /// Une autre fenêtre est passée devant.
     Away,
-    /// Les écrans ont changé, ou Alt + F4 : à refermer.
+    /// Alt + F4 : à refermer.
     Shut,
+    /// Un écran a changé de taille, ou s'est branché.
+    Resized,
     /// La souris, en pixels.
     Move(i32, i32),
     Button(PointerButton, bool, i32, i32),
@@ -145,7 +147,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         #[cfg(feature = "essai")]
         FREEZE => std::thread::sleep(Duration::from_millis(wp.0 as u64)),
         WM_ACTIVATE if wp.0 as u32 & 0xffff == WA_INACTIVE => put(Word::Away),
-        WM_CLOSE | WM_DISPLAYCHANGE => put(Word::Shut),
+        WM_CLOSE => put(Word::Shut),
+        WM_DISPLAYCHANGE => put(Word::Resized),
         WM_DPICHANGED | WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             if !FOLLOWED.replace(true) {
@@ -335,8 +338,8 @@ fn try_front(h: HWND) -> bool {
     }
 }
 /// Passe devant toutes les autres fenêtres, et reçoit les touches. Windows s'en méfie : chaque essai insiste un peu plus.
-/// `key` : la touche Windows vient d'être pressée. Renvoie l'essai qui a marché, ou zéro.
-fn front(h: HWND, key: bool) -> usize {
+/// `key` : la touche Windows vient d'être pressée. `game` : un jeu est devant. Renvoie l'essai qui a marché, ou zéro.
+fn front(h: HWND, key: bool, game: bool) -> usize {
     // Un mouvement de souris nul suffit presque toujours.
     unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
     if try_front(h) {
@@ -355,6 +358,10 @@ fn front(h: HWND, key: bool) -> usize {
     touche::unlock();
     if try_front(h) {
         return 3;
+    }
+    // Un jeu reste chez lui : on ne se mêle jamais de son clavier.
+    if game {
+        return 0;
     }
     // En dernier, comme si les deux fenêtres n'avaient qu'un seul clavier.
     unsafe {
@@ -506,6 +513,26 @@ impl Face {
         self.build();
     }
 
+    /// Se met à cette place.
+    fn stand(&mut self, s: Spot) {
+        self.settle(s);
+        if self.canvas.is_some() {
+            let r = s.place;
+            let _ = unsafe { SetWindowPos(self.h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE) };
+        }
+    }
+    /// Passe devant. `None` : un jeu garde la main, et Windows ouvre son menu à la place.
+    fn lead(&mut self, key: bool) -> Option<usize> {
+        let game = veille::is_full();
+        let n = front(self.h, key, game);
+        if n == 0 && game {
+            self.hide();
+            touche::theirs(false);
+            return None;
+        }
+        Some(n)
+    }
+
     fn is_seen(&self) -> bool {
         matches!(self.phase, Phase::Opening(_) | Phase::Open)
     }
@@ -517,7 +544,7 @@ impl Face {
             self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
             (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
-            front(self.h, false);
+            self.lead(false);
             return;
         }
         let t = Instant::now();
@@ -526,18 +553,14 @@ impl Face {
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
         }
-        let ahead = front(self.h, key);
+        let Some(ahead) = self.lead(key) else { return };
         let keys = t.elapsed();
         self.before = if is_shell(before) || before == self.h { 0 } else { before.0 as isize };
         let s = spot();
         let same = self.spot == Some(s);
-        self.settle(s);
+        self.stand(s);
         if self.canvas.is_none() {
             return;
-        }
-        unsafe {
-            let r = s.place;
-            let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
         }
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
@@ -638,6 +661,12 @@ impl Face {
                 _ => self.close(false, false),
             },
             Word::Shut => self.close(true, false),
+            // Un jeu qui perd la main rend à l'écran sa taille d'avant : le menu reste, à sa nouvelle place.
+            Word::Resized if self.is_seen() && self.opened.elapsed() < Duration::from_secs(3) => {
+                self.stand(spot());
+                self.next = Some(Instant::now());
+            }
+            Word::Resized => self.close(true, false),
             Word::Launched => {}
             _ if !self.is_seen() => {}
             Word::Move(x, y) => self.tell(Event::PointerMoved(at(x, y))),
@@ -710,7 +739,7 @@ impl Face {
             if self.opened.elapsed() > Duration::from_millis(400) {
                 self.close(false, false);
             } else {
-                front(self.h, false);
+                front(self.h, false, veille::is_full());
             }
         }
         let part = |t: Instant, all: Duration| (t.elapsed().as_secs_f32() / all.as_secs_f32()).min(1.0);

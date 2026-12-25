@@ -886,9 +886,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music, mut menu) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut over) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -937,9 +937,12 @@ impl<'a> App<'a> {
         }
         ui.add_space(4.0);
         changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
+        if menu {
+            changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, GlassDesk ne touche à rien pendant un jeu");
+        }
         if changed {
             let mut c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu) = (look, veil, side, grow, music, menu);
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over) = (look, veil, side, grow, music, menu, over);
             c.save();
             drop(c);
             self.desk.dress();

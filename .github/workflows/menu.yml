@@ -51,6 +51,7 @@ jobs:
         shell: pwsh
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
           $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }

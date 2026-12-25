@@ -94,6 +94,8 @@ jobs:
         run: |
           # Thème sombre et transparence, comme chez la plupart des joueurs. Sur ARM, l'accueil de Windows cache encore le bureau.
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          # Une de ces machines ouvre Linux toute seule, au milieu des essais : à sa place, un programme qui ne fait rien.
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
           $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }

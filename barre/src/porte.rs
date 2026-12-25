@@ -5,8 +5,8 @@ use crate::liens::*;
 use std::cell::{Cell, RefCell};
 use windows_core::{w, IInspectable, Interface, Result, PCWSTR};
 
-/// La fenêtre du menu, et ce qu'on lui dit. Les mêmes que dans `src/win/menu.rs`.
-const MENU: PCWSTR = w!("GlassDeskMenu");
+/// La fenêtre de GlassDesk qui répond toujours, et ce qu'on lui dit. Les mêmes que dans `src/win/touche.rs`.
+const GUARD: PCWSTR = w!("GlassDeskTouche");
 const START: u32 = WM_APP + 9;
 /// Nos propres touches : GlassDesk les laisse passer. La même marque que dans `src/win/touche.rs`.
 const MARK: usize = 0x474c4153;
@@ -145,7 +145,7 @@ impl Door {
 fn tell(what: usize) {
     unsafe {
         let mut done = 0usize;
-        if let Ok(h) = FindWindowW(MENU, PCWSTR::null()) {
+        if let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, GUARD, PCWSTR::null()) {
             // L'explorateur a reçu le clic : il peut laisser GlassDesk passer devant.
             let _ = AllowSetForegroundWindow(crate::state().owner);
             SendMessageTimeoutW(h, START, WPARAM(what), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut done));

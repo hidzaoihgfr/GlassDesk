@@ -9,7 +9,8 @@ use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TextureOptions, TouchPhase, ViewportId};
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -28,18 +29,20 @@ use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APP
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("GlassDeskMenu");
-/// La touche Windows vient d'être pressée seule : répondre tout de suite, puis s'ouvrir ou se fermer.
+/// La touche Windows vient d'être pressée seule (0), ou le bouton Démarrer : clic gauche (1) ou droit (2).
 pub const ASK: u32 = WM_APP + 1;
 /// Quelque chose de nouveau à montrer.
 const NEWS: u32 = WM_APP + 2;
 const STOP: u32 = WM_APP + 3;
 /// L'application demandée a été lancée.
 const LAUNCHED: u32 = WM_APP + 4;
-/// Un clic sur le bouton Démarrer. 1 : gauche, 2 : droit. Le même que dans `barre/src/porte.rs`.
-const START: u32 = WM_APP + 9;
 /// Essais : ce fil se fige, comme après une grosse panne.
 #[cfg(feature = "essai")]
 pub const FREEZE: u32 = WM_APP + 20;
+
+/// Essais : ce fil tombe, comme sur une erreur imprévue.
+#[cfg(feature = "essai")]
+pub static FALL: AtomicBool = AtomicBool::new(false);
 
 const OPENING: Duration = Duration::from_millis(150);
 const CLOSING: Duration = Duration::from_millis(90);
@@ -76,8 +79,8 @@ fn post(msg: u32, w: usize) {
 // ---------------- Ce que Windows dit à la fenêtre ----------------
 
 enum Word {
-    Toggle,
-    Start(usize),
+    /// S'ouvrir ou se fermer. Quel geste l'a demandé, et le numéro de la demande.
+    Asked(usize, u32),
     News,
     Stop,
     Launched,
@@ -95,8 +98,6 @@ enum Word {
 }
 thread_local! {
     static INBOX: RefCell<Vec<Word>> = const { RefCell::new(vec![]) };
-    /// Prêt à s'ouvrir. Sinon, Windows garde son menu.
-    static READY: Cell<bool> = const { Cell::new(false) };
     static FOLLOWED: Cell<bool> = const { Cell::new(false) };
     /// La première moitié d'un signe qui en prend deux.
     static HALF: Cell<u16> = const { Cell::new(0) };
@@ -131,15 +132,8 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         put(Word::Button(b, down, at.0, at.1));
         LRESULT(0)
     };
-    let ready = |w: Word| {
-        if READY.get() {
-            put(w);
-        }
-        LRESULT(READY.get() as isize)
-    };
     match m {
-        ASK => return ready(Word::Toggle),
-        START => return ready(Word::Start(wp.0)),
+        ASK => put(Word::Asked(wp.0, lp.0 as u32)),
         NEWS => put(Word::News),
         STOP => put(Word::Stop),
         LAUNCHED => put(Word::Launched),
@@ -323,6 +317,8 @@ struct Face {
     spot: Option<Spot>,
     events: Vec<Event>,
     next: Option<Instant>,
+    /// La place est libre pour une nouvelle image.
+    slot: bool,
     birth: Instant,
     /// La fenêtre qui était devant.
     before: isize,
@@ -349,6 +345,7 @@ impl Face {
             spot: None,
             events: vec![],
             next: None,
+            slot: false,
             birth: Instant::now(),
             before: 0,
             opened: Instant::now(),
@@ -370,7 +367,7 @@ impl Face {
         crate::ui::style(&self.ctx);
         self.menu = Menu::default();
         self.canvas = Canvas::new(self.h, (640, 566)).map_err(|e| crate::journal!("menu Démarrer : {e:#}")).ok();
-        READY.set(self.canvas.is_some());
+        touche::READY.store(self.canvas.is_some(), Relaxed);
         self.warm_up();
     }
     /// Dessine une fois sans rien montrer : la première ouverture sera aussi rapide que les autres.
@@ -381,8 +378,12 @@ impl Face {
         let s = spot();
         self.settle(s);
         self.menu.reset();
+        self.wait(60);
         self.draw_at(1.0);
         self.blank();
+    }
+    fn wait(&self, ms: u32) -> bool {
+        self.canvas.as_ref().is_none_or(|c| c.wait(ms))
     }
     fn settle(&mut self, s: Spot) {
         self.menu.stage = s.stage;
@@ -395,7 +396,7 @@ impl Face {
     fn lost(&mut self, e: anyhow::Error) {
         crate::journal!("menu Démarrer, la carte graphique a été perdue : {e:#}");
         self.canvas = None;
-        READY.set(false);
+        touche::READY.store(false, Relaxed);
         unsafe {
             let _ = ShowWindow(self.h, SW_HIDE);
         }
@@ -413,7 +414,7 @@ impl Face {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
             self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
-            self.next = Some(Instant::now());
+            (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
             front(self.h);
             return;
         }
@@ -439,6 +440,7 @@ impl Face {
         self.events.clear();
         self.opened = Instant::now();
         self.phase = Phase::Opening(Instant::now() - Duration::from_millis(12));
+        self.wait(20);
         self.draw();
         #[cfg(feature = "essai")]
         {
@@ -465,6 +467,7 @@ impl Face {
     }
     /// Une image vide, prête pour la prochaine ouverture.
     fn blank(&mut self) {
+        self.wait(60);
         let r = self.canvas.as_mut().map(|c| c.paint(&[], &Default::default(), 1.0));
         if let Some(Err(e)) = r {
             self.lost(e);
@@ -484,23 +487,23 @@ impl Face {
         let at = |x: i32, y: i32| pos2(x as f32 / scale, y as f32 / scale);
         match w {
             Word::Stop => return false,
-            Word::Toggle | Word::Start(1) if self.is_seen() => self.close(true, false),
-            Word::Toggle => {
+            Word::Asked(what, n) => {
+                if !touche::take(n) {
+                    return true;
+                }
                 #[cfg(feature = "essai")]
                 (self.asked = Some(Instant::now()));
-                self.open()
-            }
-            // Ce clic a peut-être déjà fermé le menu, en passant devant lui.
-            Word::Start(1) => {
-                if !self.closed.is_some_and(|c| c.elapsed() < Duration::from_millis(500)) {
-                    self.open();
+                match what {
+                    // Le clic droit garde le menu de Windows, celui de Windows + X.
+                    2 => {
+                        self.close(false, false);
+                        touche::theirs(true);
+                    }
+                    _ if self.is_seen() => self.close(true, false),
+                    // Ce clic a peut-être déjà fermé le menu, en passant devant lui.
+                    1 if self.closed.is_some_and(|c| c.elapsed() < Duration::from_millis(500)) => {}
+                    _ => self.open(),
                 }
-            }
-            Word::Start(_) => {
-                // Le clic droit garde le menu de Windows, celui de Windows + X.
-                self.close(false, false);
-                let x = VIRTUAL_KEY(b'X' as u16);
-                touche::press(&[(VK_LWIN, false), (x, false), (x, true), (VK_LWIN, true)]);
             }
             Word::News => {
                 if self.is_seen() {
@@ -616,11 +619,6 @@ impl Face {
     fn draw_at(&mut self, shown: f32) {
         let Some(s) = self.spot else { return };
         #[cfg(feature = "essai")]
-        let first = Instant::now();
-        if let Some(c) = &self.canvas {
-            c.wait();
-        }
-        #[cfg(feature = "essai")]
         let begun = Instant::now();
         let size = vec2((s.place.right - s.place.left) as f32, (s.place.bottom - s.place.top) as f32) / s.scale;
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), time: Some(self.birth.elapsed().as_secs_f64()), focused: true, events: std::mem::take(&mut self.events), ..Default::default() };
@@ -645,10 +643,10 @@ impl Face {
         #[cfg(feature = "essai")]
         {
             let mut s = SEEN.lock();
-            s.0 = self.menu.describe();
+            s.0 = format!("montré={:.0} {}", shown * 100.0, self.menu.describe());
             s.2.push((begun, begun.elapsed().as_secs_f32() * 1000.0));
-            if first.elapsed() > Duration::from_millis(90) {
-                println!("        image lente, à {shown:.2} : attente {:.0?}, préparation {:.0?}, dessin {:.0?}", begun - first, ready - begun, ready.elapsed());
+            if begun.elapsed() > Duration::from_millis(60) {
+                println!("        image lente, à {shown:.2} : préparation {:.0?}, dessin {:.0?}", ready - begun, ready.elapsed());
             }
         }
         acts.into_iter().for_each(|a| self.act(a));
@@ -724,21 +722,35 @@ impl Face {
 
 /// Le menu, tant qu'on le garde. Lâché, celui de Windows revient.
 pub struct StartMenu {
+    over: Arc<AtomicBool>,
     gone: Receiver<()>,
 }
 
 impl StartMenu {
     pub fn start(shared: Arc<Shared>) -> StartMenu {
         let (left, gone) = channel();
+        let over = Arc::new(AtomicBool::new(false));
+        let o = over.clone();
         std::thread::spawn(move || {
-            run(shared);
+            // S'il tombe, Windows reprend la main aussitôt, et il se relève : trois fois, pas plus.
+            for _ in 0..3 {
+                let s = shared.clone();
+                if std::panic::catch_unwind(AssertUnwindSafe(|| run(s))).is_ok() || o.load(Relaxed) {
+                    break;
+                }
+                crate::journal!("le menu Démarrer est tombé");
+                touche::READY.store(false, Relaxed);
+                BOARD.window.store(0, Relaxed);
+                std::thread::sleep(Duration::from_secs(2));
+            }
             let _ = left.send(());
         });
-        StartMenu { gone }
+        StartMenu { over, gone }
     }
 }
 impl Drop for StartMenu {
     fn drop(&mut self) {
+        self.over.store(true, Relaxed);
         post(STOP, 0);
         let _ = self.gone.recv_timeout(Duration::from_secs(2));
     }
@@ -766,6 +778,12 @@ fn run(shared: Arc<Shared>) {
     post(NEWS, 0);
     crate::journal!("menu Démarrer prêt");
     'life: loop {
+        #[cfg(feature = "essai")]
+        if FALL.swap(false, Relaxed) {
+            panic!("tombé exprès, pour l'essai");
+        }
+        // Si ce fil se fige quelque part, cela se verra : la touche Windows retourne alors à Windows.
+        touche::BUSY.store(unsafe { GetTickCount() } | 1, Relaxed);
         let mut m = MSG::default();
         unsafe {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -781,16 +799,24 @@ fn run(shared: Arc<Shared>) {
         if INBOX.with(|i| !i.borrow().is_empty()) {
             continue;
         }
-        match f.due() {
-            Some(d) if d.is_zero() => f.draw(),
-            d => unsafe {
-                let ms = d.map_or(INFINITE, |d| d.as_millis().clamp(1, 60_000) as u32);
-                MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            },
+        // Dessiner, dès que l'écran a pris l'image d'avant. En attendant, les gestes sont écoutés.
+        let now = f.due().is_some_and(|d| d.is_zero());
+        if now && (std::mem::take(&mut f.slot) || f.wait(0)) {
+            f.draw();
+            continue;
         }
+        let (signal, ms) = match f.due() {
+            None => (None, INFINITE),
+            Some(_) if now => (f.canvas.as_ref().map(|c| c.signal()), 250),
+            Some(d) => (None, d.as_millis().clamp(1, 60_000) as u32),
+        };
+        touche::BUSY.store(0, Relaxed);
+        let r = unsafe { MsgWaitForMultipleObjectsEx(signal.as_ref().map(std::slice::from_ref), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        // Le signal est venu, ou il tarde trop : on dessine quand même.
+        f.slot = now && (r == WAIT_TIMEOUT || signal.is_some() && r == WAIT_OBJECT_0);
     }
     BOARD.window.store(0, Relaxed);
-    READY.set(false);
+    touche::READY.store(false, Relaxed);
     drop(f);
     let _ = unsafe { DestroyWindow(h) };
 }

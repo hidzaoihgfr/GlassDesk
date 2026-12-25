@@ -143,11 +143,13 @@ impl Canvas {
         Ok(())
     }
 
-    /// Attend que l'image d'avant soit partie vers l'écran : la suivante montrera ainsi la souris au plus juste.
-    pub fn wait(&self) {
-        unsafe {
-            WaitForSingleObject(self.ready, 100);
-        }
+    /// Signale que l'image d'avant est partie vers l'écran : la suivante montrera ainsi la souris au plus juste.
+    pub fn signal(&self) -> HANDLE {
+        self.ready
+    }
+    /// Attend ce signal, mais pas plus longtemps que ça. `true` : il est venu.
+    pub fn wait(&self, ms: u32) -> bool {
+        unsafe { WaitForSingleObject(self.ready, ms) == WAIT_OBJECT_0 }
     }
 
     fn image(&mut self, id: TextureId, d: &epaint::ImageDelta) -> Result<()> {

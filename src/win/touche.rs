@@ -1,8 +1,9 @@
 //! La touche Windows, quand elle est pressée seule. Les autres touches ne servent qu'à savoir si elle fait partie d'un
 //! raccourci : elles passent toutes, telles quelles, et rien n'est gardé.
 use super::{menu, veille};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::channel;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -15,8 +16,27 @@ const MARK: usize = 0x474c4153;
 /// Une touche qui n'existe sur aucun clavier.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
-/// La fenêtre du menu.
-static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Une fenêtre invisible, sur le même fil : la barre des tâches lui confie les clics du bouton Démarrer.
+/// Son nom et ce message sont les mêmes que dans `barre/src/porte.rs`.
+const CLASS: PCWSTR = w!("GlassDeskTouche");
+const START: u32 = WM_APP + 9;
+/// Les minuteries : regarder s'il y a un jeu, et vérifier que le menu a bien répondu.
+const LOOK: usize = 1;
+const CHECK: usize = 2;
+
+/// La fenêtre du menu, et celle de ce fil.
+static MENU: AtomicIsize = AtomicIsize::new(0);
+static MINE: AtomicIsize = AtomicIsize::new(0);
+/// Le menu est-il en état de s'ouvrir ?
+pub static READY: AtomicBool = AtomicBool::new(false);
+/// Depuis quand le fil du menu travaille, sans écouter. Zéro : il écoute.
+pub static BUSY: AtomicU32 = AtomicU32::new(0);
+/// Les demandes sont numérotées : la dernière faite, la dernière reçue par le menu, et la dernière abandonnée.
+static ASKED: AtomicU32 = AtomicU32::new(0);
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+static DROPPED: AtomicU32 = AtomicU32::new(0);
+/// Ce qui était demandé : 0 pour la touche, 1 pour un clic gauche sur le bouton, 2 pour un clic droit.
+static WHAT: AtomicUsize = AtomicUsize::new(0);
 /// La touche est-elle enfoncée, depuis quand Windows la répète, et toujours seule ?
 static HELD: AtomicBool = AtomicBool::new(false);
 static LAST: AtomicU32 = AtomicU32::new(0);
@@ -39,11 +59,46 @@ pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
     unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
 }
 
-/// Le menu est-il là pour répondre ? Figé ou parti, il laisse la touche à Windows.
-fn is_answered() -> bool {
-    let mut r = 0usize;
-    unsafe { SendMessageTimeoutW(HWND(WINDOW.load(Relaxed) as *mut _), menu::ASK, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 90, Some(&mut r)) };
-    r == 1
+/// Confie une demande au menu. `false` : il ne peut pas répondre, elle reste à Windows.
+fn ask(what: usize) -> bool {
+    unsafe {
+        let busy = BUSY.load(Relaxed);
+        if !READY.load(Relaxed) || busy != 0 && GetTickCount().wrapping_sub(busy) > 700 {
+            return false;
+        }
+        let n = ASKED.fetch_add(1, Relaxed) + 1;
+        WHAT.store(what, Relaxed);
+        SetTimer(Some(HWND(MINE.load(Relaxed) as *mut _)), CHECK, 400, None);
+        PostMessageW(Some(HWND(MENU.load(Relaxed) as *mut _)), menu::ASK, WPARAM(what), LPARAM(n as isize)).is_ok()
+    }
+}
+/// Le menu a reçu cette demande. `false` : trop tard, Windows s'en est chargé.
+pub fn take(n: u32) -> bool {
+    TAKEN.store(n, Relaxed);
+    n > DROPPED.load(Relaxed)
+}
+/// Le menu est figé : Windows ouvre le sien à sa place.
+fn give_up() {
+    let n = ASKED.load(Relaxed);
+    if TAKEN.load(Relaxed) < n && DROPPED.swap(n, Relaxed) < n {
+        theirs(WHAT.load(Relaxed) == 2);
+    }
+}
+/// Le menu de Windows, ou celui du clic droit sur son bouton.
+pub fn theirs(right: bool) {
+    let x = VIRTUAL_KEY(b'X' as u16);
+    if right {
+        press(&[(VK_LWIN, false), (x, false), (x, true), (VK_LWIN, true)]);
+    } else {
+        press(&[(VK_LWIN, false), (VK_LWIN, true)]);
+    }
+}
+
+unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match m {
+        START => LRESULT(ask(wp.0) as isize),
+        _ => DefWindowProcW(h, m, wp, lp),
+    }
 }
 
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -59,7 +114,7 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         // Déjà avec Ctrl, Alt ou Maj : c'est un raccourci, Windows s'en occupe.
                         ALONE.store(![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0), Relaxed);
                     }
-                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && is_answered() {
+                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && ask(0) {
                     // Une touche qui n'existe pas s'intercale : Windows croit à un raccourci, et n'ouvre pas son menu.
                     press(&[(NOTHING, false), (NOTHING, true), (VIRTUAL_KEY(k.vkCode as u16), true)]);
                     return LRESULT(1);
@@ -80,15 +135,18 @@ pub struct Guard {
 
 impl Guard {
     pub fn start(window: HWND) -> Guard {
-        WINDOW.store(window.0 as isize, Relaxed);
+        MENU.store(window.0 as isize, Relaxed);
         let (ok, made) = channel();
         let join = std::thread::spawn(move || unsafe {
             // Ce fil ne fait rien d'autre : il répond toujours tout de suite.
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
             let mut m = MSG::default();
             let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
-            let _ = ok.send(GetCurrentThreadId());
             let me = GetModuleHandleW(None).ok().map(|m| m.into());
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me.unwrap_or_default(), lpszClassName: CLASS, ..Default::default() });
+            let mine = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, me, None).unwrap_or_default();
+            MINE.store(mine.0 as isize, Relaxed);
+            let _ = ok.send(GetCurrentThreadId());
             let mut hook: Option<HHOOK> = None;
             let mut seen = GetTickCount();
             let mut look = |hook: &mut Option<HHOOK>| {
@@ -108,12 +166,18 @@ impl Guard {
                 WATCHING.store(hook.is_some(), Relaxed);
             };
             look(&mut hook);
-            SetTimer(None, 0, 250, None);
+            SetTimer(Some(mine), LOOK, 250, None);
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
-                if m.message == WM_TIMER {
-                    look(&mut hook);
+                match (m.message, m.wParam.0) {
+                    (WM_TIMER, LOOK) => look(&mut hook),
+                    (WM_TIMER, CHECK) => {
+                        let _ = KillTimer(Some(mine), CHECK);
+                        give_up();
+                    }
+                    _ => drop(DispatchMessageW(&m)),
                 }
             }
+            let _ = DestroyWindow(mine);
             if let Some(h) = hook {
                 let _ = UnhookWindowsHookEx(h);
             }

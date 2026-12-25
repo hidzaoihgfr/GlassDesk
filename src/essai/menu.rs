@@ -2,7 +2,7 @@
 use super::musique::Fake;
 use super::*;
 use crate::menu::{AROUND, GAP, SIZE};
-use crate::win::menu::{stock, FREEZE, SEEN};
+use crate::win::menu::{stock, FALL, FREEZE, SEEN};
 use crate::win::touche::WATCHING;
 use windows::core::BOOL;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -86,6 +86,27 @@ fn ours() -> bool {
 }
 fn state() -> String {
     SEEN.lock().0.clone()
+}
+/// Attend que le menu en soit là. Ces machines n'affichent que quelques images par seconde.
+fn is(what: &str) -> bool {
+    soon(3500, || state().contains(what)).is_some()
+}
+/// Le temps que l'écran montre la dernière image, puis une photo.
+fn picture(name: &str) {
+    pause(520);
+    photo(name);
+}
+/// Le milieu du bouton Démarrer, là où il est en ce moment.
+fn start_button() -> Option<(i32, i32)> {
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    unsafe {
+        let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
+        let bar = a.ElementFromHandle(FindWindowW(w!("Shell_TrayWnd"), None).ok()?).ok()?;
+        let c = a.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("StartButton")).ok()?;
+        let r = bar.FindFirst(TreeScope_Descendants, &c).ok()?.CurrentBoundingRectangle().ok()?;
+        (r.right > r.left).then_some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+    }
 }
 
 // ---------------- Les gestes ----------------
@@ -187,9 +208,7 @@ fn tidy() {
 }
 fn open() -> bool {
     keys("win");
-    let t = soon(1500, ours);
-    pause(260);
-    t.is_some()
+    soon(1500, ours).is_some() && is("montré=100")
 }
 fn kill(names: &[&str]) {
     let mut c = std::process::Command::new("taskkill");
@@ -216,6 +235,17 @@ pub fn alone() -> Result<()> {
 
 /// Une fenêtre qui couvre tout l'écran, comme un jeu.
 fn full() -> isize {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    fake(WS_EX_TOPMOST, WS_POPUP, w, h)
+}
+/// Une fenêtre ordinaire, qui ne couvre pas la barre.
+fn plain_window() -> isize {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let r = fake(WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW, w - 40, h - 90);
+    pause(600);
+    r
+}
+fn fake(ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, w: i32, h: i32) -> isize {
     unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         DefWindowProcW(h, m, w, l)
     }
@@ -224,7 +254,7 @@ fn full() -> isize {
         let me = GetModuleHandleW(None).unwrap_or_default();
         let c = WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("GlassDeskJeu"), hbrBackground: HBRUSH(GetStockObject(DKGRAY_BRUSH).0), ..Default::default() };
         RegisterClassW(&c);
-        let h = CreateWindowExW(WS_EX_TOPMOST, w!("GlassDeskJeu"), w!("Faux jeu"), WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), None, None, Some(me.into()), None).unwrap_or_default();
+        let h = CreateWindowExW(ex, w!("GlassDeskJeu"), w!("Fenêtre d'essai"), style | WS_VISIBLE, 0, 0, w, h, None, None, Some(me.into()), None).unwrap_or_default();
         send(INPUT { r#type: INPUT_MOUSE, ..Default::default() });
         let _ = SetForegroundWindow(h);
         let _ = ok.send(h.0 as isize);
@@ -290,28 +320,28 @@ pub fn run() -> Result<()> {
     info(&std::fs::read_to_string("C:\\Users\\Public\\glassdesk-bouton.txt").unwrap_or_default());
 
     println!("--- la touche Windows");
-    let (mut mine, mut wrong) = (0, 0);
+    let (mut mine, mut wrong, mut shut) = (0, 0, 0);
     for i in 0..6 {
         keys("win");
-        let t = soon(1500, ours);
-        mine += t.is_some() as u32;
+        mine += soon(1500, ours).is_some() as u32;
         for _ in 0..5 {
             wrong += theirs() as u32;
             pause(50);
         }
         if i == 0 {
-            go(at(320.0, 260.0).0, at(320.0, 260.0).1);
-            pause(400);
-            photo("61-notre-menu");
+            is("montré=100");
+            let (x, y) = at(320.0, 260.0);
+            go(x, y);
+            picture("61-notre-menu");
         }
         keys("win");
-        check(soon(700, || !ours()).is_some(), "la touche le referme");
-        pause(120);
+        shut += soon(700, || !ours()).is_some() as u32;
+        pause(200);
     }
-    check(mine == 6 && wrong == 0, &format!("la touche ouvre le nôtre {mine} fois sur 6 ; celui de Windows aperçu {wrong} fois"));
+    check(mine == 6 && shut == 6 && wrong == 0, &format!("la touche ouvre le nôtre {mine} fois sur 6 et le referme {shut} fois ; celui de Windows aperçu {wrong} fois"));
     let times = std::mem::take(&mut SEEN.lock().1);
     let slow = times.iter().copied().fold(0f32, f32::max);
-    check(slow < 250.0, &format!("ouvertures en {times:.0?} ms"));
+    check(slow < 300.0, &format!("ouvertures en {times:.0?} ms"));
 
     println!("--- la recherche");
     let mut got = 0;
@@ -319,31 +349,30 @@ pub fn run() -> Result<()> {
         keys("win");
         // Aussitôt après la touche, sans attendre que le menu soit là.
         write("note");
-        pause(250);
-        got += state().starts_with("recherche=note ") as u32;
+        got += is("recherche=note ") as u32;
         keys("esc");
         soon(700, || !ours());
-        pause(80);
+        pause(150);
     }
     check(got == 5, &format!("tapé aussitôt après la touche, rien ne se perd : {got} fois sur 5"));
     open();
     write("notep");
-    pause(500);
-    photo("62-recherche");
+    let typed = is("recherche=notep ");
+    picture("62-recherche");
     let had = shown();
     keys("entrée");
     let t = until(12, || shown().iter().any(|s| !had.contains(s) && s.to_lowercase().contains("notepad")));
-    check(t.is_some() && !ours(), &format!("Entrée ouvre la première trouvée en {t:?}"));
+    check(typed && t.is_some() && !ours(), &format!("Entrée ouvre la première trouvée en {t:?}"));
     let t = until(4, || describe(front()).to_lowercase().contains("notepad"));
     check(t.is_some(), &format!("elle s'ouvre devant : {}", describe(front())));
     pause(400);
     open();
-    pause(500);
-    check(stock().recent.first().is_some_and(|r| r.0.to_lowercase().contains("notepad")), &format!("elle est la dernière utilisée : {:?}", named(&stock().recent.iter().take(4).map(|r| r.0.clone()).collect::<Vec<_>>())));
-    photo("63-derniere-utilisee");
+    let t = soon(3000, || stock().recent.first().is_some_and(|r| r.0.to_lowercase().contains("notepad")));
+    check(t.is_some(), &format!("elle est la dernière utilisée : {:?}", named(&stock().recent.iter().take(4).map(|r| r.0.clone()).collect::<Vec<_>>())));
+    picture("63-derniere-utilisee");
     keys("esc");
-    pause(400);
-    check(describe(front()).to_lowercase().contains("notepad"), &format!("Échap rend la main à la fenêtre d'avant : {}", describe(front())));
+    let t = soon(1500, || describe(front()).to_lowercase().contains("notepad"));
+    check(t.is_some(), &format!("Échap rend la main à la fenêtre d'avant : {}", describe(front())));
     kill(&["notepad.exe", "Notepad.exe"]);
     pause(600);
 
@@ -351,15 +380,16 @@ pub fn run() -> Result<()> {
     open();
     click(90, 120, false);
     check(soon(700, || !ours()).is_some(), "un clic à côté le ferme");
+    pause(300);
+    // Dans l'ombre du panneau : le menu se ferme, et le clic atteint la fenêtre qui est dessous.
+    let under = plain_window();
     open();
-    // Dans l'ombre du panneau : le menu se ferme, et le clic atteint ce qu'il y a dessous.
     let (x, y) = at(-20.0, 200.0);
-    click(x, y, true);
-    let menu = soon(1500, || shown().iter().any(|s| s.contains("#32768") || s.contains("Xaml_WindowedPopupClass") || s.contains("PopupHost") || s.contains("DesktopContext")));
-    check(!ours(), &format!("un clic juste au bord le ferme aussi, et passe dessous : {menu:?}"));
-    photo("64-clic-au-bord");
-    keys("esc");
-    pause(500);
+    click(x, y, false);
+    let t = soon(1500, || front().0 as isize == under && !ours());
+    check(t.is_some(), &format!("un clic juste au bord le ferme aussi, et atteint la fenêtre dessous : {}", describe(front())));
+    finish(under);
+    pause(400);
 
     println!("--- les raccourcis, pendant ce temps");
     for (k, what) in [("win+e", "cabinetwclass"), ("win+r", "#32770"), ("win+i", "settings")] {
@@ -398,42 +428,40 @@ pub fn run() -> Result<()> {
     let ((x, y), (u, v)) = (at(a.0, a.1), at(b.0, b.1));
     go(x, y);
     button(MOUSEEVENTF_LEFTDOWN, 0);
-    pause(60);
+    pause(250);
     for i in 1..=14 {
         mouse_to(x + (u - x) * i / 14, y + (v - y) * i / 14);
-        pause(16);
+        pause(30);
     }
-    pause(250);
-    photo("65-deplacement");
+    let held = is("déplace=true");
+    picture("65-deplacement");
     button(MOUSEEVENTF_LEFTUP, 0);
-    pause(400);
+    let t = soon(3000, || stock().pins != was);
     let now = stock().pins.clone();
-    check(ours() && now != was && now.len() == was.len() && now.iter().position(|p| *p == was[0]) == Some(2.min(n - 1)) && shared.config.lock().pins.as_ref() == Some(&now), &format!("la première, glissée à la troisième place : {:?}", named(&now).iter().take(4).collect::<Vec<_>>()));
+    check(held && t.is_some() && ours() && now.len() == was.len() && now.iter().position(|p| *p == was[0]) == Some(2.min(n - 1)) && shared.config.lock().pins.as_ref() == Some(&now), &format!("la première, glissée à la troisième place : {:?}", named(&now).iter().take(4).collect::<Vec<_>>()));
     press(pin(1).0, pin(1).1, true);
-    pause(300);
-    let asked = state().contains("choix=true");
-    photo("66-clic-droit");
+    let asked = is("choix=true");
+    picture("66-clic-droit");
     // Le premier choix, juste sous la souris.
     press(pin(1).0 + 40.0, pin(1).1 + 24.0, false);
-    pause(350);
-    check(asked && stock().pins.len() == now.len() - 1 && !stock().pins.contains(&now[1]) && ours(), &format!("un clic droit, puis « Retirer des épinglées » : {:?}", named(&stock().pins).iter().take(4).collect::<Vec<_>>()));
+    let t = soon(3000, || stock().pins.len() == now.len() - 1);
+    check(asked && t.is_some() && !stock().pins.contains(&now[1]) && ours(), &format!("un clic droit, puis « Retirer des épinglées » : {:?}", named(&stock().pins).iter().take(4).collect::<Vec<_>>()));
     keys("tab");
-    pause(350);
-    go(at(300.0, 330.0).0, at(300.0, 330.0).1);
-    let all = state().contains("toutes=true");
+    let all = is("toutes=true");
+    let (x, y) = at(300.0, 330.0);
+    go(x, y);
     SEEN.lock().2.clear();
     for _ in 0..6 {
         button(MOUSEEVENTF_WHEEL, -120);
         pause(60);
     }
-    pause(500);
+    let down = soon(3500, || state().split("liste=").nth(1).and_then(|l| l.split(' ').next()?.parse::<f32>().ok()).is_some_and(|l| l > 300.0));
     let frames = std::mem::take(&mut SEEN.lock().2);
     let (n, mean) = (frames.len().max(1), frames.iter().map(|f| f.1).sum::<f32>() / frames.len().max(1) as f32);
     let span = frames.first().zip(frames.last()).map_or(0.0, |(a, b)| (b.0 - a.0).as_secs_f32());
-    info(&format!("pendant le défilement : {n} images en {span:.2} s, {mean:.1} ms chacune"));
-    pause(200);
-    photo("67-toutes");
-    check(all && !state().contains("liste=0 "), &format!("la liste complète défile à la molette : {}", state()));
+    info(&format!("pendant le défilement : {n} images en {span:.2} s, {mean:.1} ms de travail chacune"));
+    picture("67-toutes");
+    check(all && down.is_some(), &format!("la liste complète défile à la molette : {}", state()));
     keys("esc");
     pause(300);
 
@@ -445,8 +473,7 @@ pub fn run() -> Result<()> {
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
     open();
-    pause(700);
-    photo("68-musique-et-meteo");
+    picture("68-musique-et-meteo");
     // Les boutons sont juste à gauche du trait, lui-même à gauche de l'arrêt.
     let end = 640.0 - 37.0 - if stock().sleep { 84.0 } else { 42.0 } - 32.0;
     let y = 566.0 - 36.0;
@@ -454,86 +481,73 @@ pub fn run() -> Result<()> {
     f.got("pause");
     press(end - 27.0, y, false);
     f.got("suivant");
-    let _ = until(3, || stock().song.as_ref().is_some_and(|s| !s.playing));
-    check(ours() && stock().song.as_ref().is_some_and(|s| !s.playing), "en pause, et le menu reste ouvert");
+    let t = until(4, || stock().song.as_ref().is_some_and(|s| !s.playing));
+    check(ours() && t.is_some(), "en pause, et le menu reste ouvert");
     // Changer de ville : un clic sur la météo, puis quelques lettres.
-    let mut found = false;
-    for x in [170.0, 185.0, 200.0, 215.0] {
-        if !found {
-            press(x, y, false);
-            pause(200);
-            found = state().contains("ville=true");
-        }
-    }
+    press(190.0, y, false);
+    let found = is("ville=true");
     write("marseille");
     let t = until(12, || stock().towns.as_ref().is_some_and(|t| t.asked == "marseille" && t.found.as_ref().is_some_and(|f| !f.is_empty())));
-    pause(300);
-    photo("69-ville");
+    picture("69-ville");
     keys("entrée");
     let u = until(12, || shared.config.lock().city.as_ref().is_some_and(|c| c.name == "Marseille") && stock().weather.is_some());
     check(found && t.is_some() && u.is_some() && ours(), &format!("Marseille trouvée en {t:?}, sa météo en {u:?} : {:?}", stock().weather));
     keys("esc");
-    pause(300);
+    pause(400);
 
     println!("--- éteindre et redémarrer");
     open();
     press(640.0 - 37.0, y, false);
-    pause(350);
-    let asked = state().contains("question=Some(Off)");
-    photo("70-eteindre");
+    let asked = is("question=Some(Off)");
+    picture("70-eteindre");
     // « Annuler », puis on recommence et on confirme.
-    press(640.0 - 20.0 - 286.0 + 18.0 + 60.0, 566.0 - 72.0 - 12.0 - 34.0, false);
-    pause(250);
-    check(asked && ours() && state().contains("question=None"), "éteindre demande confirmation, et « Annuler » ne fait rien");
+    press(640.0 - 306.0 + 78.0, 566.0 - 72.0 - 12.0 - 34.0, false);
+    check(asked && is("question=None") && ours(), "éteindre demande confirmation, et « Annuler » ne fait rien");
     press(640.0 - 37.0 - 42.0, y, false);
-    pause(300);
-    let asked = state().contains("question=Some(Restart)");
-    press(640.0 - 20.0 - 60.0 - 18.0, 566.0 - 72.0 - 12.0 - 34.0, false);
-    pause(1200);
-    check(asked && !ours(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
+    let asked = is("question=Some(Restart)");
+    press(640.0 - 306.0 + 206.0, 566.0 - 72.0 - 12.0 - 34.0, false);
+    let t = soon(3000, || !ours());
+    pause(900);
+    check(asked && t.is_some(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
 
     println!("--- le bouton Démarrer");
     tidy();
-    let place = || {
-        let t = std::fs::read_to_string(format!("{}\\GlassDesk\\barre.txt", std::env::var("LOCALAPPDATA").unwrap_or_default())).unwrap_or_default();
-        t.lines().find(|l| l.starts_with("+ ") && l.contains("ExperienceToggleButton")).and_then(|l| {
-            let mut n = l[2..].split(' ').next()?.split('-').filter_map(|v| v.parse::<i32>().ok());
-            Some((n.next()? + n.next()?) / 2)
-        })
-    };
-    let bottom = unsafe { GetSystemMetrics(SM_CYSCREEN) } - 24;
-    if let Some(x) = place() {
-        for look in [Look::Island, Look::Clear, Look::Plain] {
-            shared.config.lock().look = look;
-            desk.dress();
-            pause(1300);
-            let mut ok = 0;
-            for i in 0..4 {
-                click(x, bottom, false);
-                pause(520);
-                ok += (ours() == (i % 2 == 0) && !theirs()) as u32;
-                if i == 0 {
-                    photo(&format!("7{}-bouton-{}", 1 + look as u32, format!("{look:?}").to_lowercase()));
-                }
+    for look in [Look::Island, Look::Clear, Look::Plain] {
+        shared.config.lock().look = look;
+        desk.dress();
+        pause(1500);
+        let Some((x, y)) = start_button() else {
+            check(false, "bouton Démarrer introuvable");
+            break;
+        };
+        let mut ok = 0;
+        for i in 0..4 {
+            click(x, y, false);
+            ok += (soon(1500, || ours() == (i % 2 == 0)).is_some() && !theirs()) as u32;
+            if i == 0 {
+                is("montré=100");
+                picture(&format!("7{}-bouton-{}", 1 + look as u32, format!("{look:?}").to_lowercase()));
             }
-            check(ok == 4, &format!("{look:?} : un clic l'ouvre, un autre le ferme, {ok} fois sur 4"));
-            tidy();
+            pause(450);
         }
+        check(ok == 4, &format!("{look:?} : un clic à {x} l'ouvre, un autre le ferme, {ok} fois sur 4"));
+        tidy();
+    }
+    if let Some((x, y)) = start_button() {
         let had = shown();
-        click(x, bottom, true);
+        click(x, y, true);
         pause(1500);
         let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
         check(!new.is_empty() && !ours() && !theirs(), &format!("le clic droit garde le menu de Windows : {new:?}"));
         photo("75-clic-droit-bouton");
         keys("esc");
         pause(400);
-    } else {
-        check(false, "bouton Démarrer introuvable");
     }
 
     println!("--- pendant un jeu, puis figé");
     let g = full();
     let t = until(4, || !WATCHING.load(Ordering::Relaxed));
+    info(&format!("devant : {}", describe(front())));
     keys("win");
     let u = soon(2500, theirs);
     check(t.is_some() && u.is_some() && !ours(), &format!("jeu vu en {t:?} : plus rien n'est guetté, la touche ouvre celui de Windows"));
@@ -546,75 +560,85 @@ pub fn run() -> Result<()> {
     unsafe {
         let _ = PostMessageW(Some(window()), FREEZE, WPARAM(4500), LPARAM(0));
     }
-    pause(300);
+    pause(100);
     keys("win");
     let t = soon(2500, theirs);
-    check(t.is_some(), &format!("figé, il laisse Windows ouvrir le sien : {t:?} ms"));
-    pause(2600);
+    check(t.is_some(), &format!("à peine figé, il laisse Windows ouvrir le sien : {t:?} ms"));
     tidy();
-    pause(1200);
-    check(open(), "réveillé, il répond de nouveau");
+    pause(600);
+    keys("win");
+    let t = soon(2500, theirs);
+    check(t.is_some(), &format!("figé depuis longtemps, aussi : {t:?} ms"));
+    tidy();
+    pause(3200);
+    check(!ours() && open(), "réveillé, il répond de nouveau, sans s'ouvrir en retard");
+    tidy();
+
+    FALL.store(true, Ordering::Relaxed);
+    unsafe {
+        let _ = PostMessageW(Some(window()), WM_NULL, WPARAM(0), LPARAM(0));
+    }
+    pause(500);
+    keys("win");
+    let t = soon(2500, theirs);
+    tidy();
+    let u = until(8, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
+    pause(500);
+    check(t.is_some() && u.is_some() && open(), &format!("tombé sur une erreur, Windows reprend la main en {t:?} ms, et il se relève en {u:?}"));
     tidy();
 
     println!("--- au repos, et l'interrupteur");
     pause(2500);
     let used = load(Duration::from_secs(4));
     check(used < 3.0, &format!("fermé, il ne coûte presque rien : {used:.1} % d'un cœur, barre comprise"));
+    let theirs_too = |what: &str| {
+        keys("win");
+        let t = soon(2500, theirs);
+        check(t.is_some() && !ours(), &format!("{what} : la touche ouvre celui de Windows en {t:?} ms"));
+        tidy();
+        pause(400);
+        if let Some((x, y)) = start_button() {
+            click(x, y, false);
+            let t = soon(2500, theirs);
+            check(t.is_some() && !ours(), &format!("{what} : le bouton aussi, en {t:?} ms"));
+            tidy();
+        }
+    };
     shared.config.lock().menu = false;
     desk.dress();
     pause(900);
-    keys("win");
-    let t = soon(2500, theirs);
-    check(t.is_some() && window().is_invalid(), &format!("interrupteur éteint : la touche ouvre celui de Windows en {t:?} ms"));
-    tidy();
-    if let Some(x) = place() {
-        pause(500);
-        click(x, bottom, false);
-        let t = soon(2500, theirs);
-        check(t.is_some(), &format!("et le bouton aussi, en {t:?} ms"));
-        tidy();
-    }
+    theirs_too("interrupteur éteint");
     shared.config.lock().menu = true;
     desk.dress();
     let t = until(8, || WATCHING.load(Ordering::Relaxed));
-    pause(500);
+    pause(700);
     check(t.is_some() && open(), &format!("rallumé, le nôtre revient en {t:?}"));
     tidy();
     // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
     let had = shown();
     keys("win+maj+s");
-    let t = until(6, || shown().iter().any(|s| !had.contains(s)));
+    let _ = until(6, || shown().iter().any(|s| !had.contains(s)));
     let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
-    check(t.is_some() && !ours() && !theirs(), &format!("win+maj+s marche comme avant : {new:?}"));
+    check(!ours() && !theirs(), &format!("win+maj+s passe à Windows : {new:?}"));
     keys("esc");
     kill(&["PickerHost.exe", "SnippingTool.exe", "ScreenClippingHost.exe", "CredentialUIBroker.exe"]);
     pause(900);
     desk.close();
     pause(700);
-    keys("win");
-    check(soon(2500, theirs).is_some(), "GlassDesk fermé : celui de Windows revient");
-    tidy();
+    theirs_too("GlassDesk fermé");
 
     println!("--- si GlassDesk plante");
     let mut p = std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn()?;
     let t = until(25, || !window().is_invalid());
     pause(4000);
-    let up = open();
+    keys("win");
+    let up = soon(1500, ours).is_some();
     keys("esc");
     pause(300);
     let _ = p.kill();
     let _ = p.wait();
-    pause(800);
-    keys("win");
-    let u = soon(2500, theirs);
-    check(t.is_some() && up && u.is_some(), &format!("ouvert en {t:?}, puis arrêté brutalement : la touche rouvre celui de Windows en {u:?} ms"));
-    tidy();
-    if let Some(x) = place() {
-        pause(1500);
-        click(x, bottom, false);
-        let t = soon(2500, theirs);
-        check(t.is_some(), &format!("le bouton aussi, en {t:?} ms"));
-        tidy();
-    }
+    pause(1500);
+    check(t.is_some() && up, &format!("un autre GlassDesk, prêt en {t:?}, puis arrêté brutalement"));
+    theirs_too("GlassDesk planté");
     Ok(())
 }

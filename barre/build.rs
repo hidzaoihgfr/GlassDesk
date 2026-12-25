@@ -72,7 +72,7 @@ Windows.Win32.System.DataExchange.COPYDATASTRUCT
 Windows.Win32.UI.WindowsAndMessaging.WM_COPYDATA
 Windows.Win32.UI.WindowsAndMessaging.AllowSetForegroundWindow
 Windows.Win32.UI.WindowsAndMessaging.SetForegroundWindow
-Windows.Win32.UI.WindowsAndMessaging.FindWindowW
+Windows.Win32.UI.WindowsAndMessaging.FindWindowExW
 Windows.Win32.UI.WindowsAndMessaging.SendMessageTimeoutW
 Windows.Win32.UI.WindowsAndMessaging.SMTO_ABORTIFHUNG
 Windows.Win32.UI.WindowsAndMessaging.SMTO_BLOCK

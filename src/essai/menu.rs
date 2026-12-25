@@ -646,15 +646,6 @@ pub fn run() -> Result<()> {
     pause(700);
     check(t.is_some() && open(), &format!("rallumé, le nôtre revient en {t:?}"));
     tidy();
-    // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
-    let had = shown();
-    keys("win+maj+s");
-    let _ = until(6, || shown().iter().any(|s| !had.contains(s)));
-    let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
-    check(!ours() && !theirs(), &format!("win+maj+s passe à Windows : {new:?}"));
-    keys("esc");
-    kill(&["PickerHost.exe", "SnippingTool.exe", "ScreenClippingHost.exe", "CredentialUIBroker.exe"]);
-    pause(900);
     desk.close();
     pause(700);
     theirs_too("GlassDesk fermé");
@@ -672,5 +663,19 @@ pub fn run() -> Result<()> {
     pause(1500);
     check(t.is_some() && up, &format!("un autre GlassDesk, prêt en {t:?}, puis arrêté brutalement"));
     theirs_too("GlassDesk planté");
+
+    // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
+    println!("--- Windows + Maj + S");
+    let desk = Desk::start(shared.clone());
+    until(8, || WATCHING.load(Ordering::Relaxed));
+    pause(800);
+    let had = shown();
+    keys("win+maj+s");
+    let _ = until(6, || shown().iter().any(|s| !had.contains(s)));
+    let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
+    check(!ours() && !theirs(), &format!("il passe à Windows : {new:?}"));
+    photo("77-win-maj-s");
+    keys("esc");
+    desk.close();
     Ok(())
 }

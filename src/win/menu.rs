@@ -325,6 +325,8 @@ struct Face {
     before: isize,
     opened: Instant,
     closed: Option<Instant>,
+    /// Quand la fenêtre a quitté l'écran.
+    left: Option<Instant>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
     warm: Option<Instant>,
     work: Sender<Work>,
@@ -352,6 +354,7 @@ impl Face {
             before: 0,
             opened: Instant::now(),
             closed: None,
+            left: None,
             warm: None,
             work,
             sky,
@@ -432,6 +435,7 @@ impl Face {
         }
         let t = Instant::now();
         let s = spot();
+        let same = self.spot == Some(s);
         self.settle(s);
         if self.canvas.is_none() {
             return;
@@ -445,9 +449,11 @@ impl Face {
         }
         let ahead = front(self.h);
         let keys = t.elapsed();
-        let back = behind(s.place);
         self.menu.reset();
-        self.menu.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
+        // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
+        if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
+            self.menu.back = Some(self.ctx.load_texture("derrière", behind(s.place), TextureOptions::LINEAR));
+        }
         let glass = t.elapsed() - keys;
         self.events.clear();
         self.opened = Instant::now();
@@ -489,9 +495,11 @@ impl Face {
         (self.phase, self.next) = (Phase::Hidden, None);
         self.blank();
         unsafe {
+            // Un bouton encore tenu garderait la souris pour nous, même invisible.
+            let _ = ReleaseCapture();
             let _ = ShowWindow(self.h, SW_HIDE);
         }
-        self.menu.back = None;
+        self.left = Some(Instant::now());
     }
 
     fn hear(&mut self, w: Word) -> bool {

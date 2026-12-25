@@ -61,6 +61,23 @@ jobs:
           (New-Object -ComObject Shell.Application).MinimizeAll()
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
+      - name: Les épinglées de Windows
+        if: matrix.nom == 'arm'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          foreach ($quoi in "powershell.exe", "pwsh.exe") {
+            $f = "$env:TEMP\essai-$quoi.json"; $t = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process $quoi "-NoProfile -NonInteractive -Command `"Export-StartLayout -Path '$f' -Verbose`"" -PassThru -WindowStyle Hidden -RedirectStandardError "$f.err" -RedirectStandardOutput "$f.out"
+            $fini = $p.WaitForExit(60000)
+            "$quoi : fini $fini en $([int]$t.Elapsed.TotalMilliseconds) ms, fichier $(Test-Path $f)"
+            Get-Content "$f.err", "$f.out" -ErrorAction SilentlyContinue | Select-Object -First 12
+            if (Test-Path $f) { (Get-Content $f -Raw).Substring(0, [Math]::Min(900, (Get-Item $f).Length)) }
+            if (-not $fini) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Format-Table Name, CommandLine | Out-String; $p.Kill() }
+          }
+          $t = [Diagnostics.Stopwatch]::StartNew(); powershell.exe -NoProfile -Command "1+1"; "powershell seul : $([int]$t.Elapsed.TotalMilliseconds) ms"
+          exit 0
       - name: Le menu Démarrer
         timeout-minutes: 9
         shell: pwsh

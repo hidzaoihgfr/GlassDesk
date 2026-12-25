@@ -1,5 +1,5 @@
 [workspace]
-members = ["barre"]
+members = ["barre", "sonde"]
 resolver = "2"
 
 [package]

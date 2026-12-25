@@ -72,6 +72,11 @@ Windows.Win32.System.DataExchange.COPYDATASTRUCT
 Windows.Win32.UI.WindowsAndMessaging.WM_COPYDATA
 Windows.Win32.UI.WindowsAndMessaging.AllowSetForegroundWindow
 Windows.Win32.UI.WindowsAndMessaging.SetForegroundWindow
+Windows.Win32.UI.WindowsAndMessaging.FindWindowW
+Windows.UI.Xaml.Input.RightTappedEventHandler
+Windows.UI.Xaml.Input.RightTappedRoutedEventArgs
+Windows.UI.Xaml.Input.ContextRequestedEventArgs
+Windows.Foundation.TypedEventHandler
 Windows.UI.Xaml.Controls.Panel
 Windows.UI.Xaml.Controls.UIElementCollection
 Windows.UI.Xaml.Media.Transform

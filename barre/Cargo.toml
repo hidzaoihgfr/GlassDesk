@@ -24,3 +24,5 @@ essai = []
 suivante = []
 # Range la droite de la barre parmi les applications, comme les Windows récents, pour l'essayer sur les autres.
 recente = []
+# Se pose sur le bouton Démarrer, et rapporte ses clics à la sonde.
+demarrer = []

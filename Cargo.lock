@@ -2153,6 +2153,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonde"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "image",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

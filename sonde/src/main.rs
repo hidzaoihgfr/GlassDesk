@@ -1,235 +1,481 @@
-//! Regarde comment ce Windows dessine sa barre et son bureau. Seulement pour les essais.
-#![cfg_attr(not(windows), allow(unused))]
-#[cfg(windows)]
-#[path = "../../src/win/barre.rs"]
+//! Un menu Démarrer à nous est-il possible ? Chaque point est essayé sur un vrai Windows. Jamais livré à quelqu'un.
 mod barre;
-#[cfg(windows)]
-#[path = "../../src/win/bureau.rs"]
-mod bureau;
-pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
+mod guetteur;
+mod outils;
+
+use anyhow::Result;
+use outils::*;
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Shutdown::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn tell(ok: bool, what: &str) {
+    println!("{} {what}", if ok { "OUI    " } else { "NON    " });
 }
-#[cfg(not(windows))]
-fn main() {}
-#[cfg(windows)]
-fn main() {
-    if let Err(e) = real::run() {
-        println!("ÉCHEC : {e:#}");
-        std::process::exit(1);
+fn info(what: &str) {
+    println!("INFO    {what}");
+}
+
+/// Ce programme, lancé à part avec d'autres consignes.
+fn me() -> Command {
+    Command::new(std::env::current_exe().unwrap_or_default())
+}
+fn keys(list: &[&str]) {
+    let _ = me().arg("frappe").args(list).status();
+}
+
+/// Le guetteur, et ce qu'il raconte.
+struct Watcher {
+    child: Child,
+    log: std::path::PathBuf,
+}
+impl Watcher {
+    fn start(name: &str, args: &[&str]) -> Watcher {
+        let log = std::path::PathBuf::from(format!("C:\\Users\\Public\\guetteur-{name}.txt"));
+        let f = std::fs::File::create(&log).expect("journal du guetteur");
+        let child = me().arg("guetteur").args(args).stdout(Stdio::from(f)).spawn().expect("guetteur");
+        let w = Watcher { child, log };
+        until(9000, || w.has("PRÊT"));
+        pause(400);
+        w
+    }
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+    fn has(&self, what: &str) -> bool {
+        self.text().contains(what)
+    }
+    fn count(&self, what: &str) -> usize {
+        self.text().matches(what).count()
+    }
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        pause(500);
+    }
+    fn dump(&self) {
+        self.text().lines().for_each(|l| println!("        | {l}"));
     }
 }
-#[cfg(windows)]
-mod real {
-    use super::{barre, bureau, wide};
-    use anyhow::{Context, Result};
-    use base64::Engine;
-    use std::time::Duration;
-    use windows::core::{w, BOOL, PCWSTR};
-    use windows::Win32::Foundation::*;
-    use windows::Win32::Graphics::Direct3D::*;
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::*;
-    use windows::Win32::Graphics::Dxgi::*;
-    use windows::Win32::Graphics::Gdi::*;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Registry::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows::Win32::UI::WindowsAndMessaging::*;
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
 
-    fn wait(ms: u64) {
-        // La sonde garde des fenêtres : elle doit répondre à Windows pendant qu'elle attend.
-        let until = std::time::Instant::now() + Duration::from_millis(ms);
-        while std::time::Instant::now() < until {
-            unsafe {
-                let mut m = MSG::default();
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    DispatchMessageW(&m);
+/// Ferme ce qui traîne : le menu de Windows, puis le nôtre.
+fn tidy() {
+    for _ in 0..3 {
+        if start_menu() == (false, false) && !ours().0 {
+            break;
+        }
+        keys(&["esc"]);
+        pause(500);
+    }
+}
+
+fn windows_key() {
+    println!("--- la touche Windows");
+    info(&format!("devant au départ : {}", describe(front())));
+    keys(&["win"]);
+    let t = until(2500, || start_menu() != (false, false));
+    pause(700);
+    tell(t.is_some(), &format!("sans rien, la touche ouvre le menu de Windows : {:?} en {t:?} ms", start_menu()));
+    photo("1-menu-de-windows");
+    tidy();
+
+    let mut g = Watcher::start("touche", &[]);
+    let mut theirs = 0;
+    let mut mine = 0;
+    for i in 0..6 {
+        keys(&["win"]);
+        let t = until(1500, || ours().0);
+        // Le menu de Windows aurait largement le temps de s'ouvrir.
+        for _ in 0..12 {
+            theirs += (start_menu() != (false, false)) as u32;
+            pause(50);
+        }
+        mine += (t.is_some() && ours() == (true, true)) as u32;
+        if i == 0 {
+            photo("2-notre-menu");
+            keys(&["ecrire:note"]);
+            pause(200);
+            tell(g.count("LETTRE") == 4, &format!("on tape directement : {} lettres reçues sur 4", g.count("LETTRE")));
+            keys(&["esc"]);
+            tell(until(800, || !ours().0).is_some(), "Échap le ferme");
+        } else {
+            keys(&["win"]);
+            pause(350);
+        }
+    }
+    tell(mine == 6 && theirs == 0, &format!("la touche ouvre le nôtre {mine} fois sur 6, devant ; celui de Windows aperçu {theirs} fois"));
+    tell(g.has("FERMÉ par la touche") && !ours().0, &format!("la touche le referme : {} fois", g.count("FERMÉ par la touche")));
+    keys(&["win"]);
+    until(1000, || ours().0);
+    let (w, _) = screen();
+    keys(&[&format!("clic:{},120", w - 60)]);
+    pause(400);
+    tell(g.has("FERMÉ à côté") && !ours().0, "un clic à côté le ferme");
+
+    println!("--- les raccourcis, pendant ce temps");
+    let each = |name: &str, list: &[&str], what: &str| {
+        let before = shown();
+        keys(list);
+        let t = until(6000, || shown().iter().any(|s| !before.contains(s) && s.to_lowercase().contains(what)));
+        pause(500);
+        let new: Vec<String> = shown().into_iter().filter(|s| !before.contains(s)).collect();
+        tell(t.is_some() && !ours().0 && start_menu() == (false, false), &format!("{name} marche comme avant : {new:?}"));
+        photo(&format!("3-{}", name.to_lowercase().replace(" + ", "-")));
+        new
+    };
+    each("Windows + E", &["win+e"], "cabinetwclass");
+    each("Windows + R", &["win+r"], "#32770");
+    keys(&["esc"]);
+    pause(300);
+    each("Windows + Maj + S", &["win+maj+s"], "snipping");
+    keys(&["esc"]);
+    pause(700);
+    each("Windows + V", &["win+v"], "textinputhost");
+    keys(&["esc"]);
+    pause(400);
+    each("Windows + I", &["win+i"], "systemsettings");
+    keys(&["win+d"]);
+    pause(900);
+    tell(!ours().0, &format!("Windows + D : devant, {}", describe(front())));
+    keys(&["ctrl+esc"]);
+    pause(1200);
+    info(&format!("Ctrl + Échap ouvre toujours celui de Windows : {:?}, le nôtre {:?}", start_menu(), ours()));
+    tidy();
+    g.dump();
+
+    println!("--- si GlassDesk plante");
+    g.kill();
+    keys(&["win"]);
+    let t = until(2500, || start_menu() != (false, false));
+    tell(t.is_some(), &format!("arrêté brutalement : le menu de Windows revient tout seul, en {t:?} ms"));
+    tidy();
+    let g = Watcher::start("fige", &["--fige"]);
+    pause(900);
+    keys(&["win"]);
+    let t = until(2500, || start_menu() != (false, false));
+    tell(t.is_some(), &format!("figé : le menu de Windows s'ouvre quand même, en {t:?} ms"));
+    drop(g);
+    tidy();
+}
+
+fn game() {
+    println!("--- pendant un jeu");
+    let g = Watcher::start("jeu", &[]);
+    let mut full = me().arg("plein").spawn().expect("faux jeu");
+    let t = until(4000, || g.has("JEU true"));
+    pause(500);
+    let state = unsafe { SHQueryUserNotificationState() }.map(|s| s.0);
+    info(&format!("jeu vu en {t:?} ms ; ce qu'en dit Windows : {state:?}"));
+    keys(&["win"]);
+    let u = until(2500, || start_menu() != (false, false));
+    tell(t.is_some() && g.has("NE GUETTE PLUS true") && !ours().0, &format!("GlassDesk ne guette plus rien ; la touche ouvre celui de Windows : {u:?} ms"));
+    tidy();
+    let _ = full.kill();
+    let t = until(4000, || g.count("GUETTE true") >= 2);
+    pause(400);
+    keys(&["win"]);
+    tell(t.is_some() && until(1500, || ours().0).is_some(), "le jeu fermé, notre menu revient");
+    tidy();
+    g.dump();
+}
+
+fn integrity(token: HANDLE) -> u32 {
+    unsafe {
+        let (mut b, mut n) = ([0u8; 256], 0);
+        if GetTokenInformation(token, TokenIntegrityLevel, Some(b.as_mut_ptr() as *mut _), 256, &mut n).is_err() {
+            return 0;
+        }
+        let l = &*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        *GetSidSubAuthority(l.Label.Sid, *GetSidSubAuthorityCount(l.Label.Sid) as u32 - 1)
+    }
+}
+fn my_token() -> Result<HANDLE> {
+    let mut t = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut t)? };
+    Ok(t)
+}
+
+/// Un GlassDesk ordinaire, et une fenêtre d'administrateur devant lui.
+fn admin() -> Result<()> {
+    println!("--- devant une fenêtre d'administrateur");
+    let mine = my_token()?;
+    let uac = unsafe {
+        let (mut v, mut n) = (0u32, 4u32);
+        let _ = RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"), w!("EnableLUA"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n));
+        v
+    };
+    info(&format!("cet essai est au niveau {:#x} ; contrôle des comptes : {uac}", integrity(mine)));
+    let log = "C:\\Users\\Public\\guetteur-ordinaire.txt";
+    unsafe {
+        let mut t = HANDLE::default();
+        CreateRestrictedToken(mine, LUA_TOKEN, None, None, None, &mut t)?;
+        let mut sid = PSID::default();
+        windows::Win32::Security::AllocateAndInitializeSid(&SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 16] }, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
+        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+        SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
+        info(&format!("GlassDesk ordinaire : niveau {:#x}", integrity(t)));
+        let _ = std::fs::remove_file(log);
+        let exe = std::env::current_exe()?.display().to_string();
+        let mut line = wide(&format!("cmd.exe /c \"\"{exe}\" guetteur > {log}\""));
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
+        let read = || std::fs::read_to_string(log).unwrap_or_default();
+        until(9000, || read().contains("PRÊT"));
+        pause(400);
+        // Devant le bureau, puis devant une fenêtre de cet essai, qui a les droits d'administrateur.
+        keys(&["win+d"]);
+        pause(700);
+        keys(&["win"]);
+        let a = until(1500, || ours().0);
+        info(&format!("devant le bureau, notre menu : {a:?} ms"));
+        tidy();
+        let mut up = me().arg("fenetre").spawn()?;
+        until(3000, || describe(front()).contains("Administrateur"));
+        pause(500);
+        let was = read().matches("VUES").count();
+        info(&format!("devant : {}", describe(front())));
+        keys(&["win"]);
+        pause(1500);
+        let (o, s) = (ours(), start_menu());
+        info(&format!("devant l'administrateur : le nôtre {o:?}, celui de Windows {s:?}, touche vue par GlassDesk : {}", read().matches("VUES").count() > was));
+        tell(o.0, "notre menu s'ouvre aussi devant une fenêtre d'administrateur");
+        photo("5-administrateur");
+        tidy();
+        let _ = up.kill();
+        read().lines().for_each(|l| println!("        | {l}"));
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pi.dwProcessId.to_string()]).stdout(Stdio::null()).status();
+    }
+    pause(500);
+    Ok(())
+}
+
+fn start_button(library: &str) {
+    println!("--- le bouton Démarrer");
+    let place = format!("{}\\GlassDesk\\barre.txt", std::env::var("LOCALAPPDATA").unwrap_or_default());
+    let _ = std::fs::create_dir_all(place.trim_end_matches("\\barre.txt"));
+    let _ = std::fs::remove_file(&place);
+    let mut g = Watcher::start("bouton", &["--barre", library]);
+    until(9000, || std::path::Path::new(&place).exists());
+    pause(2500);
+    let t = std::fs::read_to_string(&place).unwrap_or_default();
+    // Le premier bouton du groupe des applications.
+    let at = t.lines().find(|l| l.starts_with("+ ") && l.contains("ExperienceToggleButton")).and_then(|l| {
+        let mut n = l[2..].split(' ').next()?.split('-').filter_map(|v| v.parse::<i32>().ok());
+        Some((n.next()? + n.next()?) / 2)
+    });
+    let Some(x) = at else {
+        tell(false, &format!("bouton introuvable : {t}"));
+        return g.dump();
+    };
+    let y = screen().1 - 24;
+    let click = |k: &str| keys(&[&format!("{k}:{x},{y}")]);
+    click("clic");
+    let t = until(2000, || ours().0);
+    pause(900);
+    tell(t.is_some() && start_menu() == (false, false), &format!("un clic à {x} ouvre le nôtre en {t:?} ms, celui de Windows : {:?}", start_menu()));
+    photo("4-bouton");
+    click("clic");
+    pause(600);
+    info(&format!("un second clic : le nôtre {:?}, celui de Windows {:?}", ours(), start_menu()));
+    tidy();
+    let before = shown();
+    click("droit");
+    pause(1800);
+    let new: Vec<String> = shown().into_iter().filter(|s| !before.contains(s)).collect();
+    info(&format!("le clic droit : {new:?}"));
+    photo("4-clic-droit");
+    keys(&["esc"]);
+    g.dump();
+    g.kill();
+    pause(2500);
+    click("clic");
+    let t = until(2500, || start_menu() != (false, false));
+    tell(t.is_some(), &format!("GlassDesk arrêté brutalement : le bouton rouvre celui de Windows en {t:?} ms"));
+    photo("4-bouton-rendu");
+    tidy();
+}
+
+fn icon(i: &IShellItem) -> Option<image::RgbImage> {
+    unsafe {
+        let b = i.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let dc = GetDC(None);
+        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: 64, biHeight: -64, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; 64 * 64 * 4];
+        GetDIBits(dc, b, 0, 64, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(b.into());
+        // Posée sur le gris du verre, pour la voir comme dans le menu.
+        image::RgbImage::from_raw(64, 64, px.chunks(4).flat_map(|p| [p[2], p[1], p[0]].map(|v| (v as u32 + 38 * (255 - p[3] as u32) / 255).min(255) as u8)).collect())
+    }
+}
+
+fn applications() -> Result<()> {
+    println!("--- les applications");
+    let t = Instant::now();
+    let mut all: Vec<(String, String, IShellItem)> = vec![];
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let list: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut one = [None];
+            if list.Next(&mut one, None).is_err() {
+                break;
+            }
+            let Some(i) = one[0].take() else { break };
+            let name = |k| i.GetDisplayName(k).map(|p| { let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as *const _)); s }).unwrap_or_default();
+            all.push((name(SIGDN_NORMALDISPLAY), name(SIGDN_PARENTRELATIVEPARSING), i.clone()));
+        }
+    }
+    let listed = t.elapsed();
+    let t = Instant::now();
+    let icons: Vec<_> = all.iter().map(|a| icon(&a.2)).collect();
+    let ok = icons.iter().flatten().count();
+    tell(all.len() > 10 && ok * 10 > all.len() * 9, &format!("{} applications en {listed:.0?}, {ok} icônes en {:.0?}", all.len(), t.elapsed()));
+    all.iter().take(14).for_each(|a| println!("        {} — {}", a.0, a.1));
+    let mut sheet = image::RgbImage::from_pixel(12 * 80, 480, image::Rgb([38, 38, 38]));
+    for (n, i) in icons.iter().flatten().take(72).enumerate() {
+        image::imageops::replace(&mut sheet, i, (n as i64 % 12) * 80 + 8, (n as i64 / 12) * 80 + 8);
+    }
+    let _ = std::fs::create_dir_all("essai");
+    sheet.save("essai/6-icones.jpg")?;
+    // Ouvrir par son nom, comme le ferait le menu.
+    if let Some(a) = all.iter().find(|a| a.1.to_lowercase().contains("notepad") || a.0.to_lowercase().contains("notepad")) {
+        let before = shown();
+        let what = HSTRING::from(format!("shell:AppsFolder\\{}", a.1));
+        unsafe { ShellExecuteW(None, w!("open"), &what, None, None, SW_SHOWNORMAL) };
+        let t = until(9000, || shown().iter().any(|s| !before.contains(s) && s.to_lowercase().contains("notepad")));
+        tell(t.is_some(), &format!("{} s'ouvre par son nom en {t:?} ms", a.0));
+    }
+    Ok(())
+}
+
+/// Ce que Windows note déjà lui-même : la dernière fois que chaque programme a servi.
+fn recent() {
+    println!("--- les dernières utilisées");
+    let mut all: Vec<(u64, u32, String)> = vec![];
+    for id in ["{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}", "{F4E57C4B-2036-45F0-A9AB-443BCFE33D9F}"] {
+        unsafe {
+            let mut k = HKEY::default();
+            let path = wide(&format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{id}\\Count"));
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ, &mut k).is_err() {
+                continue;
+            }
+            for i in 0.. {
+                let (mut name, mut n, mut data, mut size) = ([0u16; 1024], 1024u32, [0u8; 256], 256u32);
+                if RegEnumValueW(k, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, Some(data.as_mut_ptr()), Some(&mut size)).is_err() {
+                    break;
+                }
+                let plain: String = text(&name).chars().map(|c| match c {
+                    'a'..='m' | 'A'..='M' => (c as u8 + 13) as char,
+                    'n'..='z' | 'N'..='Z' => (c as u8 - 13) as char,
+                    c => c,
+                }).collect();
+                if size >= 68 {
+                    let when = u64::from_le_bytes(data[60..68].try_into().unwrap_or_default());
+                    all.push((when, u32::from_le_bytes(data[4..8].try_into().unwrap_or_default()), plain));
                 }
             }
-            std::thread::sleep(Duration::from_millis(5));
+            let _ = RegCloseKey(k);
         }
     }
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    tell(all.iter().any(|a| a.0 > 0), &format!("Windows tient déjà cette liste : {} programmes", all.len()));
+    let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+    let now = (now.dwHighDateTime as u64) << 32 | now.dwLowDateTime as u64;
+    all.iter().filter(|a| a.0 > 0).take(8).for_each(|(t, n, s)| println!("        il y a {} s, {n} fois : {s}", now.saturating_sub(*t) / 10_000_000));
+}
 
-    fn photo(n: u32, name: &str) {
-        unsafe {
-            let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let dc = GetDC(None);
-            let mem = CreateCompatibleDC(Some(dc));
-            let bmp = CreateCompatibleBitmap(dc, cx, cy);
-            let old = SelectObject(mem, bmp.into());
-            let _ = BitBlt(mem, 0, 0, cx, cy, Some(dc), 0, 0, SRCCOPY | CAPTUREBLT);
-            let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: cx, biHeight: -cy, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-            let mut px = vec![0u8; (cx * cy * 4) as usize];
-            GetDIBits(mem, bmp, 0, cy as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
-            SelectObject(mem, old);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, dc);
-            let rgb: Vec<u8> = px.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
-            let mut out = vec![];
-            let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode(&rgb, cx as u32, cy as u32, image::ExtendedColorType::Rgb8);
-            let mid = ((cy - 12) * cx + 40) as usize * 4;
-            println!("photo {n} : {name}, {cx}x{cy}, couleur dans la barre {:?}", &px[mid..mid + 3]);
-            for l in base64::engine::general_purpose::STANDARD.encode(out).as_bytes().chunks(3000) {
-                println!("PHOTO{n}|{}", std::str::from_utf8(l).unwrap());
-            }
-        }
+fn power() -> Result<()> {
+    println!("--- veille, redémarrer, éteindre");
+    unsafe {
+        let mut c = SYSTEM_POWER_CAPABILITIES::default();
+        let _ = GetPwrCapabilities(&mut c);
+        info(&format!("cette machine : veille classique {}, veille moderne {}, veille prolongée {}", c.SystemS3, c.AoAc, c.SystemS4));
+        let (t, mut id) = (my_token()?, LUID::default());
+        LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut id)?;
+        let p = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: id, Attributes: SE_PRIVILEGE_ENABLED }] };
+        AdjustTokenPrivileges(t, false, Some(&p), 0, None, None)?;
+        // Dans dix minutes, puis annulé aussitôt : la machine d'essai doit rester allumée.
+        let r = InitiateShutdownW(None, None, 600, SHUTDOWN_RESTART, SHTDN_REASON_FLAG_PLANNED);
+        let a = AbortSystemShutdownW(None);
+        tell(r == 0 && a.is_ok(), &format!("redémarrage accepté ({r}), puis annulé ({})", a.is_ok()));
     }
+    Ok(())
+}
 
-    fn class(h: HWND) -> String {
-        let mut b = [0u16; 80];
-        let n = unsafe { GetClassNameW(h, &mut b) } as usize;
-        String::from_utf16_lossy(&b[..n])
-    }
-    fn tree(h: HWND, depth: usize) {
-        unsafe {
-            let mut r = RECT::default();
-            let _ = GetWindowRect(h, &mut r);
-            println!("{}{} style {:08x} ex {:08x} [{},{} {}x{}] {}", "  ".repeat(depth), class(h), GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32, r.left, r.top, r.right - r.left, r.bottom - r.top, if IsWindowVisible(h).as_bool() { "" } else { "cachée" });
-            if depth > 3 {
-                return;
-            }
-            let mut c = GetWindow(h, GW_CHILD).unwrap_or_default();
-            while !c.is_invalid() {
-                tree(c, depth + 1);
-                c = GetWindow(c, GW_HWNDNEXT).unwrap_or_default();
-            }
-        }
-    }
-    /// Ce qui est affiché par-dessus le bureau.
-    fn above() {
-        unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
-            let mut r = RECT::default();
-            let _ = GetWindowRect(h, &mut r);
-            if IsWindowVisible(h).as_bool() && r.right - r.left > 300 && r.bottom - r.top > 200 {
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                println!("au-dessus : {} programme {pid} [{},{} {}x{}]", class(h), r.left, r.top, r.right - r.left, r.bottom - r.top);
-            }
-            true.into()
-        }
-        unsafe {
-            let _ = EnumWindows(Some(each), LPARAM(0));
-        }
-    }
-    fn desktop(title: &str) {
-        println!("--- bureau, {title}");
-        unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
-            if ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&class(h).as_str()) {
-                tree(h, 0);
-            }
-            true.into()
-        }
-        unsafe {
-            let _ = EnumWindows(Some(each), LPARAM(0));
-        }
-    }
-
-    fn build() -> String {
-        let read = |n: &str| unsafe {
-            let (k, n) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide(n));
-            let mut b = [0u16; 100];
-            let mut len = 200u32;
-            let _ = RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut len));
-            String::from_utf16_lossy(&b[..(len as usize / 2).saturating_sub(1)])
-        };
-        let mut ubr = 0u32;
-        unsafe {
-            let (k, n) = (wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), wide("UBR"));
-            let mut len = 4u32;
-            let _ = RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut ubr as *mut _ as *mut _), Some(&mut len));
-        }
-        format!("{} {} build {}.{ubr}", read("ProductName"), read("DisplayVersion"), read("CurrentBuildNumber"))
-    }
-
-    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+/// Une fenêtre toute simple. `full` : elle couvre l'écran, comme un jeu.
+fn window(full: bool) -> Result<()> {
+    unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         DefWindowProcW(h, m, w, l)
     }
-
-    /// Pose une fenêtre de couleur à la place du fond d'écran.
-    fn wallpaper(flip: bool, color: [f32; 4]) -> Result<(HWND, IDXGISwapChain1, ID3D11Device)> {
-        unsafe {
-            let me = GetModuleHandleW(None)?;
-            let c = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: me.into(), lpszClassName: w!("GlassDeskFond"), ..Default::default() };
-            RegisterClassW(&c);
-            let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("GlassDeskFond"), w!(""), WS_POPUP, 0, 0, 64, 64, None, None, Some(me.into()), None)?;
-            let place = bureau::place()?;
-            println!("place : hôte {} icônes {:?}", class(place.host), place.icons.map(class));
-            let r = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
-            bureau::settle(h, place, r)?;
-            let (mut d, mut ctx) = (None, None);
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut ctx))?;
-            let (d, ctx) = (d.context("carte")?, ctx.context("carte")?);
-            let f: IDXGIFactory2 = CreateDXGIFactory1()?;
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: r.right as u32,
-                Height: r.bottom as u32,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: if flip { 2 } else { 1 },
-                SwapEffect: if flip { DXGI_SWAP_EFFECT_FLIP_DISCARD } else { DXGI_SWAP_EFFECT_DISCARD },
-                ..Default::default()
-            };
-            let s = f.CreateSwapChainForHwnd(&d, h, &desc, None, None)?;
-            for _ in 0..3 {
-                let t: ID3D11Texture2D = s.GetBuffer(0)?;
-                let mut v = None;
-                d.CreateRenderTargetView(&t, None, Some(&mut v))?;
-                ctx.ClearRenderTargetView(v.as_ref().context("vue")?, &color);
-                s.Present(1, DXGI_PRESENT(0)).ok()?;
-                wait(60);
-            }
-            Ok((h, s, d))
+    unsafe {
+        let me = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?;
+        let c = WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("SondeFenetre"), hbrBackground: HBRUSH(GetStockObject(DKGRAY_BRUSH).0), ..Default::default() };
+        RegisterClassW(&c);
+        let (w, h) = screen();
+        let _h = if full {
+            CreateWindowExW(WS_EX_TOPMOST, w!("SondeFenetre"), w!("Faux jeu"), WS_POPUP | WS_VISIBLE, 0, 0, w, h, None, None, Some(me.into()), None)?
+        } else {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("SondeFenetre"), w!("Administrateur"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 160, 90, 700, 420, None, None, Some(me.into()), None)?
+        };
+        let _ = SetForegroundWindow(_h);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            DispatchMessageW(&m);
         }
     }
+    Ok(())
+}
 
-    pub fn run() -> Result<()> {
-        unsafe {
-            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
-        println!("Windows : {}", build());
-        println!("explorateur : {:?}", barre::explorer());
-        // Les fenêtres ouvertes sont écartées, pour voir le bureau.
-        unsafe {
-            let key = |k: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
-            SendInput(&[key(VK_LWIN, false), key(VK_D, false), key(VK_D, true), key(VK_LWIN, true)], std::mem::size_of::<INPUT>() as i32);
-        }
-        wait(1500);
-        above();
-        desktop("avant");
-        photo(1, "tel quel");
-        let blt = wallpaper(false, [0.05, 0.55, 0.35, 1.0]);
-        match &blt {
-            Ok(_) => println!("fond posé (copie)"),
-            Err(e) => println!("ÉCHEC fond (copie) : {e:#}"),
-        }
-        wait(800);
-        desktop("fond posé");
-        photo(2, "fond posé, par copie");
-        let flip = wallpaper(true, [0.55, 0.10, 0.45, 1.0]);
-        match &flip {
-            Ok(_) => println!("fond posé (échange)"),
-            Err(e) => println!("ÉCHEC fond (échange) : {e:#}"),
-        }
-        wait(800);
-        photo(3, "fond posé, par échange");
-        let dll = std::env::args().nth(1).context("chemin de la bibliothèque")?;
-        println!("chargement : {:?}", barre::load(std::path::Path::new(&dll), 1, 0));
-        wait(3000);
-        println!("chargée : {}", barre::is_loaded());
-        photo(4, "barre transparente");
-        println!("verre : {}", barre::set(2, 60));
-        wait(700);
-        photo(5, "barre en verre");
-        println!("voile : {}", barre::set(1, 128));
-        wait(500);
-        photo(6, "barre voilée");
-        println!("normale : {}", barre::set(0, 0));
-        wait(500);
-        photo(7, "barre normale");
-        barre::set(1, 0);
-        wait(300);
-        Ok(())
+fn main() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str).unwrap_or("") {
+        "guetteur" => {
+            let library = rest.iter().position(|a| a == "--barre").and_then(|i| rest.get(i + 1)).map(String::as_str);
+            guetteur::run(library, rest.iter().any(|a| a == "--fige"))?
+        }
+        "frappe" => type_all(rest),
+        "plein" => window(true)?,
+        "fenetre" => window(false)?,
+        "touche" => windows_key(),
+        "jeu" => game(),
+        "admin" => admin()?,
+        "bouton" => start_button(rest.first().map(String::as_str).unwrap_or_default()),
+        "reste" => {
+            applications()?;
+            recent();
+            power()?;
+        }
+        "verre" => {
+            // Quelque chose de détaillé derrière, puis notre verre par-dessus.
+            let mut p = Command::new(std::env::current_exe()?.with_file_name("verre.exe")).spawn()?;
+            pause(6000);
+            photo("7-verre");
+            let _ = p.kill();
+        }
+        _ => println!("quoi ?"),
+    }
+    Ok(())
 }

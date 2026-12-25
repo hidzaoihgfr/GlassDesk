@@ -248,6 +248,7 @@ pub struct Island {
     wish: Cell<Wish>,
     /// Dernière fois que la droite a été cherchée.
     tried: Cell<Instant>,
+    door: Option<Door>,
     moving: Cell<Moving>,
     layout: i64,
     moved: i64,
@@ -447,6 +448,64 @@ fn like_recent(frame: &FrameworkElement) -> Result<()> {
     grid.Children()?.Append(&room)
 }
 
+/// Un calque transparent par-dessus le bouton Démarrer : lui seul reçoit les clics.
+struct Door {
+    on: Panel,
+    all: Canvas,
+    right: Rc<Cell<bool>>,
+}
+impl Door {
+    fn new(frame: &FrameworkElement) -> Result<Door> {
+        let on: Panel = below(&frame.cast()?, "RootGrid", 1).ok_or_else(missing)?.cast()?;
+        let all = Canvas::new()?;
+        all.SetBackground(&SolidColorBrush::CreateInstanceWithColor(Color { A: 0, R: 255, G: 255, B: 255 })?)?;
+        all.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+        let e: UIElement = all.cast()?;
+        let right = Rc::new(Cell::new(false));
+        thread_local!(static RIGHT: Cell<bool> = const { Cell::new(false) });
+        e.PointerPressed(&PointerEventHandler::new(move |s, e| {
+            if let (Some(s), Some(e)) = (s.as_ref(), e.as_ref()) {
+                let p = e.GetCurrentPoint(&s.cast::<UIElement>()?)?.Properties()?;
+                RIGHT.set(p.IsRightButtonPressed()?);
+                e.SetHandled(true)?;
+            }
+            Ok(())
+        }))?;
+        e.PointerReleased(&PointerEventHandler::new(move |_, e| {
+            if let Some(e) = e.as_ref() {
+                e.SetHandled(true)?;
+            }
+            unsafe {
+                if let Ok(h) = FindWindowW(windows_core::w!("SondeMenu"), windows_core::PCWSTR::null()) {
+                    let _ = AllowSetForegroundWindow(crate::state().owner);
+                    let _ = PostMessageW(Some(h), WM_APP + 9, WPARAM(if RIGHT.get() { 2 } else { 1 }), LPARAM(0));
+                }
+            }
+            Ok(())
+        }))?;
+        e.RightTapped(&RightTappedEventHandler::new(|_, e| e.as_ref().map_or(Ok(()), |e| e.SetHandled(true))))?;
+        e.ContextRequested(&TypedEventHandler::<UIElement, ContextRequestedEventArgs>::new(|_, e| e.as_ref().map_or(Ok(()), |e| e.SetHandled(true))))?;
+        let f: FrameworkElement = all.cast()?;
+        Grid::SetColumnSpan(&f, 16)?;
+        Grid::SetRowSpan(&f, 16)?;
+        on.Children()?.Append(&e)?;
+        Ok(Door { on, all, right })
+    }
+    fn place(&self, left: f32, right: f32) {
+        self.right.set(true);
+        let _ = self.all.SetMargin(Thickness { Left: left as f64, Top: 0.0, Right: 0.0, Bottom: 0.0 });
+        let _ = self.all.SetWidth((right - left) as f64);
+    }
+    fn end(&self) {
+        let mut at = 0;
+        if let (Ok(all), Ok(e)) = (self.on.Children(), self.all.cast::<UIElement>()) {
+            if all.IndexOf(&e, &mut at).unwrap_or(false) {
+                let _ = all.RemoveAt(at);
+            }
+        }
+    }
+}
+
 impl Island {
     pub fn new(key: u64, fill: &UIElement) -> Result<Island> {
         let rect: Rectangle = fill.cast()?;
@@ -458,6 +517,7 @@ impl Island {
         let root = ElementCompositionPreview::GetElementVisual(&back)?.Compositor()?.CreateContainerVisual()?;
         ElementCompositionPreview::SetElementChildVisual(&back, &root)?;
         let apps = Bubble::new(&root, rect)?;
+        let frame_ = frame.clone();
         let layout = frame.LayoutUpdated(&EventHandler::<IInspectable>::new(move |_, _| {
             crate::with_island(key, |i| i.measure());
             Ok(())
@@ -478,6 +538,7 @@ impl Island {
             tray: RefCell::default(),
             wish: Cell::default(),
             tried: Cell::new(Instant::now()),
+            door: Door::new(&frame_).ok(),
             moving: Cell::new(moving),
             layout,
             moved,
@@ -532,6 +593,9 @@ impl Island {
         }
         if let Some(t) = self.tune() {
             t.end();
+        }
+        if let Some(d) = &self.door {
+            d.end();
         }
         let _ = ElementCompositionPreview::SetElementChildVisual(&self.back, None::<&Visual>);
         let _ = self.apps.fill.SetMargin(self.was.0);
@@ -612,6 +676,9 @@ impl Island {
         }
         let (buttons, items): (Vec<_>, Vec<_>) = found.into_iter().unzip();
         let around = span(&items);
+        if let (Some(d), Some(i)) = (&self.door, items.iter().filter(|i| i.kind == "Taskbar.ExperienceToggleButton").min_by(|a, b| a.left.total_cmp(&b.left))) {
+            d.place(i.left, i.right);
+        }
         let (right, tune) = (self.right(), self.tune());
         let side = if right.is_some() || tune.is_some() { self.side(wide) } else { vec![] };
         if let (true, Ok(f)) = (around.is_some() && self.wish.get().side, self.frame.cast()) {

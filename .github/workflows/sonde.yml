@@ -1,47 +1,120 @@
 name: Sonde
 
-# Regarde comment un vrai Windows dessine sa barre des tâches et son bureau.
+# Un menu Démarrer en verre est-il possible ? Chaque point est essayé sur deux vrais Windows.
 on:
   push:
     branches: ["sonde"]
 permissions:
   contents: read
+concurrency:
+  group: sonde
+  cancel-in-progress: true
 jobs:
   sonde:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
+        partie: [touche, reste]
+    name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p barre --features essai
-      - run: cargo build --release -p sonde
+      - name: Compiler
+        shell: pwsh
+        run: |
+          cargo build --release -p barre --features demarrer
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\barre.dll barre\demarrer.dll
+          cargo build --release -p sonde
+          if ($LASTEXITCODE) { exit 1 }
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
-          # Cette machine attend une réponse à l'accueil de Windows : le bureau n'est pas encore là.
-          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
           $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
           Set-ItemProperty $t EnableTransparency 1 -Type DWord
-          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Format-Table Id, Name, MainWindowTitle | Out-String
           Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
-          Start-Sleep 3
+          Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 12
-      - name: Regarder
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+          "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
+      - name: La touche Windows, les raccourcis, un plantage
+        if: matrix.partie == 'touche'
+        timeout-minutes: 5
         shell: pwsh
         run: |
-          target\release\sonde.exe "$pwd\target\release\barre.dll"
-          "code $LASTEXITCODE"
-          "--- arbre de la barre"
-          Get-Content C:\Users\Public\glassdesk-arbre.txt -Encoding UTF8 -TotalCount 600
-          Start-Sleep 2
-          "--- après la fermeture de la sonde"
-          Get-Process explorer | Format-Table Id, StartTime, Responding | Out-String
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe touche
+      - name: Un jeu
+        if: matrix.partie == 'touche' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe jeu
+      - name: Une fenêtre d'administrateur
+        if: matrix.partie == 'touche' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe admin
+      - name: Le bouton Démarrer
+        if: matrix.partie == 'touche' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe bouton "$pwd\barre\demarrer.dll"
+      - name: Le verre
+        if: matrix.partie == 'reste'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          # De quoi voir le flou : un dossier ouvert derrière.
+          Start-Process explorer C:\Windows; Start-Sleep 4
+          target\release\sonde.exe verre
+      - name: Applications, dernières utilisées, arrêt
+        if: matrix.partie == 'reste' && !cancelled()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe reste
+      - name: Applications épinglées de Windows
+        if: matrix.partie == 'reste' && !cancelled()
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          try { Export-StartLayout -Path "$env:TEMP\menu.json" -ErrorAction Stop; $j = Get-Content "$env:TEMP\menu.json" -Raw; "$($j.Length) caractères"; $j.Substring(0, [Math]::Min(1500, $j.Length)) } catch { "impossible : $_" }
+      - name: Météo
+        if: matrix.partie == 'reste' && !cancelled()
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $v = Invoke-RestMethod "https://geocoding-api.open-meteo.com/v1/search?name=Lyon&count=3&language=fr"
+          $v.results | Select-Object name, admin1, country, latitude, longitude | Format-Table | Out-String
+          $t = Measure-Command { $script:m = Invoke-RestMethod "https://api.open-meteo.com/v1/forecast?latitude=45.75&longitude=4.85&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1" }
+          "$([int]$t.TotalMilliseconds) ms : $($m.current | ConvertTo-Json -Compress) $($m.daily | ConvertTo-Json -Compress)"
+      - name: Photos
+        if: "!cancelled()"
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName; "photo $n"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }

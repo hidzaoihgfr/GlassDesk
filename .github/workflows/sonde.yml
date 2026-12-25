@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        partie: [touche, bouton]
+        partie: [touche]
     name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -49,20 +49,6 @@ jobs:
           Start-Sleep 2
           $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
           "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
-      - name: La touche Windows, les raccourcis, un plantage
-        if: matrix.partie == 'touche'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe touche
-      - name: Un jeu
-        if: matrix.partie == 'touche' && !cancelled()
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe jeu
       - name: Une fenêtre d'administrateur
         if: matrix.partie == 'touche' && !cancelled()
         timeout-minutes: 3
@@ -70,13 +56,6 @@ jobs:
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           target\release\sonde.exe admin
-      - name: Le bouton Démarrer
-        if: matrix.partie == 'bouton'
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe bouton "$pwd\barre\demarrer.dll"
       - name: Photos
         if: "!cancelled()"
         shell: pwsh

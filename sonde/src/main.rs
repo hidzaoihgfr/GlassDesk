@@ -15,6 +15,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Shutdown::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -230,11 +231,18 @@ fn admin() -> Result<()> {
     std::fs::copy(std::env::current_exe()?, "C:\\sonde\\sonde.exe")?;
     std::fs::write(log, "")?;
     let _ = Command::new("icacls").args(["C:\\sonde", "/grant", "*S-1-1-0:(OI)(CI)F", "/T"]).stdout(Stdio::null()).status();
-    // Une tâche planifiée « sans privilèges » : Windows la lance avec les droits ordinaires de la personne.
-    let task = format!("$a = New-ScheduledTaskAction -Execute 'C:\\sonde\\sonde.exe' -Argument 'guetteur --journal {log}'; $p = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName Sonde -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask Sonde");
-    let r = Command::new("powershell").args(["-NoProfile", "-Command", &task]).status();
-    info(&format!("tâche : {r:?}"));
-    {
+    // Le même programme, ramené au niveau d'une application ordinaire : c'est ce niveau que Windows compare.
+    unsafe {
+        let mut t = HANDLE::default();
+        DuplicateTokenEx(my_token()?, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut t)?;
+        let mut sid = PSID::default();
+        AllocateAndInitializeSid(&SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 16] }, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
+        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+        SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
+        let mut line = wide(&format!("C:\\sonde\\sonde.exe guetteur --journal {log}"));
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
         let read = || std::fs::read_to_string(log).unwrap_or_default();
         let t = until(9000, || read().contains("PRÊT"));
         info(&format!("GlassDesk ordinaire lancé en {t:?} ms : {}", read().lines().find(|l| l.starts_with("NIVEAU")).unwrap_or("rien")));
@@ -260,7 +268,7 @@ fn admin() -> Result<()> {
         tidy();
         let _ = up.kill();
         read().lines().for_each(|l| println!("        | {l}"));
-        let _ = Command::new("powershell").args(["-NoProfile", "-Command", "Stop-ScheduledTask Sonde; Unregister-ScheduledTask Sonde -Confirm:$false"]).status();
+        let _ = TerminateProcess(pi.hProcess, 0);
     }
     pause(500);
     Ok(())

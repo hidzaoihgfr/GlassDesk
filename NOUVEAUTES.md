@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 0.5.0 | 2026-12-25
+- Un menu Démarrer en verre, à la place de celui de Windows : touche Windows ou bouton Démarrer, sur l'écran où vous êtes.
+- Tapez directement le nom d'une application, puis Entrée.
+- Vos épinglées sont déjà là. Elles se rangent à la souris, et un clic droit en ajoute ou en retire.
+- Dernières utilisées, musique, heure, météo de votre ville, veille, redémarrer et éteindre.
+- Pendant un jeu, il ne touche à rien. Pour revenir au menu de Windows, éteignez-le dans les options de la barre.
+
 ## 0.4.1 | 2026-12-25
 - Les deux bulles de droite apparaissent sur toutes les versions de Windows 11.
 - L'avancée du morceau et le volume glissent au lieu de sauter, le son aussi.

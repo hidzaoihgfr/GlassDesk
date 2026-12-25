@@ -1,7 +1,7 @@
 //! Le menu Démarrer : de vraies touches, de vrais clics, et celui de Windows qui doit rester à sa place.
 use super::musique::Fake;
 use super::*;
-use crate::menu::{Stage, AROUND, GAP, SIZE};
+use crate::menu::{AROUND, GAP, SIZE};
 use crate::win::menu::{stock, FREEZE, SEEN};
 use crate::win::touche::WATCHING;
 use windows::core::BOOL;
@@ -241,6 +241,27 @@ fn finish(h: isize) {
     }
 }
 
+/// Avec plusieurs écrans, il s'ouvre sur celui de la souris.
+pub fn follows(screens: &[(String, [f32; 4])]) {
+    until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
+    for (i, (name, [x, y, w, h])) in screens.iter().enumerate() {
+        unsafe {
+            let _ = SetCursorPos((x + w / 2.0) as i32, (y + 300.0) as i32);
+        }
+        pause(300);
+        let up = open();
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(window(), &mut r);
+        }
+        let inside = r.left >= *x as i32 && r.right <= (x + w) as i32 && r.top >= *y as i32 && r.bottom <= (y + h) as i32;
+        check(up && inside && !theirs(), &format!("souris sur « {name} » : le menu Démarrer s'y ouvre, de {} à {}", r.left, r.right));
+        photo(&format!("3{i}-menu-sur-{}", if i == 0 { "le-premier" } else { "le-deuxieme" }));
+        keys("esc");
+        pause(400);
+    }
+}
+
 pub fn run() -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     tidy();
@@ -298,16 +319,13 @@ pub fn run() -> Result<()> {
         keys("win");
         // Aussitôt après la touche, sans attendre que le menu soit là.
         write("note");
-        pause(200);
-        got += state().split("toutes").next().unwrap_or_default().matches(|c: char| "note".contains(c)).count().min(99) as u32;
-        got = if state().starts_with("recherche=note ") { got } else { got.saturating_sub(100) };
+        pause(250);
+        got += state().starts_with("recherche=note ") as u32;
         keys("esc");
         soon(700, || !ours());
         pause(80);
     }
-    let whole = state();
-    check(got > 0 && whole.starts_with("recherche=note "), &format!("tapé aussitôt après la touche, rien ne se perd : {whole}"));
-    let before = front();
+    check(got == 5, &format!("tapé aussitôt après la touche, rien ne se perd : {got} fois sur 5"));
     open();
     write("notep");
     pause(500);
@@ -326,10 +344,8 @@ pub fn run() -> Result<()> {
     keys("esc");
     pause(400);
     check(describe(front()).to_lowercase().contains("notepad"), &format!("Échap rend la main à la fenêtre d'avant : {}", describe(front())));
-    write("abc");
     kill(&["notepad.exe", "Notepad.exe"]);
     pause(600);
-    let _ = before;
 
     println!("--- les clics à côté");
     open();
@@ -360,12 +376,6 @@ pub fn run() -> Result<()> {
     keys("win+d");
     pause(700);
     check(!ours() && !theirs(), &format!("win+d : devant, {}", describe(front())));
-    keys("win+maj+s");
-    let t = until(5, || shown().iter().any(|s| s.to_lowercase().contains("snipping") || s.contains("PickerHost") || s.to_lowercase().contains("screenclip")));
-    info(&format!("win+maj+s : {t:?}"));
-    keys("esc");
-    kill(&["PickerHost.exe", "SnippingTool.exe", "ScreenClippingHost.exe"]);
-    pause(600);
     // Une touche Windows dont le relâchement n'est jamais vu, comme après Windows + L.
     key(VK_LWIN, false);
     pause(20);
@@ -411,11 +421,17 @@ pub fn run() -> Result<()> {
     pause(350);
     go(at(300.0, 330.0).0, at(300.0, 330.0).1);
     let all = state().contains("toutes=true");
+    SEEN.lock().2.clear();
     for _ in 0..6 {
         button(MOUSEEVENTF_WHEEL, -120);
         pause(60);
     }
-    pause(700);
+    pause(500);
+    let frames = std::mem::take(&mut SEEN.lock().2);
+    let (n, mean) = (frames.len().max(1), frames.iter().map(|f| f.1).sum::<f32>() / frames.len().max(1) as f32);
+    let span = frames.first().zip(frames.last()).map_or(0.0, |(a, b)| (b.0 - a.0).as_secs_f32());
+    info(&format!("pendant le défilement : {n} images en {span:.2} s, {mean:.1} ms chacune"));
+    pause(200);
     photo("67-toutes");
     check(all && !state().contains("liste=0 "), &format!("la liste complète défile à la molette : {}", state()));
     keys("esc");
@@ -564,6 +580,15 @@ pub fn run() -> Result<()> {
     pause(500);
     check(t.is_some() && open(), &format!("rallumé, le nôtre revient en {t:?}"));
     tidy();
+    // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
+    let had = shown();
+    keys("win+maj+s");
+    let t = until(6, || shown().iter().any(|s| !had.contains(s)));
+    let new: Vec<String> = shown().into_iter().filter(|s| !had.contains(s)).collect();
+    check(t.is_some() && !ours() && !theirs(), &format!("win+maj+s marche comme avant : {new:?}"));
+    keys("esc");
+    kill(&["PickerHost.exe", "SnippingTool.exe", "ScreenClippingHost.exe", "CredentialUIBroker.exe"]);
+    pause(900);
     desk.close();
     pause(700);
     keys("win");
@@ -591,6 +616,5 @@ pub fn run() -> Result<()> {
         check(t.is_some(), &format!("le bouton aussi, en {t:?} ms"));
         tidy();
     }
-    let _ = (Stage::default(), HWND::default());
     Ok(())
 }

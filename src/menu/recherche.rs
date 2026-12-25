@@ -68,6 +68,21 @@ pub fn rank(name: &str, typed: &str) -> Option<u32> {
     None
 }
 
+/// Le nom du programme, tiré de son nom pour Windows : « cmd » pour l'invite de commandes, quelle que soit la langue.
+pub fn program(id: &str) -> String {
+    let last = id.rsplit(['\\', '/']).next().unwrap_or(id);
+    let stem = match last.to_lowercase().strip_suffix(".exe") {
+        Some(s) => s.to_string(),
+        // « Microsoft.WindowsNotepad_8wekyb3d8bbwe!App » : ce qui compte est entre le point et le trait bas.
+        None => last.split(['!', '_']).next().unwrap_or(last).rsplit('.').next().unwrap_or(last).to_string(),
+    };
+    plain(&stem)
+}
+/// Par le nom affiché d'abord, sinon par celui du programme.
+pub fn rank_both(name: &str, program: &str, typed: &str) -> Option<u32> {
+    rank(name, typed).or_else(|| rank(program, typed).filter(|r| *r < 5 && typed.len() > 2).map(|r| r + 6))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +113,16 @@ mod tests {
         assert_eq!(best("dscord", &ALL), ["Discord"]);
         assert_eq!(best("calcultrice", &ALL), ["Calculatrice"]);
         assert!(best("zzz", &ALL).is_empty());
+    }
+
+    #[test]
+    fn knows_the_program_behind_the_name() {
+        let ids = ["{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Chrome", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"];
+        assert_eq!(ids.map(program), ["cmd", "windowsnotepad", "chrome", "immersivecontrolpanel"]);
+        let ask = |name: &str, id: &str, t: &str| rank_both(&plain(name), &program(id), &plain(t));
+        assert!(ask("Invite de commandes", ids[0], "cmd").is_some() && ask("Bloc-notes", ids[1], "notepad").is_some());
+        assert!(ask("Bloc-notes", ids[1], "bloc") < ask("Bloc-notes", ids[1], "notepad"));
+        assert!(ask("Paramètres", ids[3], "chrome").is_none());
     }
 
     #[test]

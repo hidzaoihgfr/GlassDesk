@@ -75,16 +75,17 @@ impl Door {
         Ok(Door { on, frame, all, button: RefCell::new(None), at: Cell::new((0.0, 0.0)), layout })
     }
 
-    /// Le bouton Démarrer de Windows : le seul à porter ce nom, sinon le premier de son genre.
+    /// Le bouton Démarrer de Windows : le seul à porter ce nom, quel que soit son genre, sinon le premier du genre habituel.
     fn find(&self) -> Option<FrameworkElement> {
         let known = self.button.try_borrow().ok().and_then(|b| b.clone());
         if let Some(b) = known.filter(|b| b.IsLoaded().unwrap_or(false)) {
             return Some(b);
         }
         let list = below(&self.frame.cast().ok()?, "TaskbarFrameRepeater", 2)?;
-        let all: Vec<FrameworkElement> = children(&list.cast().ok()?).into_iter().filter(|c| class(c) == "Taskbar.ExperienceToggleButton").filter_map(|c| c.cast().ok()).collect();
-        let named = all.iter().find(|b| AutomationProperties::GetAutomationId(*b).is_ok_and(|n| n == "StartButton"));
-        let new = named.or(all.first()).cloned();
+        let all: Vec<FrameworkElement> = children(&list.cast().ok()?).into_iter().filter_map(|c| c.cast().ok()).collect();
+        let is_named = |b: &FrameworkElement| AutomationProperties::GetAutomationId(b).is_ok_and(|n| n == "StartButton");
+        let is_usual = |b: &FrameworkElement| b.cast().is_ok_and(|b| class(&b) == "Taskbar.ExperienceToggleButton");
+        let new = all.iter().find(|b| is_named(b)).or_else(|| all.iter().find(|b| is_usual(b))).cloned();
         if let Ok(mut b) = self.button.try_borrow_mut() {
             *b = new.clone();
         }

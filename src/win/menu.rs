@@ -51,9 +51,9 @@ struct Board {
 }
 static BOARD: LazyLock<Board> = LazyLock::new(|| Board { stock: Mutex::default(), window: AtomicIsize::new(0) });
 
-/// Essais : ce qu'il montre, où il en est, et le temps de chaque ouverture en millisecondes.
+/// Essais : où il en est, le temps de chaque ouverture en millisecondes, et pour chaque image, quand et en combien de temps.
 #[cfg(feature = "essai")]
-pub static SEEN: Mutex<(String, Vec<f32>)> = Mutex::new((String::new(), vec![]));
+pub static SEEN: Mutex<(String, Vec<f32>, Vec<(Instant, f32)>)> = Mutex::new((String::new(), vec![], vec![]));
 #[cfg(feature = "essai")]
 pub fn stock() -> Stock {
     BOARD.stock.lock().clone()
@@ -217,8 +217,9 @@ fn spot() -> Spot {
         let _ = GetMonitorInfoW(m, &mut i);
         let (mut dx, mut dy) = (96, 96);
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        // Rien n'est réservé à la barre : elle se cache peut-être. Seul l'explorateur le sait.
         let mut bar = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() };
-        let hides = SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE != 0;
+        let hides = i.rcWork == i.rcMonitor && SHAppBarMessage(ABM_GETSTATE, &mut bar) as u32 & ABS_AUTOHIDE != 0;
         let left = number(w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"), w!("TaskbarAl")) == Some(0);
         place(i.rcMonitor, i.rcWork, dx as f32 / 96.0, hides, left)
     }
@@ -325,6 +326,7 @@ struct Face {
     birth: Instant,
     /// La fenêtre qui était devant.
     before: isize,
+    opened: Instant,
     closed: Option<Instant>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
     warm: Option<Instant>,
@@ -349,6 +351,7 @@ impl Face {
             next: None,
             birth: Instant::now(),
             before: 0,
+            opened: Instant::now(),
             closed: None,
             warm: None,
             work,
@@ -408,6 +411,7 @@ impl Face {
     fn open(&mut self) {
         if let Phase::Closing(..) = self.phase {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
+            self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
             self.next = Some(Instant::now());
             front(self.h);
@@ -433,7 +437,7 @@ impl Face {
         self.menu.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         let glass = t.elapsed() - keys;
         self.events.clear();
-        // La souris est peut-être déjà au-dessus.
+        self.opened = Instant::now();
         self.phase = Phase::Opening(Instant::now() - Duration::from_millis(12));
         self.draw();
         #[cfg(feature = "essai")]
@@ -563,6 +567,14 @@ impl Face {
 
     fn draw(&mut self) {
         self.next = None;
+        // Sans les touches, un menu ne sert à rien, et ne saurait pas quand se fermer.
+        if self.is_seen() && unsafe { GetForegroundWindow() } != self.h {
+            if self.opened.elapsed() > Duration::from_millis(400) {
+                self.close(false, false);
+            } else {
+                front(self.h);
+            }
+        }
         let part = |t: Instant, all: Duration| (t.elapsed().as_secs_f32() / all.as_secs_f32()).min(1.0);
         match self.phase {
             // Rien à montrer : c'est la préparation des images.
@@ -574,6 +586,8 @@ impl Face {
                 if self.phase == Phase::Opening(t) {
                     if k >= 1.0 {
                         self.phase = Phase::Open;
+                        #[cfg(feature = "essai")]
+                        println!("        entièrement ouvert {:.0?} après, en {} images", self.opened.elapsed(), std::mem::take(&mut SEEN.lock().2).len());
                     }
                     self.next = Some(Instant::now());
                 }
@@ -601,9 +615,13 @@ impl Face {
 
     fn draw_at(&mut self, shown: f32) {
         let Some(s) = self.spot else { return };
+        #[cfg(feature = "essai")]
+        let first = Instant::now();
         if let Some(c) = &self.canvas {
             c.wait();
         }
+        #[cfg(feature = "essai")]
+        let begun = Instant::now();
         let size = vec2((s.place.right - s.place.left) as f32, (s.place.bottom - s.place.top) as f32) / s.scale;
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), time: Some(self.birth.elapsed().as_secs_f64()), focused: true, events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(s.scale);
@@ -615,6 +633,8 @@ impl Face {
         };
         let wait = out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         let shapes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        #[cfg(feature = "essai")]
+        let ready = Instant::now();
         let r = self.canvas.as_mut().map(|c| c.paint(&shapes, &out.textures_delta, out.pixels_per_point));
         if let Some(Err(e)) = r {
             return self.lost(e);
@@ -623,7 +643,14 @@ impl Face {
             self.next = Some(Instant::now() + wait);
         }
         #[cfg(feature = "essai")]
-        (SEEN.lock().0 = self.menu.describe());
+        {
+            let mut s = SEEN.lock();
+            s.0 = self.menu.describe();
+            s.2.push((begun, begun.elapsed().as_secs_f32() * 1000.0));
+            if first.elapsed() > Duration::from_millis(90) {
+                println!("        image lente, à {shown:.2} : attente {:.0?}, préparation {:.0?}, dessin {:.0?}", begun - first, ready - begun, ready.elapsed());
+            }
+        }
         acts.into_iter().for_each(|a| self.act(a));
     }
 

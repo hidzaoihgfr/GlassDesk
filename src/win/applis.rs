@@ -5,6 +5,7 @@ use crate::menu::{recherche::plain, App};
 use anyhow::{bail, Context, Result};
 use eframe::egui::{Color32, ColorImage};
 use std::os::windows::process::CommandExt;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -24,7 +25,7 @@ pub struct Found {
 }
 impl Found {
     pub fn app(&self) -> App {
-        App { id: self.id.clone(), name: self.name.clone(), plain: plain(&self.name), icon: None }
+        App::new(self.id.clone(), self.name.clone(), None)
     }
 
     /// Son image, telle que Windows la montre.
@@ -148,12 +149,12 @@ pub fn pinned(all: &[App]) -> Result<Vec<String>> {
     let _ = std::fs::create_dir_all(crate::config::store());
     let _ = std::fs::remove_file(&file);
     let ask = format!("Export-StartLayout -Path '{}'", file.display().to_string().replace('\'', "''"));
-    let mut p = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).creation_flags(0x0800_0000).spawn()?;
+    let mut p = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn()?;
     let start = Instant::now();
     while p.try_wait()?.is_none() {
         if start.elapsed() > Duration::from_secs(45) {
             let _ = p.kill();
-            bail!("Windows ne donne pas ses épinglées");
+            bail!("Windows met trop de temps à donner ses épinglées");
         }
         std::thread::sleep(Duration::from_millis(100));
     }

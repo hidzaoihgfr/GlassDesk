@@ -496,6 +496,7 @@ fn screens() -> Result<()> {
         let (bar, above) = bar_of(&a, class);
         check(apart(bar, above) < 30.0, &format!("{name} écran, on voit à travers la barre : {bar:.0?}, au-dessus {above:.0?}"));
     }
+    menu::follows(&all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
 
     // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
     shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));

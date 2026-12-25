@@ -45,8 +45,6 @@ jobs:
         shell: pwsh
         run: |
           while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
-      - name: Essais du code
-        run: cargo test --release --features essai -- --nocapture
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
@@ -83,3 +81,15 @@ jobs:
             $n = $_.BaseName; "photo $n"
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
           }
+  code:
+    name: code
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: version
+      - run: cargo test --release --features essai -- --nocapture
+      - run: cargo test --release -p barre

@@ -35,8 +35,9 @@ pub struct App {
     /// Son nom pour Windows : de quoi l'ouvrir.
     pub id: String,
     pub name: String,
-    /// Le nom tel qu'on le cherche : voir `recherche::plain`.
+    /// Le nom tel qu'on le cherche, et celui du programme : voir `recherche`.
     pub plain: String,
+    pub program: String,
     pub icon: Option<Arc<ColorImage>>,
 }
 
@@ -71,6 +72,11 @@ pub struct Stock {
 pub struct Towns {
     pub asked: String,
     pub found: Option<Vec<(City, String)>>,
+}
+impl App {
+    pub fn new(id: String, name: String, icon: Option<Arc<ColorImage>>) -> App {
+        App { plain: recherche::plain(&name), program: recherche::program(&id), id, name, icon }
+    }
 }
 impl Stock {
     fn app(&self, id: &str) -> Option<&App> {
@@ -259,7 +265,7 @@ impl Menu {
     fn found(&self, stock: &Stock) -> Vec<usize> {
         let typed = recherche::plain(&self.query);
         let used = |id: &str| stock.recent.iter().position(|r| r.0 == id).unwrap_or(99);
-        let mut v: Vec<(u32, usize, usize, usize)> = stock.apps.iter().enumerate().filter_map(|(i, a)| recherche::rank(&a.plain, &typed).map(|r| (r, used(&a.id), a.plain.len(), i))).collect();
+        let mut v: Vec<(u32, usize, usize, usize)> = stock.apps.iter().enumerate().filter_map(|(i, a)| recherche::rank_both(&a.plain, &a.program, &typed).map(|r| (r, used(&a.id), a.plain.len(), i))).collect();
         v.sort();
         v.into_iter().map(|t| t.3).collect()
     }
@@ -271,6 +277,12 @@ impl Menu {
         let grow = 1.0 - (1.0 - shown).powi(3);
         ui.set_opacity(shown.powf(0.8));
         let r = Rect::from_min_size(window.min + vec2(self.stage.left, self.stage.top) + self.stage.from * (1.0 - grow), SIZE);
+        // La touche Tab ferait choisir un bouton à egui, qu'Entrée presserait ensuite : ici, seul le menu lit le clavier.
+        ui.ctx().memory_mut(|m| {
+            if let Some(f) = m.focused() {
+                m.surrender_focus(f);
+            }
+        });
         self.keys(ui, stock, &mut acts);
 
         // Le halo suit la souris, et s'éteint quand elle s'en va.
@@ -476,6 +488,11 @@ impl Menu {
                 order.insert(d.to, a);
             }
         }
+        // Tenue près d'un bord, elle fait défiler les rangées cachées.
+        if let (Some(p), true) = (pointer, self.drag.is_some()) {
+            let past = (p.y - area.bottom() + 26.0).clamp(0.0, 40.0) - (area.top() + 26.0 - p.y).clamp(0.0, 40.0);
+            self.pins.to += past * 14.0 * ui.input(|i| i.stable_dt).min(0.05);
+        }
         let height = order.len().div_ceil(6) as f32 * CELL.y;
         self.pins.roll(ui, area, height, Self::wheel(ui));
         self.pins.mark(ui, area, height);
@@ -538,7 +555,13 @@ impl Menu {
     fn cell(&mut self, ui: &Ui, a: &App, c: Rect, k: f32) {
         tile(ui, c.shrink2(vec2(2.0, 1.0)), 15.0, k);
         self.draw_icon(ui, a, pos2(c.center().x, c.top() + 35.0), 40.0 * (1.0 + 0.17 * k));
-        put(ui, pos2(c.center().x, c.top() + 72.0), Align2::CENTER_CENTER, &a.name, 12.6, false, TEXT, CELL.x - 10.0);
+        let g = line(ui, &a.name, 12.6, false, TEXT, CELL.x - 8.0);
+        // Un nom trop long se lit en entier sous la souris.
+        if g.elided && k > 0.0 && self.drag.is_none() {
+            self.hint(ui, pos2(c.center().x, c.top() + 6.0), &a.name, k);
+        }
+        let r = Align2::CENTER_CENTER.anchor_size(pos2(c.center().x, c.top() + 72.0), g.size());
+        ui.painter().galley(r.min, g, TEXT);
     }
 
     fn recent(&mut self, ui: &mut Ui, r: Rect, stock: &Stock, now: &Now, acts: &mut Vec<Act>) {
@@ -868,5 +891,179 @@ impl Menu {
         self.plate(ui, window, b, round, 0.40);
         ui.painter().rect_filled(b, round, Color32::from_rgba_unmultiplied(20, 21, 25, 150));
         ui.painter().add(verre::rim(b, round, 1.35));
+    }
+}
+
+/// Le menu sans fenêtre : des gestes, et ce qu'il demande.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Modifiers, PointerButton, RawInput};
+
+    struct Play {
+        ctx: Context,
+        menu: Menu,
+        stock: Stock,
+        time: f64,
+    }
+    impl Play {
+        fn new() -> Play {
+            let ctx = Context::default();
+            crate::ui::style(&ctx);
+            let names = ["Bloc-notes", "Brave", "Calculatrice", "Discord", "Explorateur de fichiers", "OBS Studio", "Paramètres", "Steam"];
+            let apps: Vec<App> = names.iter().map(|n| App::new(n.to_string(), n.to_string(), None)).collect();
+            let stock = Stock { apps, pins: ["Discord", "Brave", "Steam", "Parti", "Paramètres"].map(String::from).to_vec(), sleep: true, ..Default::default() };
+            let mut p = Play { ctx, menu: Menu::default(), stock, time: 0.0 };
+            p.wait(3);
+            p
+        }
+        /// Une image, avec ces événements. Renvoie ce que le menu demande, sauf ce qu'il fait déjà lui-même.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<Act> {
+            self.time += 1.0 / 60.0;
+            let size = SIZE + vec2(2.0 * AROUND, AROUND + GAP);
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(self.time), events, focused: true, ..Default::default() };
+            let mut acts = vec![];
+            let (menu, stock) = (&mut self.menu, &self.stock);
+            let mut out = self.ctx.run_ui(raw, |ui| acts = menu.show(ui, stock, &Now { weekday: 5, month: 12, day: 25, ..Default::default() }, 1.0));
+            out.textures_delta.clear();
+            if let Some(Act::Pins(p)) = acts.last() {
+                self.stock.pins = p.clone();
+            }
+            acts
+        }
+        fn wait(&mut self, frames: usize) -> Vec<Act> {
+            (0..frames).flat_map(|_| self.frame(vec![])).collect()
+        }
+        fn write(&mut self, t: &str) -> Vec<Act> {
+            t.chars().flat_map(|c| self.frame(vec![Event::Text(c.to_string())])).collect()
+        }
+        fn key(&mut self, key: Key) -> Vec<Act> {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }])
+        }
+        fn button(&mut self, (x, y): (f32, f32), b: PointerButton, pressed: bool) -> Vec<Act> {
+            let pos = pos2(AROUND + x, AROUND + y);
+            self.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: b, pressed, modifiers: Modifiers::NONE }])
+        }
+        fn press(&mut self, at: (f32, f32), b: PointerButton) -> Vec<Act> {
+            self.frame(vec![Event::PointerMoved(pos2(AROUND + at.0, AROUND + at.1))]);
+            let mut v = self.button(at, b, true);
+            v.extend(self.button(at, b, false));
+            v.extend(self.wait(2));
+            v
+        }
+        fn click(&mut self, at: (f32, f32)) -> Vec<Act> {
+            self.press(at, PointerButton::Primary)
+        }
+        fn pins(&self) -> Vec<&str> {
+            self.stock.pins.iter().map(String::as_str).collect()
+        }
+    }
+    /// Le milieu de l'icône d'une épinglée.
+    fn pin(i: usize) -> (f32, f32) {
+        (70.0 + 100.0 * (i % 6) as f32, 160.0 + 91.0 * (i / 6) as f32)
+    }
+    fn open(n: &str) -> Vec<Act> {
+        vec![Act::Open(n.into(), false)]
+    }
+
+    #[test]
+    fn opens_what_is_typed() {
+        let mut p = Play::new();
+        assert!(p.write("disc").is_empty());
+        assert_eq!(p.key(Key::Enter), open("Discord"));
+        // Les flèches descendent dans les réponses, et effacer revient aux épinglées.
+        p.menu.reset();
+        p.write("st");
+        p.key(Key::ArrowDown);
+        assert_eq!(p.key(Key::Enter), open("OBS Studio"));
+        (0..4).for_each(|_| drop(p.key(Key::Backspace)));
+        assert!(p.menu.query.is_empty());
+        assert_eq!(p.click(pin(1)), open("Brave"));
+        // Rien ne répond à ce nom : Entrée ne fait rien, Échap ferme.
+        p.write("zzz");
+        assert!(p.key(Key::Enter).is_empty());
+        assert_eq!(p.key(Key::Escape), [Act::Close]);
+    }
+
+    #[test]
+    fn walks_through_the_grid_and_the_list() {
+        let mut p = Play::new();
+        p.key(Key::ArrowRight);
+        p.key(Key::ArrowRight);
+        assert_eq!(p.key(Key::Enter), open("Brave"));
+        p.key(Key::Tab);
+        assert!(p.menu.all);
+        (0..3).for_each(|_| drop(p.key(Key::ArrowDown)));
+        assert_eq!(p.key(Key::Enter), open("Calculatrice"));
+    }
+
+    #[test]
+    fn moves_a_pin() {
+        let mut p = Play::new();
+        p.button(pin(0), PointerButton::Primary, true);
+        for i in 1..=20 {
+            let x = pin(0).0 + 10.0 * i as f32;
+            assert!(p.frame(vec![Event::PointerMoved(pos2(AROUND + x, AROUND + pin(0).1))]).is_empty());
+        }
+        let v = p.button(pin(2), PointerButton::Primary, false);
+        // Déplacer n'ouvre rien, et une application désinstallée garde sa place à la fin.
+        assert!(v.iter().all(|a| matches!(a, Act::Pins(_))) && !v.is_empty(), "{v:?}");
+        assert_eq!(p.pins(), ["Brave", "Steam", "Discord", "Paramètres", "Parti"]);
+        assert!(p.wait(5).is_empty());
+        assert_eq!(p.click(pin(0)), open("Brave"));
+    }
+
+    #[test]
+    fn pins_and_unpins() {
+        let mut p = Play::new();
+        p.press(pin(1), PointerButton::Secondary);
+        // Le premier choix est juste sous la souris.
+        assert!(matches!(&p.click((pin(1).0 + 40.0, pin(1).1 + 24.0))[..], [Act::Pins(_)]));
+        assert_eq!(p.pins(), ["Discord", "Steam", "Parti", "Paramètres"]);
+        p.write("brave");
+        p.press((200.0, 115.0), PointerButton::Secondary);
+        p.click((240.0, 139.0));
+        assert_eq!(p.pins().last(), Some(&"Brave"));
+        // Un clic à côté referme le choix, sans rien ouvrir.
+        p.press((200.0, 115.0), PointerButton::Secondary);
+        assert!(p.menu.context.is_some());
+        assert!(p.click((560.0, 400.0)).is_empty() && p.menu.context.is_none());
+        // En administrateur.
+        p.press((200.0, 115.0), PointerButton::Secondary);
+        assert_eq!(p.click((240.0, 175.0)), [Act::Open("Brave".into(), true)]);
+    }
+
+    #[test]
+    fn asks_before_turning_off() {
+        let mut p = Play::new();
+        let (off, restart, sleep) = ((603.0, 530.0), (561.0, 530.0), (519.0, 530.0));
+        let (no, yes) = ((640.0 - 306.0 + 78.0, 448.0), (640.0 - 306.0 + 206.0, 448.0));
+        assert!(p.click(off).is_empty() && p.menu.asking == Some(Power::Off));
+        assert!(p.click(no).is_empty() && p.menu.asking.is_none());
+        p.click(off);
+        assert_eq!(p.click(yes), [Act::Power(Power::Off)]);
+        p.click(restart);
+        assert!(p.key(Key::Escape).is_empty() && p.menu.asking.is_none());
+        p.click(restart);
+        assert_eq!(p.click(yes), [Act::Power(Power::Restart)]);
+        // La veille ne ferme rien : pas de question.
+        assert_eq!(p.click(sleep), [Act::Power(Power::Sleep)]);
+    }
+
+    #[test]
+    fn chooses_a_city() {
+        let mut p = Play::new();
+        assert!(p.click((200.0, 530.0)).is_empty() && p.menu.town);
+        assert_eq!(p.write("lyo"), [Act::Seek("ly".into()), Act::Seek("lyo".into())]);
+        assert!(p.key(Key::Enter).is_empty());
+        let c = City { name: "Lyon".into(), latitude: 45.7, longitude: 4.8 };
+        p.stock.towns = Some(Towns { asked: "lyo".into(), found: Some(vec![(c.clone(), "France".into())]) });
+        p.wait(1);
+        assert_eq!(p.key(Key::Enter), [Act::City(c)]);
+        assert!(!p.menu.town && p.menu.query.is_empty());
+        // Échap revient d'abord aux applications.
+        p.click((200.0, 530.0));
+        assert!(p.key(Key::Escape).is_empty() && !p.menu.town);
+        assert_eq!(p.key(Key::Escape), [Act::Close]);
     }
 }

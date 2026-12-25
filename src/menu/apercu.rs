@@ -18,7 +18,7 @@ pub fn run(what: &str) {
     let names = ["Discord", "Brave", "Spotify", "Steam", "Explorateur de fichiers", "Claude", "Pulse", "Écho", "GlassDesk", "MHUR Live", "Xbox", "OBS Studio", "Paramètres", "Photos", "Calculatrice", "Bloc-notes", "Microsoft Store", "Outil Capture"];
     let more = ["Adobe Photoshop 2026", "Alarmes et horloge", "Blender 5.0", "Caméra", "Cartes", "Clipchamp", "Courrier", "Enregistreur vocal", "Epic Games Launcher", "Firefox", "Git Bash", "Gestionnaire des tâches", "GIMP", "Lecteur multimédia", "LibreOffice", "Météo", "Microsoft Edge", "NVIDIA App", "Notepad++", "Paint", "PowerShell", "Rockstar Games", "Sécurité Windows", "Solitaire", "Terminal", "Visual Studio Code", "VLC media player", "WhatsApp", "Windows Update", "7-Zip File Manager"];
     let color = |i: image::RgbaImage| Arc::new(ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i));
-    let mut apps: Vec<App> = names.iter().chain(&more).map(|n| App { id: n.to_string(), name: n.to_string(), plain: recherche::plain(n), icon: read(&format!("{n}.png")).map(color) }).collect();
+    let mut apps: Vec<App> = names.iter().chain(&more).map(|n| App::new(n.to_string(), n.to_string(), read(&format!("{n}.png")).map(color))).collect();
     apps.sort_by(|a, b| a.plain.cmp(&b.plain));
     let now = 1_798_214_460;
     let stock = Stock {
@@ -102,6 +102,7 @@ impl eframe::App for Preview {
             }
             "meteo" if f == 2 => add(Event::PointerMoved(at(190.0, 530.0))),
             "roule" if f == 2 || f > 3 && f < 8 => add(if f == 2 { Event::PointerMoved(at(300.0, 300.0)) } else { Event::MouseWheel { unit: egui::MouseWheelUnit::Line, source: egui::MouseWheelSource::Wheel, delta: vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE } }),
+            "long" if f == 2 => add(Event::PointerMoved(at(470.0, 160.0))),
             "" | "clair" | "plein" | "plein2" | "sans-musique" | "sans-ville" | "ciels" if f == 2 => add(Event::PointerMoved(at(284.0, 252.0))),
             _ => {}
         }

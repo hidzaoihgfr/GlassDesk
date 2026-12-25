@@ -86,8 +86,8 @@ enum Word {
     Launched,
     /// Une autre fenêtre est passée devant.
     Away,
-    /// Les écrans ont changé.
-    Moved,
+    /// Les écrans ont changé, ou Alt + F4 : à refermer.
+    Shut,
     /// La souris, en pixels.
     Move(i32, i32),
     Button(PointerButton, bool, i32, i32),
@@ -140,8 +140,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         #[cfg(feature = "essai")]
         FREEZE => std::thread::sleep(Duration::from_millis(wp.0 as u64)),
         WM_ACTIVATE if wp.0 as u32 & 0xffff == WA_INACTIVE => put(Word::Away),
-        WM_CLOSE => put(Word::Away),
-        WM_DISPLAYCHANGE => put(Word::Moved),
+        WM_CLOSE | WM_DISPLAYCHANGE => put(Word::Shut),
         WM_DPICHANGED | WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
             if !FOLLOWED.replace(true) {
@@ -554,13 +553,13 @@ impl Face {
                     self.next.get_or_insert(Instant::now() + Duration::from_millis(400));
                 }
             }
+            // Déjà revenu devant : c'est une vieille nouvelle.
+            Word::Away if unsafe { GetForegroundWindow() } == self.h => {}
             Word::Away => match self.phase {
                 Phase::Leaving(_) => self.hide(),
                 _ => self.close(false, false),
             },
-            Word::Moved => {
-                self.close(false, false);
-            }
+            Word::Shut => self.close(true, false),
             Word::Launched => {}
             _ if !self.is_seen() => {}
             Word::Move(x, y) => self.tell(Event::PointerMoved(at(x, y))),

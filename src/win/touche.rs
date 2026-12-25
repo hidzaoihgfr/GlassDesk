@@ -73,11 +73,16 @@ pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
     unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
 }
 
+/// Le fil du menu travaille depuis trop longtemps. Les deux heures viennent d'une horloge grossière : `since` peut même être
+/// un peu plus tard que `now`.
+fn is_stuck(since: u32, now: u32) -> bool {
+    since != 0 && now.wrapping_sub(since) as i32 > 700
+}
+
 /// Confie une demande au menu. `false` : il ne peut pas répondre, elle reste à Windows.
 fn ask(what: usize) -> bool {
     unsafe {
-        let busy = BUSY.load(Relaxed);
-        if !READY.load(Relaxed) || busy != 0 && GetTickCount().wrapping_sub(busy) > 700 {
+        if !READY.load(Relaxed) || is_stuck(BUSY.load(Relaxed), GetTickCount()) {
             return false;
         }
         let n = ASKED.fetch_add(1, Relaxed) + 1;
@@ -243,5 +248,19 @@ impl Drop for Guard {
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_a_stuck_menu() {
+        // Il écoute, ou travaille depuis peu, y compris « depuis tout à l'heure plus un ».
+        assert!(!is_stuck(0, 5_000_000) && !is_stuck(1_001, 1_000) && !is_stuck(1_001, 1_001) && !is_stuck(1_001, 1_600));
+        assert!(is_stuck(1_001, 2_000));
+        // Cette horloge repart de zéro tous les quarante-neuf jours.
+        assert!(!is_stuck(u32::MAX, 100) && is_stuck(u32::MAX, 900));
     }
 }

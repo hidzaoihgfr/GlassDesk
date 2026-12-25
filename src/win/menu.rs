@@ -283,6 +283,42 @@ fn behind(r: RECT) -> egui::ColorImage {
     flou::blur(sw as usize, sh as usize, &px, ((5.0 * h as f32 / 626.0).round() as i32).clamp(4, 14))
 }
 
+/// Photographie d'avance, sur un fil à part : pendant ce temps, le menu peut déjà prendre les touches.
+struct Camera {
+    ask: Sender<(Spot, Instant)>,
+    got: Receiver<(Instant, egui::ColorImage)>,
+    /// La dernière photo demandée : de quel endroit, et quand.
+    wanted: Option<(Spot, Instant)>,
+}
+impl Camera {
+    fn new() -> Camera {
+        let ((ask, asked), (give, got)) = (channel::<(Spot, Instant)>(), channel());
+        std::thread::spawn(move || {
+            while let Ok((s, when)) = asked.recv() {
+                if give.send((when, behind(s.place))).is_err() {
+                    return;
+                }
+            }
+        });
+        Camera { ask, got, wanted: None }
+    }
+    fn shoot(&mut self, s: Spot) {
+        let now = Instant::now();
+        self.wanted = self.ask.send((s, now)).is_ok().then_some((s, now));
+    }
+    /// La photo de cet endroit, si elle vient d'être prise, ou si elle arrive.
+    fn take(&mut self, s: Spot) -> Option<egui::ColorImage> {
+        let (_, when) = self.wanted.take().filter(|(p, when)| *p == s && when.elapsed() < Duration::from_millis(600))?;
+        loop {
+            // Les précédentes n'ont pas servi : elles s'en vont.
+            let (t, i) = self.got.recv_timeout(Duration::from_millis(400)).ok()?;
+            if t == when {
+                return Some(i);
+            }
+        }
+    }
+}
+
 fn moment() -> Now {
     let t = unsafe { GetLocalTime() };
     Now { year: t.wYear as i32, month: t.wMonth as u32, day: t.wDay as u32, weekday: t.wDayOfWeek as u32, hour: t.wHour as u32, minute: t.wMinute as u32, unix: unix() }
@@ -372,8 +408,7 @@ struct Face {
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
     left: Option<Instant>,
-    /// Ce qu'il y a derrière, photographié dès que la touche s'est enfoncée, et quand.
-    early: Option<(Spot, egui::ColorImage, Instant)>,
+    camera: Camera,
     /// Un clic à refaire sur ce qu'il y a dessous, et depuis quand.
     passing: Option<(PointerButton, Instant)>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
@@ -404,7 +439,7 @@ impl Face {
             opened: Instant::now(),
             closed: None,
             left: None,
-            early: None,
+            camera: Camera::new(),
             passing: None,
             warm: None,
             work,
@@ -507,11 +542,9 @@ impl Face {
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
-            let early = self.early.take().filter(|(p, _, when)| *p == s && when.elapsed() < Duration::from_millis(600));
-            let back = early.map_or_else(|| behind(s.place), |e| e.1);
+            let back = self.camera.take(s).unwrap_or_else(|| behind(s.place));
             self.menu.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         }
-        self.early = None;
         let glass = t.elapsed() - keys;
         self.events.clear();
         self.opened = Instant::now();
@@ -586,8 +619,7 @@ impl Face {
             Word::Soon => {
                 // À peine fermé, il est encore sur la photo.
                 if self.phase == Phase::Hidden && self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(250)) {
-                    let s = spot();
-                    self.early = Some((s, behind(s.place), Instant::now()));
+                    self.camera.shoot(spot());
                 }
             }
             Word::News => {

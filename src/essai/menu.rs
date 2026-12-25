@@ -339,6 +339,8 @@ fn named(ids: &[String]) -> Vec<String> {
 /// `part` : « gestes » ou « secours », pour les essayer en même temps sur deux machines. Sans rien, tout y passe.
 pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // Une de ces machines ouvre toute seule cette fenêtre, qui prend les touches de l'essai.
+    kill(&["wsl.exe"]);
     tidy();
     // Ce que fait cette machine, sans GlassDesk.
     keys("win");
@@ -375,7 +377,11 @@ fn gestures(shared: &Shared, start: Instant) {
     let (mut mine, mut wrong, mut shut) = (0, 0, 0);
     for i in 0..6 {
         keys("win");
-        mine += soon(1500, ours).is_some() as u32;
+        let up = soon(1500, ours).is_some();
+        mine += up as u32;
+        if !up {
+            info(&format!("à la pression {i}, devant : {} ; {}", describe(front()), state()));
+        }
         for _ in 0..5 {
             wrong += theirs() as u32;
             pause(50);
@@ -401,7 +407,11 @@ fn gestures(shared: &Shared, start: Instant) {
         keys("win");
         // Aussitôt après la touche, sans attendre que le menu soit là.
         write("note");
-        got += is("recherche=note ") as u32;
+        let whole = is("recherche=note ");
+        got += whole as u32;
+        if !whole {
+            info(&format!("reçu : {} ; devant : {}", state(), describe(front())));
+        }
         keys("esc");
         soon(700, || !ours());
         pause(150);
@@ -547,9 +557,19 @@ fn gestures(shared: &Shared, start: Instant) {
 /// La musique, la météo, l'arrêt, le bouton, puis tout ce qui peut mal tourner.
 fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
-    let f = Fake::new()?;
+    let mut f = Fake::new()?;
     f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-    let t = until(8, || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some()));
+    let there = || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some());
+    let mut t = until(8, there);
+    if t.is_none() {
+        // Une machine toute neuve n'a pas toujours fini de préparer cette partie de Windows.
+        let known = Fake::known();
+        info(&format!("lecteurs que Windows connaît : {known:?}"));
+        check(known.is_empty(), "si Windows connaît le lecteur, le menu aussi");
+        f = Fake::new()?;
+        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+        t = until(8, there);
+    }
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));

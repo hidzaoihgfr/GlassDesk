@@ -63,6 +63,8 @@ pub struct Stock {
     /// Le nom de la ville choisie, et le temps qu'il y fait.
     pub city: Option<String>,
     pub weather: Option<Weather>,
+    /// Internet n'a pas répondu, la dernière fois.
+    pub offline: bool,
     pub towns: Option<Towns>,
     /// Ce PC sait se mettre en veille.
     pub sleep: bool,
@@ -746,6 +748,7 @@ impl Menu {
         let w = match (&stock.city, stock.weather) {
             (_, Some(w)) => Some((w.sky, w.day, format!("{}°", w.degrees))),
             (None, None) => Some((meteo::Sky::Few, true, "Ma ville".to_string())),
+            (Some(_), None) if stock.offline => Some((meteo::Sky::Cloud, true, "–".to_string())),
             _ => None,
         };
         if let Some((sky, day, t)) = w {
@@ -756,8 +759,9 @@ impl Menu {
             tile(ui, c, 12.0, k * 0.8);
             dessins::sky(ui.painter(), Rect::from_min_size(pos2(x, y - 13.0), vec2(33.0, 33.0)), sky, day);
             ui.painter().galley(pos2(x + 40.0, y - g.size().y / 2.0), g, TEXT);
-            if let (Some(city), Some(w), true) = (&stock.city, stock.weather, k > 0.0 && !self.town) {
-                self.hint(ui, pos2(c.center().x, f.top() - 9.0), &format!("{city} : {}, de {}° à {}°", w.words, w.low, w.high), k);
+            if let (Some(city), false) = (&stock.city, self.town) {
+                let t = stock.weather.map_or("Internet ne répond pas".into(), |w| format!("{city} : {}, de {}° à {}°", w.words, w.low, w.high));
+                self.hint(ui, pos2(c.center().x, f.top() - 9.0), &t, k);
             }
             if resp.clicked() {
                 (self.town, self.picked, self.list) = (!self.town, None, Slide::default());

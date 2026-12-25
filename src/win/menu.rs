@@ -964,6 +964,7 @@ enum Sky {
 
 fn keep_sky(shared: Arc<Shared>, asked: Receiver<Sky>) {
     let mut last: Option<(meteo::City, Instant)> = None;
+    let mut told = false;
     while let Ok(mut what) = asked.recv() {
         // Le nom d'une ville se tape vite : seule la dernière demande compte.
         while let Ok(w) = asked.try_recv() {
@@ -986,10 +987,14 @@ fn keep_sky(shared: Arc<Shared>, asked: Receiver<Sky>) {
                 match reseau::get(&meteo::address(&c), 200_000).map(|b| meteo::read(&b)) {
                     Ok(Some(w)) => {
                         last = Some((c, Instant::now()));
-                        change(|s| s.weather = Some(w));
+                        change(|s| (s.weather, s.offline) = (Some(w), false));
                     }
-                    Ok(None) => crate::journal!("météo : réponse illisible"),
-                    Err(e) => crate::journal!("météo : {e:#}"),
+                    r => {
+                        if !std::mem::replace(&mut told, true) {
+                            crate::journal!("météo : {}", r.err().map_or("réponse illisible".into(), |e| format!("{e:#}")));
+                        }
+                        change(|s| s.offline = true);
+                    }
                 }
             }
         }

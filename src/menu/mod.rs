@@ -466,7 +466,7 @@ impl Menu {
 
     /// Les molettes tournées depuis la dernière image, en points.
     fn wheel(ui: &Ui) -> f32 {
-        ui.input(|i| i.events.iter().map(|e| if let Event::MouseWheel { unit, delta, .. } = e { if *unit == egui::MouseWheelUnit::Point { delta.y } else { delta.y * 62.0 } } else { 0.0 }).sum())
+        ui.input(|i| i.events.iter().map(|e| if let Event::MouseWheel { unit, delta, .. } = e { if *unit == egui::MouseWheelUnit::Point { delta.y } else { delta.y * 105.0 } } else { 0.0 }).sum())
     }
 
     fn pinned(&mut self, ui: &mut Ui, r: Rect, stock: &Stock, acts: &mut Vec<Act>) {

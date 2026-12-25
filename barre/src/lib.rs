@@ -8,6 +8,8 @@
 
 mod groupe;
 mod ilot;
+mod musique;
+mod plan;
 mod verre;
 #[allow(warnings)]
 mod liens {
@@ -36,6 +38,12 @@ const SET: u32 = WM_APP + 1;
 const GONE: u32 = WM_APP + 2;
 /// Une version plus récente de cette bibliothèque va prendre la place : Windows n'en accepte qu'une à la fois.
 const LEAVE: u32 = WM_APP + 3;
+/// Le volume vient de changer, de 0 à 100 : à montrer un instant.
+const VOLUME: u32 = WM_APP + 4;
+/// Les minuteries : morceaux en attente, avancée de la musique, et volume à effacer.
+const WAIT: usize = 1;
+const BEAT: usize = 2;
+const HUSH: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
 struct State {
@@ -43,7 +51,7 @@ struct State {
     look: u8,
     /// Voile noir, de 0 (rien) à 255.
     veil: u8,
-    /// 1 : les icônes grossissent sous la souris. 2 : du verre à droite aussi.
+    /// 1 : les icônes grossissent sous la souris. 2 : du verre à droite aussi. 4 : la musique à gauche.
     options: u8,
     owner: u32,
 }
@@ -211,7 +219,7 @@ impl Piece {
             Some(i)
         });
         if let Some(i) = i {
-            i.set(Wish { veil: s.veil as f32 / 255.0, grow: s.options & 1 != 0, side: s.options & 2 != 0 });
+            i.set(Wish { veil: s.veil as f32 / 255.0, grow: s.options & 1 != 0, side: s.options & 2 != 0, music: s.options & 4 != 0 });
         }
     }
 }
@@ -223,6 +231,12 @@ pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
     if let Some(i) = i {
         f(&i);
     }
+}
+
+/// Tous les îlots de ce fil, un par écran.
+fn each_island(f: impl Fn(&Island)) {
+    let all: Vec<u64> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.iter().filter(|(_, p)| p.kind == Kind::Fill).map(|(k, _)| *k).collect()).unwrap_or_default());
+    all.into_iter().for_each(|k| with_island(k, &f));
 }
 
 /// Ce morceau est-il à habiller ? `None` : trop tôt pour le dire, Windows n'a pas fini de le construire.
@@ -335,6 +349,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 *s = PLAIN;
                 drop(s);
                 apply_here();
+                musique::forget();
             }
             LRESULT(0)
         }
@@ -354,11 +369,39 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = DestroyWindow(hwnd);
             LRESULT(1)
         }
+        WM_COPYDATA => {
+            let ok = lp.0 != 0 && musique::receive(wp.0 as isize, &*(lp.0 as *const COPYDATASTRUCT));
+            if ok {
+                each_island(|i| i.sing());
+                if musique::is_playing() {
+                    SetTimer(Some(hwnd), BEAT, 1000, None);
+                } else {
+                    let _ = KillTimer(Some(hwnd), BEAT);
+                }
+            }
+            LRESULT(ok as isize)
+        }
+        VOLUME => {
+            musique::set_volume(Some(wp.0.min(100) as u8));
+            each_island(|i| i.music().iter().for_each(|m| m.beat()));
+            SetTimer(Some(hwnd), HUSH, 1400, None);
+            LRESULT(1)
+        }
+        WM_TIMER if wp.0 == HUSH => {
+            let _ = KillTimer(Some(hwnd), HUSH);
+            musique::set_volume(None);
+            each_island(|i| i.music().iter().for_each(|m| m.beat()));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == BEAT => {
+            each_island(|i| i.music().iter().for_each(|m| m.beat()));
+            LRESULT(0)
+        }
         WM_TIMER => {
             adopt_waiting();
             let_go();
             if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.waiting.is_empty() && h.leaving.is_empty())) {
-                let _ = KillTimer(Some(hwnd), 1);
+                let _ = KillTimer(Some(hwnd), WAIT);
             }
             LRESULT(0)
         }
@@ -461,7 +504,7 @@ impl Watcher_Impl {
                 return;
             }
             Known::Leaving => {
-                let _ = unsafe { SetTimer(Some(window()), 1, 40, None) };
+                let _ = unsafe { SetTimer(Some(window()), WAIT, 40, None) };
                 return;
             }
         }
@@ -490,7 +533,7 @@ impl Watcher_Impl {
             })
         });
         if added {
-            let _ = unsafe { SetTimer(Some(window()), 1, 40, None) };
+            let _ = unsafe { SetTimer(Some(window()), WAIT, 40, None) };
         }
     }
 }

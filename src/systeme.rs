@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, ecrans, fond, veille, wide};
+    use crate::win::{barre, depot, ecrans, fond, musique, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -28,12 +28,13 @@ mod real {
         pub shared: Arc<Shared>,
         pub fond: fond::Engine,
         bar: Mutex<Option<barre::Keeper>>,
+        music: Mutex<Option<musique::Player>>,
         held: AtomicBool,
     }
 
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
-            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), held: AtomicBool::new(false), shared };
+            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), held: AtomicBool::new(false), shared };
             d.show();
             Arc::new(d)
         }
@@ -47,9 +48,13 @@ mod real {
             if let Some(b) = &*self.bar.lock() {
                 b.refresh();
             }
+            if let Some(m) = &*self.music.lock() {
+                m.refresh();
+            }
         }
         /// Rend le bureau à Windows, comme il était.
         pub fn close(&self) {
+            drop(self.music.lock().take());
             drop(self.bar.lock().take());
             self.fond.close();
         }

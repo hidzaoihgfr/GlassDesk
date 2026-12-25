@@ -9,6 +9,7 @@ mod essai;
 mod fonds;
 mod journal;
 mod maj;
+mod morceau;
 mod systeme;
 mod ui;
 mod verre;

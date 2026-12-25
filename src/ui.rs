@@ -243,7 +243,7 @@ fn picture(p: &egui::Painter, r: Rect, radius: impl Into<CornerRadius>, id: Text
 }
 
 /// Une barre des tâches en miniature.
-fn small_bar(p: &egui::Painter, r: Rect, radius: CornerRadius, look: Look, veil: u8, side: bool, clock: Option<&str>) {
+fn small_bar(p: &egui::Painter, r: Rect, radius: CornerRadius, look: Look, veil: u8, (side, music): (bool, bool), clock: Option<&str>) {
     let k = r.height() / 22.0;
     match look {
         Look::Plain => drop(p.rect_filled(r, radius, Color32::from_rgb(30, 31, 34))),
@@ -254,7 +254,7 @@ fn small_bar(p: &egui::Painter, r: Rect, radius: CornerRadius, look: Look, veil:
                 p.rect_filled(b, 6.0 * k, verre::white(0.13));
                 p.add(verre::rim(b, 6.0 * k, 1.7));
             };
-            // Le verre entoure les applications. À droite, une bulle pour les icônes et une autre pour l'heure.
+            // Le verre entoure les applications. À droite, une bulle pour les icônes et une autre pour l'heure ; à gauche, la musique.
             glass(Rect::from_center_size(r.center(), vec2(95.0 * k, 18.5 * k)));
             if side && clock.is_some() {
                 let b = |from: f32, wide: f32| Rect::from_center_size(pos2(r.right() - (from + wide / 2.0) * k, r.center().y), vec2(wide * k, 18.5 * k));
@@ -262,6 +262,22 @@ fn small_bar(p: &egui::Painter, r: Rect, radius: CornerRadius, look: Look, veil:
                 glass(b(37.5, 32.0));
                 for i in 0..3 {
                     p.circle_filled(pos2(r.right() - (44.5 + 9.0 * i as f32) * k, r.center().y), 2.0 * k, verre::white(0.75));
+                }
+            }
+            if music && clock.is_some() {
+                let b = Rect::from_center_size(pos2(r.left() + 31.0 * k, r.center().y), vec2(56.0 * k, 18.5 * k));
+                glass(b);
+                // La pochette, le titre et l'artiste, la pause, puis l'avancée du morceau.
+                for [x, y, w, h, round, light] in [
+                    [3.0, 2.5, 12.0, 12.0, 3.0, 0.62],
+                    [18.0, 4.8, 14.0, 2.0, 1.0, 0.85],
+                    [18.0, 9.0, 10.0, 1.7, 0.8, 0.45],
+                    [40.0, 5.0, 1.8, 6.5, 0.6, 0.95],
+                    [43.4, 5.0, 1.8, 6.5, 0.6, 0.95],
+                    [6.0, 15.9, 44.0, 1.0, 0.5, 0.25],
+                    [6.0, 15.9, 19.0, 1.0, 0.5, 0.95],
+                ] {
+                    p.rect_filled(Rect::from_min_size(b.min + vec2(x, y) * k, vec2(w, h) * k), round * k, verre::white(light));
                 }
             }
         }
@@ -504,9 +520,9 @@ impl<'a> App<'a> {
     fn one(&mut self, ui: &mut Ui, s: &Shown, view: Rect, foot: bool, many: bool) {
         let ctx = ui.ctx().clone();
         let image = self.view(&ctx, s);
-        let (look, veil, side) = {
+        let (look, veil, extra) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side)
+            (c.look, c.veil, (c.side, c.music))
         };
         let body = view.expand(9.0);
         let p = ui.painter().clone();
@@ -539,7 +555,7 @@ impl<'a> App<'a> {
             }
         }
         if s.bar {
-            small_bar(&p, bar, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, look, veil, side, Some(&system::clock()));
+            small_bar(&p, bar, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, look, veil, extra, Some(&system::clock()));
         }
         let low = if s.bar { 4 } else { 11 };
         for (zone, r, radius) in [(Zone::Wall, wall, CornerRadius { nw: 11, ne: 11, sw: low, se: low }), (Zone::Bar, bar, CornerRadius { nw: 4, ne: 4, sw: 11, se: 11 })] {
@@ -869,9 +885,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow) = {
+        let (mut look, mut veil, mut side, mut grow, mut music) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow)
+            (c.look, c.veil, c.side, c.grow, c.music)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -892,7 +908,7 @@ impl<'a> App<'a> {
                     }
                     None => drop(p.rect_filled(r, 12, Color32::from_rgb(40, 42, 48))),
                 }
-                small_bar(p, r.with_min_y(r.bottom() - 25.0), CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, l, if look == l { veil } else { 0 }, false, None);
+                small_bar(p, r.with_min_y(r.bottom() - 25.0), CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, l, if look == l { veil } else { 0 }, (false, false), None);
                 p.add(verre::rim(r, 12.0, 0.8 + how + lit));
                 if lit > 0.01 {
                     p.rect_stroke(r, 12, Stroke::new(1.8, verre::white(0.92 * lit)), StrokeKind::Inside);
@@ -914,12 +930,13 @@ impl<'a> App<'a> {
         }
         if look == Look::Island {
             ui.add_space(4.0);
+            changed |= switch(ui, &mut music, "La musique à gauche", "Elle apparaît quand vous écoutez quelque chose");
             changed |= switch(ui, &mut side, "Du verre à droite aussi", "Une bulle pour les icônes, une autre pour l'heure");
             changed |= switch(ui, &mut grow, "Icônes qui grossissent sous la souris", "Seulement celles de vos applications");
         }
         if changed {
             let mut c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow) = (look, veil, side, grow);
+            (c.look, c.veil, c.side, c.grow, c.music) = (look, veil, side, grow, music);
             c.save();
             drop(c);
             self.desk.dress();

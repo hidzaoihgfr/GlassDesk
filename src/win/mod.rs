@@ -7,6 +7,7 @@ pub mod ecrans;
 pub mod fenetres;
 pub mod fond;
 pub mod images;
+pub mod musique;
 pub mod reseau;
 pub mod veille;
 pub mod video;

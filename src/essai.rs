@@ -1,4 +1,6 @@
 //! Essais sur un vrai Windows, avec sa vraie barre des tâches et son vrai bureau. Jamais dans une version donnée à quelqu'un.
+mod musique;
+
 use crate::app::{Bar, Shared, Status};
 use crate::config::{Choice, Config, Look};
 use crate::fonds::{self, SCENES};
@@ -295,6 +297,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
     let r = match what {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
+        "--essai-musique" => musique::run(),
         "--essai-redemarrages" => restarts(),
         "--essai-sonde" => args.first().context("bibliothèque").and_then(|f| probe(Path::new(f))),
         "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
@@ -616,7 +619,7 @@ fn desk() -> Result<()> {
     options(false);
     islands(&shared, &desk, "16-sans-options", &[(w!("Shell_TrayWnd"), "options coupées", 1)]);
     // Le dossier de l'explorateur, là où il se trouve sur chacune des deux machines.
-    let at = if cfg!(target_arch = "aarch64") { 0 } else { 113 };
+    let at = if cfg!(target_arch = "aarch64") { 46 } else { 113 };
     mouse((at - 60, -22), (at, -22));
     pause(900);
     let still = color_at(&screen(), at);

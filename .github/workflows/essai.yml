@@ -15,12 +15,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Trois machines à la fois pour PC ordinaire : ces parties ne dépendent pas l'une de l'autre.
+        # Plusieurs machines à la fois : ces parties ne dépendent pas l'une de l'autre.
         include:
           - { nom: x64, partie: bureau, os: windows-latest }
           - { nom: x64, partie: installation, os: windows-latest }
           - { nom: x64, partie: version, os: windows-latest }
+          - { nom: x64, partie: musique, os: windows-latest }
           - { nom: arm, partie: bureau, os: windows-11-arm }
+          - { nom: arm, partie: musique, os: windows-11-arm }
     name: essai (${{ matrix.nom }}-${{ matrix.partie }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
@@ -36,7 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.partie }}
+          key: ${{ matrix.partie == 'musique' && 'bureau' || matrix.partie }}
           cache-on-failure: true
       - name: La partie qui habille la barre
         shell: pwsh
@@ -74,7 +76,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\video.txt"
           if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) { "les outils vidéo manquent"; exit 1 }
       - name: Essais du code
-        if: matrix.partie == 'version' || matrix.nom == 'arm'
+        if: matrix.partie == 'version' || (matrix.nom == 'arm' && matrix.partie == 'bureau')
         run: cargo test --locked --release --features essai -- --nocapture
       - name: Essais de la partie qui habille la barre
         if: matrix.partie == 'version'
@@ -110,6 +112,20 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           # Ce que Windows range avec les applications, sur cette machine.
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
+          exit $c
+      # Un faux lecteur de musique, et de vrais clics dans la barre.
+      - name: Musique dans la barre
+        if: matrix.partie == 'musique'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages5"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-musique
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages5\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           exit $c
       - name: Cinq démarrages de l'explorateur
@@ -179,7 +195,7 @@ jobs:
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
-        if: matrix.partie == 'bureau' && !cancelled()
+        if: (matrix.partie == 'bureau' || matrix.partie == 'musique') && !cancelled()
         shell: pwsh
         run: |
           Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {

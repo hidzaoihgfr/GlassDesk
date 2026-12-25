@@ -1,0 +1,466 @@
+//! La musique en cours, quel que soit le lecteur : ce que Windows en sait, ses boutons et son volume.
+//! Rien n'est enregistré, et rien ne sort de ce PC : seule la barre des tâches le reçoit.
+use super::{barre, text, wide};
+use crate::app::Shared;
+use crate::config::Look;
+use crate::morceau::{cover, program, Song};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::core::{w, Interface, Result, BOOL, PCWSTR, PWSTR};
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties as Properties, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Storage::Streams::{Buffer, DataReader, InputStreamOptions};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CLASS: PCWSTR = w!("GlassDeskMusique");
+/// Quelque chose a changé. `1` : peut-être aussi la pochette.
+const LOOK: u32 = WM_APP + 1;
+const STOP: u32 = WM_APP + 2;
+/// Un clic ou la molette sur la musique de la barre. Le même que dans `barre/src/musique.rs`.
+const PLAYER: u32 = WM_APP + 5;
+/// Les minuteries : regarder dans un instant, et de temps en temps.
+const SOON: usize = 1;
+const OFTEN: usize = 2;
+/// En pause depuis plus longtemps, la musique quitte la barre.
+const PATIENCE: Duration = Duration::from_secs(600);
+
+fn post(h: isize, msg: u32, w: usize) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(w), LPARAM(0));
+    }
+}
+
+/// Suit la musique, et la montre dans la barre tant que les réglages le demandent.
+pub struct Player {
+    window: isize,
+    gone: Receiver<()>,
+}
+
+impl Player {
+    pub fn start(shared: Arc<Shared>) -> Player {
+        let ((ok, made), (left, gone)) = (channel(), channel());
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let me = open_window().map(|h| h.0 as isize).unwrap_or_default();
+            WORKER.with(|w| *w.borrow_mut() = Some(Worker::new(me, shared)));
+            let _ = ok.send(me);
+            if me != 0 {
+                post(me, LOOK, 1);
+                let mut m = MSG::default();
+                while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            drop(WORKER.with(|w| w.borrow_mut().take()));
+            let _ = left.send(());
+        });
+        Player { window: made.recv().unwrap_or_default(), gone }
+    }
+    /// Les réglages ont changé.
+    pub fn refresh(&self) {
+        if self.window != 0 {
+            post(self.window, LOOK, 0);
+        }
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        if self.window != 0 {
+            post(self.window, STOP, 0);
+            // Un lecteur figé peut retenir ce fil : GlassDesk se ferme quand même.
+            let _ = self.gone.recv_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+unsafe fn open_window() -> Result<HWND> {
+    let me = GetModuleHandleW(None)?;
+    let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me.into(), lpszClassName: CLASS, ..Default::default() };
+    RegisterClassW(&class);
+    CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(me.into()), None)
+}
+
+thread_local!(static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) });
+
+unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let with = |f: &dyn Fn(&mut Worker)| {
+        WORKER.with(|w| {
+            if let Some(w) = w.try_borrow_mut().ok().as_mut().and_then(|w| w.as_mut()) {
+                f(w);
+            }
+        });
+        LRESULT(0)
+    };
+    match msg {
+        // Un changement de morceau en annonce plusieurs d'affilée : une seule lecture suffit, un instant plus tard.
+        LOOK => with(&|w| {
+            if wp.0 == 1 {
+                w.picture_until = Some(Instant::now() + Duration::from_secs(8));
+            }
+            if !std::mem::replace(&mut w.soon, true) {
+                SetTimer(Some(h), SOON, 70, None);
+            }
+        }),
+        WM_TIMER => with(&|w| {
+            if wp.0 == SOON {
+                let _ = KillTimer(Some(h), SOON);
+                w.soon = false;
+            }
+            w.look();
+        }),
+        PLAYER => with(&|w| w.act(wp.0, lp.0)),
+        STOP => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(h, msg, wp, lp),
+    }
+}
+
+/// Un lecteur suivi : Windows prévient dès qu'il change de morceau, d'état ou de place dans le morceau.
+struct Followed(Session, [i64; 3]);
+impl Followed {
+    fn new(s: Session, me: isize) -> Result<Followed> {
+        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
+        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 0))))?;
+        let c = s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 0))))?;
+        Ok(Followed(s, [a, b, c]))
+    }
+}
+impl Drop for Followed {
+    fn drop(&mut self) {
+        let _ = self.0.RemoveMediaPropertiesChanged(self.1[0]);
+        let _ = self.0.RemovePlaybackInfoChanged(self.1[1]);
+        let _ = self.0.RemoveTimelinePropertiesChanged(self.1[2]);
+    }
+}
+
+fn name_of(s: &Session) -> String {
+    s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default()
+}
+fn is_playing(s: &Session) -> bool {
+    s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()) == Ok(Status::Playing)
+}
+
+struct Worker {
+    me: isize,
+    shared: Arc<Shared>,
+    /// Lecture prévue dans un instant.
+    soon: bool,
+    /// Lecture de temps en temps, au cas où Windows oublierait de prévenir.
+    often: bool,
+    manager: Option<(Manager, i64, i64)>,
+    followed: Vec<Followed>,
+    /// Les fenêtres de la barre à qui parler, et ce qu'elles savent déjà.
+    doors: Vec<isize>,
+    told: Option<(Song, Instant)>,
+    picture: Option<Vec<u8>>,
+    /// La pochette arrive parfois après le titre : on la relit jusque-là.
+    picture_until: Option<Instant>,
+    /// Le lecteur écouté en dernier, et quand.
+    heard: Option<(String, Instant)>,
+    wheel: isize,
+}
+
+impl Worker {
+    fn new(me: isize, shared: Arc<Shared>) -> Worker {
+        Worker { me, shared, soon: false, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0 }
+    }
+
+    fn leave(&mut self) {
+        self.followed.clear();
+        if let Some((m, a, b)) = self.manager.take() {
+            let _ = m.RemoveSessionsChanged(a);
+            let _ = m.RemoveCurrentSessionChanged(b);
+        }
+        (self.told, self.picture) = (None, None);
+        self.doors.clear();
+    }
+
+    /// Regarde ce qui joue, et le dit à la barre si quelque chose a changé.
+    fn look(&mut self) {
+        let on = {
+            let c = self.shared.config.lock();
+            c.music && c.look == Look::Island
+        };
+        let h = HWND(self.me as *mut _);
+        if on != self.often {
+            self.often = on;
+            unsafe {
+                if on {
+                    SetTimer(Some(h), OFTEN, 2000, None);
+                } else {
+                    let _ = KillTimer(Some(h), OFTEN);
+                }
+            }
+        }
+        if !on {
+            return self.leave();
+        }
+        let doors = barre::rooms();
+        if doors != self.doors {
+            // Une barre toute neuve ne sait encore rien.
+            self.doors = doors;
+            (self.told, self.picture) = (None, None);
+        }
+        if self.doors.is_empty() {
+            return;
+        }
+        let (song, properties) = self.read().unwrap_or_default();
+        let other = self.told.as_ref().is_none_or(|(o, _)| (&o.player, &o.title, &o.artist) != (&song.player, &song.title, &song.artist));
+        if other {
+            self.picture_until = Some(Instant::now() + Duration::from_secs(8));
+        }
+        // La pochette d'abord : le nouveau titre apparaît avec la sienne.
+        if song.shown && self.picture_until.is_some_and(|t| Instant::now() < t) {
+            let new = properties.and_then(|p| picture(&p).ok()).unwrap_or_default();
+            if self.picture.as_ref() != Some(&new) && self.send(2, &new) {
+                self.picture = Some(new);
+            }
+        }
+        if self.told.as_ref().is_none_or(|(o, t)| song.differs(o, t.elapsed().as_millis() as i64)) {
+            self.told = self.send(1, song.text().as_bytes()).then(|| (song, Instant::now()));
+        }
+    }
+
+    /// `false` : une des barres, trop occupée, n'a pas répondu.
+    fn send(&self, what: usize, b: &[u8]) -> bool {
+        // Windows ne transmet pas un envoi vide : un seul octet veut dire « sans pochette ».
+        let b = if b.is_empty() { &[0] } else { b };
+        let c = COPYDATASTRUCT { dwData: what, cbData: b.len() as u32, lpData: b.as_ptr() as *mut c_void };
+        self.doors.iter().fold(true, |all, h| {
+            let mut r = 0usize;
+            unsafe { SendMessageTimeoutW(HWND(*h as *mut _), WM_COPYDATA, WPARAM(self.me as usize), LPARAM(&c as *const _ as isize), SMTO_ABORTIFHUNG, 1000, Some(&mut r)) };
+            r == 1 && all
+        })
+    }
+
+    fn manager(&mut self) -> Result<Manager> {
+        if let Some((m, ..)) = &self.manager {
+            return Ok(m.clone());
+        }
+        let (m, me) = (Manager::RequestAsync()?.join()?, self.me);
+        let a = m.SessionsChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
+        let b = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, 1))))?;
+        self.manager = Some((m.clone(), a, b));
+        Ok(m)
+    }
+
+    /// Le lecteur à montrer : celui qui joue, sinon le dernier écouté.
+    fn pick(&mut self) -> Result<Session> {
+        let m = self.manager()?;
+        let all: Vec<Session> = m.GetSessions()?.into_iter().collect();
+        if all.len() != self.followed.len() || all.iter().zip(&self.followed).any(|(a, b)| name_of(a) != name_of(&b.0)) {
+            self.followed = all.into_iter().filter_map(|s| Followed::new(s, self.me).ok()).collect();
+        }
+        let current = m.GetCurrentSession();
+        if let Some(c) = current.as_ref().ok().filter(|c| is_playing(c)) {
+            return Ok(c.clone());
+        }
+        let last = self.heard.as_ref().map(|h| h.0.as_str()).unwrap_or_default();
+        let all = || self.followed.iter().map(|f| &f.0);
+        all().find(|s| is_playing(s)).or_else(|| all().find(|s| name_of(s) == last)).cloned().map_or(current, Ok)
+    }
+
+    fn read(&mut self) -> Result<(Song, Option<Properties>)> {
+        let s = self.pick()?;
+        let (player, p, info, t) = (name_of(&s), s.TryGetMediaPropertiesAsync()?.join()?, s.GetPlaybackInfo()?, s.GetTimelineProperties()?);
+        let (playing, c) = (info.PlaybackStatus()? == Status::Playing, info.Controls()?);
+        if playing {
+            self.heard = Some((player.clone(), Instant::now()));
+        }
+        let ms = |t: windows::Foundation::TimeSpan| t.Duration / 10_000;
+        let (start, end) = (ms(t.StartTime()?), ms(t.EndTime()?));
+        let mut at = ms(t.Position()?) - start;
+        if playing {
+            // Windows donne la place dans le morceau à un moment passé : elle a avancé depuis.
+            let now = unsafe { GetSystemTimeAsFileTime() };
+            let now = ((now.dwHighDateTime as i64) << 32) | now.dwLowDateTime as i64;
+            let past = (now - t.LastUpdatedTime()?.UniversalTime) / 10_000;
+            at += if (0..end - start).contains(&past) { past } else { 0 };
+        }
+        let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
+        let heard = self.heard.as_ref().is_some_and(|(who, when)| *who == player && when.elapsed() < PATIENCE);
+        let toggle = c.IsPlayPauseToggleEnabled().unwrap_or(false) || if playing { c.IsPauseEnabled() } else { c.IsPlayEnabled() }.unwrap_or(false);
+        let can = [c.IsPreviousEnabled().unwrap_or(false), toggle, c.IsNextEnabled().unwrap_or(false), c.IsPlaybackPositionEnabled().unwrap_or(false)];
+        let artist = p.Artist().map(|a| a.to_string()).unwrap_or_default();
+        let shown = heard && !title.trim().is_empty();
+        Ok((Song { player, title, artist, shown, playing, can, at: at.clamp(0, (end - start).max(0)), long: (end - start).max(0) }, Some(p)))
+    }
+
+    /// Un geste sur la barre. 1 : précédent, 2 : pause, 3 : suivant, 4 : ouvrir, 5 : molette, 6 : avancer jusque-là.
+    fn act(&mut self, what: usize, value: isize) {
+        let Ok(s) = self.pick() else { return };
+        let _ = match what {
+            1 => s.TrySkipPreviousAsync().map(drop),
+            2 if s.GetPlaybackInfo().and_then(|i| i.Controls()?.IsPlayPauseToggleEnabled()).unwrap_or(false) => s.TryTogglePlayPauseAsync().map(drop),
+            2 if is_playing(&s) => s.TryPauseAsync().map(drop),
+            2 => s.TryPlayAsync().map(drop),
+            3 => s.TrySkipNextAsync().map(drop),
+            4 => return open(&name_of(&s), &self.told.as_ref().map(|t| t.0.title.clone()).unwrap_or_default()),
+            5 => {
+                // Un cran de molette vaut 120, et change le volume de 5 % ; un pavé tactile envoie de plus petits morceaux.
+                self.wheel += value;
+                let by = self.wheel / 24;
+                self.wheel %= 24;
+                if let Some(v) = (by != 0).then(|| change_volume(&program(&name_of(&s)), by as f32 / 100.0)).flatten() {
+                    barre::show_volume((v * 100.0).round() as usize);
+                }
+                return;
+            }
+            6 => s.TryChangePlaybackPositionAsync(value as i64 * 10_000).map(drop),
+            _ => return,
+        };
+        // La barre a déjà changé son dessin : elle doit savoir ce que le lecteur a vraiment fait.
+        self.told = None;
+        let me = self.me;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(450));
+            post(me, LOOK, 0);
+        });
+    }
+}
+
+/// La pochette du morceau, prête à être montrée.
+fn picture(p: &Properties) -> anyhow::Result<Vec<u8>> {
+    let from = p.Thumbnail()?.OpenReadAsync()?.join()?;
+    let size = from.Size()?;
+    anyhow::ensure!((1..=8 << 20).contains(&size), "pochette de {size} octets");
+    let b = Buffer::Create(size as u32)?;
+    let b = from.ReadAsync(&b, size as u32, InputStreamOptions::None)?.join()?;
+    let mut v = vec![0u8; b.Length()? as usize];
+    DataReader::FromBuffer(&b)?.ReadBytes(&mut v)?;
+    Ok(cover(image::load_from_memory(&v)?.into_rgba8()))
+}
+
+// ---------------- Le volume, et la fenêtre du lecteur ----------------
+
+/// Le fichier d'un programme en cours.
+fn file_of(pid: u32) -> Option<String> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut b, mut n) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok.then(|| text(&b[..n as usize]))
+    }
+}
+fn is_program(pid: u32, name: &str) -> bool {
+    file_of(pid).and_then(|f| f.to_lowercase().rsplit('\\').next().map(|f| f.contains(name))).unwrap_or(false)
+}
+
+/// Change le volume de ce programme, ou celui du PC s'il n'a pas le sien. Renvoie le nouveau, de 0 à 1.
+fn change_volume(name: &str, by: f32) -> Option<f32> {
+    let next = |v: f32| ((v + by).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = all.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let list = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).and_then(|m| m.GetSessionEnumerator());
+        let mut mine: Vec<ISimpleAudioVolume> = vec![];
+        if let Ok(list) = list {
+            for i in 0..list.GetCount().unwrap_or(0) {
+                let Ok(s) = list.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                if !name.is_empty() && s.GetProcessId().is_ok_and(|pid| pid != 0 && is_program(pid, name)) {
+                    mine.extend(s.cast());
+                }
+            }
+        }
+        if let Some(first) = mine.first() {
+            let v = next(first.GetMasterVolume().ok()?);
+            for m in &mine {
+                let _ = m.SetMasterVolume(v, std::ptr::null());
+                if by > 0.0 {
+                    let _ = m.SetMute(false, std::ptr::null());
+                }
+            }
+            return Some(v);
+        }
+        let e: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+        let v = next(e.GetMasterVolumeLevelScalar().ok()?);
+        e.SetMasterVolumeLevelScalar(v, std::ptr::null()).ok()?;
+        Some(v)
+    }
+}
+
+/// Les fenêtres ordinaires de ce programme, de la plus proche à la plus lointaine, avec leur titre.
+fn windows_of(name: &str) -> Vec<(HWND, String)> {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        let mut hidden = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut c_void, 4);
+        let tool = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if IsWindowVisible(h).as_bool() && hidden == 0 && !tool && GetWindow(h, GW_OWNER).is_err() {
+            (*(to.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
+    }
+    let mut all: Vec<HWND> = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize));
+        all.into_iter().filter_map(|h| {
+            let (mut pid, mut t) = (0, [0u16; 512]);
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let n = GetWindowTextW(h, &mut t).max(0) as usize;
+            (n > 0 && is_program(pid, name)).then(|| (h, text(&t[..n])))
+        }).collect()
+    }
+}
+
+/// Amène le lecteur devant.
+fn open(player: &str, title: &str) {
+    let name = program(player);
+    if name.is_empty() {
+        return;
+    }
+    let all = windows_of(&name);
+    // Un navigateur a souvent plusieurs fenêtres : celle qui porte le titre du morceau, si possible.
+    if let Some((h, _)) = all.iter().find(|(_, t)| !title.is_empty() && t.contains(title)).or(all.first()) {
+        unsafe {
+            if IsIconic(*h).as_bool() {
+                let _ = ShowWindow(*h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(*h);
+        }
+        return;
+    }
+    // Rangé près de l'horloge : le relancer le montre. Une application du Store s'ouvre par son nom.
+    let store = player.contains('!') && player.chars().all(|c| c.is_ascii_alphanumeric() || "._-!".contains(c));
+    let what = if store { Some(format!("shell:AppsFolder\\{player}")) } else { running(&name) };
+    if let Some(f) = what.map(|f| wide(&f)) {
+        unsafe { ShellExecuteW(None, w!("open"), PCWSTR(f.as_ptr()), None, None, SW_SHOWNORMAL) };
+    }
+}
+
+/// Le fichier d'un programme qui tourne, retrouvé par son nom.
+fn running(name: &str) -> Option<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = None;
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more && found.is_none() {
+            if text(&e.szExeFile).to_lowercase() == format!("{name}.exe") {
+                found = file_of(e.th32ProcessID);
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+        found
+    }
+}

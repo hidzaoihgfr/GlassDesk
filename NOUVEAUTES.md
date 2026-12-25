@@ -1,9 +1,11 @@
 # Nouveautés
 
 ## 0.4.0 | 2026-12-25
-- À droite de la barre, une bulle de verre pour les icônes et une autre pour l'heure.
+- À gauche de la barre, la musique : pochette, titre, boutons et avancée du morceau. Elle apparaît quand vous écoutez quelque chose.
+- Un clic sur la pochette ouvre le lecteur, et la molette change le volume.
+- À droite, une bulle de verre pour les icônes et une autre pour l'heure.
 - Les icônes de vos applications grossissent sous la souris.
-- Les deux se coupent dans les options de la barre.
+- Tout se coupe dans les options de la barre.
 
 ## 0.3.2 | 2026-12-24
 - L'îlot de verre entoure aussi le menu Démarrer et la recherche, quand elle est affichée en toutes lettres.

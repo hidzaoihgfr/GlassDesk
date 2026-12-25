@@ -25,6 +25,7 @@ const KNOWN: [Known; 5] = [
 ];
 const SET: u32 = WM_APP + 1;
 const LEAVE: u32 = WM_APP + 3;
+const VOLUME: u32 = WM_APP + 4;
 
 /// Les fenêtres par lesquelles une version de la bibliothèque reçoit ses réglages. Vide : elle n'est pas chargée.
 fn doors(class: PCWSTR) -> Vec<HWND> {
@@ -41,6 +42,17 @@ fn doors(class: PCWSTR) -> Vec<HWND> {
 /// La bibliothèque de cette version est-elle en place ?
 pub fn is_loaded() -> bool {
     !doors(KNOWN[0].class).is_empty()
+}
+
+/// Là où envoyer la musique.
+pub fn rooms() -> Vec<isize> {
+    doors(KNOWN[0].class).into_iter().map(|h| h.0 as isize).collect()
+}
+/// Montre un instant le volume, de 0 à 100, à la place de l'avancée du morceau.
+pub fn show_volume(v: usize) {
+    for h in doors(KNOWN[0].class) {
+        send(h, VOLUME, v);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +86,7 @@ fn send(h: HWND, msg: u32, w: usize) -> bool {
 }
 
 /// Un réglage de la barre. `look` : 0 normale, 1 transparente, 2 verre, 3 îlot. `veil` : voile noir.
-/// `options` : 1 pour les icônes qui grossissent, 2 pour le verre à droite.
+/// `options` : 1 pour les icônes qui grossissent, 2 pour le verre à droite, 4 pour la musique à gauche.
 #[derive(Clone, Copy, Default)]
 pub struct Dress {
     pub look: u8,
@@ -267,7 +279,7 @@ fn step(shared: &Shared, tried: &mut Tried) -> Duration {
             Look::Glass => 2,
             Look::Island => 3,
         };
-        Dress { look, veil: c.shade(), options: c.grow as u8 | (c.side as u8) << 1 }
+        Dress { look, veil: c.shade(), options: c.grow as u8 | (c.side as u8) << 1 | (c.music as u8) << 2 }
     };
     let look = d.look;
     let calm = Duration::from_secs(4);

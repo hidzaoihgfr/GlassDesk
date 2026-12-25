@@ -6,6 +6,7 @@
 - Vos épinglées sont déjà là. Elles se rangent à la souris, et un clic droit en ajoute ou en retire.
 - Dernières utilisées, musique, heure, météo de votre ville, veille, redémarrer et éteindre.
 - Pendant un jeu, il ne touche à rien. Pour revenir au menu de Windows, éteignez-le dans les options de la barre.
+- La musique apparaît à coup sûr : parfois, un lecteur tout juste ouvert était oublié.
 
 ## 0.4.1 | 2026-12-25
 - Les deux bulles de droite apparaissent sur toutes les versions de Windows 11.

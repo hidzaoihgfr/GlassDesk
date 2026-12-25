@@ -141,6 +141,22 @@ jobs:
           Get-Content essai\reglages5\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
           exit $c
+      # Un lecteur ne doit jamais être oublié : ni s'il démarre à l'instant où GlassDesk fait sa connaissance, ni si Windows relance son service.
+      - name: Lecteurs oubliés
+        if: ${{ matrix.partie == 'musique' && !cancelled() }}
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
+          $mal = 0
+          target\release\glassdesk.exe --essai-departs
+          if ($LASTEXITCODE) { $mal++ }
+          target\release\glassdesk.exe --essai-lecteur 300 arret
+          if ($LASTEXITCODE) { $mal++ }
+          target\release\glassdesk.exe --essai-lecteur 2500 relance
+          if ($LASTEXITCODE) { $mal++ }
+          exit $mal
       # De vraies touches et de vrais clics, puis tout ce qui peut mal tourner, jusqu'à l'arrêt brutal de GlassDesk.
       - name: Le menu Démarrer
         if: matrix.partie == 'gestes' || matrix.partie == 'secours'

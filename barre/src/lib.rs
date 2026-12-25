@@ -6,97 +6,337 @@
 //! Si GlassDesk se ferme, même brutalement, la barre redevient normale.
 #![cfg(windows)]
 
+mod groupe;
+mod ilot;
+mod musique;
+mod plan;
+mod verre;
 #[allow(warnings)]
 mod liens {
     include!(concat!(env!("OUT_DIR"), "/liens.rs"));
 }
+use ilot::{Island, Wish};
 use liens::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR};
 
 /// Le nom sous lequel l'explorateur demande cette bibliothèque. Le même est écrit dans `src/win/barre.rs`.
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
-/// Fenêtre invisible qui reçoit les réglages. Son nom change si leur sens change.
-const CLASS: PCWSTR = w!("GlassDeskBarre1");
-/// Nouveau réglage : l'aspect (premier octet) et le voile (deuxième), puis le numéro du programme GlassDesk.
+/// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
+#[cfg(not(feature = "suivante"))]
+const CLASS: PCWSTR = w!("GlassDeskBarre6");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre7");
+/// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
 const GONE: u32 = WM_APP + 2;
+/// Une version plus récente de cette bibliothèque va prendre la place : Windows n'en accepte qu'une à la fois.
+const LEAVE: u32 = WM_APP + 3;
+/// Le volume vient de changer, de 0 à 100 : à montrer un instant.
+const VOLUME: u32 = WM_APP + 4;
+/// Amener une fenêtre devant : celle du lecteur, après un clic sur la pochette.
+const FRONT: u32 = WM_APP + 6;
+/// Les minuteries : morceaux en attente, avancée de la musique, et volume à effacer.
+const WAIT: usize = 1;
+const BEAT: usize = 2;
+const HUSH: usize = 3;
 
 #[derive(Clone, Copy, PartialEq)]
 struct State {
-    /// 0 : normale. 1 : transparente. 2 : verre dépoli.
+    /// 0 : normale. 1 : transparente. 2 : verre dépoli. 3 : îlot de verre autour des applications.
     look: u8,
     /// Voile noir, de 0 (rien) à 255.
     veil: u8,
+    /// 1 : les icônes grossissent sous la souris. 2 : du verre à droite aussi. 4 : la musique à gauche.
+    options: u8,
     owner: u32,
 }
-static STATE: Mutex<State> = Mutex::new(State { look: 0, veil: 0, owner: 0 });
+/// La barre de Windows, telle quelle.
+const PLAIN: State = State { look: 0, veil: 0, options: 0, owner: 0 };
+static STATE: Mutex<State> = Mutex::new(PLAIN);
 
 fn state() -> State {
     *STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Un morceau du fond de la barre, tel que Windows l'avait fait.
+/// Ce que GlassDesk change dans la barre.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Le fond lui-même.
+    Fill,
+    /// Le trait qui l'entoure.
+    Line,
+    /// Le trait au bord de l'écran, rangé ailleurs.
+    Edge,
+    /// La pastille derrière une application, visible quand elle est ouverte ou survolée.
+    Pill,
+}
+
+/// Un morceau de la barre, avec ce qu'il faudra rendre à Windows.
 struct Piece {
+    key: u64,
+    kind: Kind,
     what: UIElement,
-    fill: Option<Brush>,
-    opacity: f64,
+    fill: RefCell<Option<Brush>>,
+    opacity: Cell<f64>,
+    round: Cell<CornerRadius>,
+    /// Quelque chose a été changé.
+    touched: Cell<bool>,
+    /// Le pinceau posé par GlassDesk, et pour quel réglage.
+    ours: RefCell<Option<(State, Brush)>>,
+    island: RefCell<Option<Rc<Island>>>,
 }
 
 /// Ce que chaque fil d'affichage de l'explorateur connaît : ces objets ne se touchent que depuis leur fil.
 #[derive(Default)]
 struct Here {
     window: HWND,
-    pieces: HashMap<u64, Piece>,
-    /// Parents des éléments déjà vus, pour savoir ce qui appartient au fond de la barre.
-    inside: HashMap<u64, bool>,
+    pieces: HashMap<u64, Rc<Piece>>,
+    /// Annoncés, mais pas encore accrochés à une barre : c'est le cas quand un écran se branche.
+    waiting: Vec<Waiting>,
+    /// Annoncés partis, à vérifier dans un instant : Windows déplace parfois un morceau sans l'enlever.
+    leaving: Vec<(u64, u32)>,
+    /// Les derniers pinceaux posés ici, pour ne jamais les prendre pour ceux de Windows.
+    made: Vec<Brush>,
+}
+struct Waiting {
+    key: u64,
+    kind: Kind,
+    what: UIElement,
+    tries: u32,
 }
 thread_local!(static HERE: RefCell<Here> = RefCell::default());
 
 impl Piece {
     fn apply(&self, s: State) -> Result<()> {
-        let plain = s.look == 0;
-        match (self.what.cast::<Shape>(), &self.fill) {
-            // Le fond lui-même : on change son pinceau.
-            (Ok(shape), Some(fill)) => {
-                let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
-                match s.look {
-                    0 => shape.SetFill(fill)?,
-                    2 => {
-                        let b = AcrylicBrush::new()?;
-                        b.SetBackgroundSource(AcrylicBackgroundSource::HostBackdrop)?;
-                        b.SetTintColor(black(255))?;
-                        b.SetTintOpacity(0.10 + 0.75 * s.veil as f64 / 255.0)?;
-                        b.SetFallbackColor(black(120))?;
-                        shape.SetFill(&b)?;
-                    }
-                    _ => shape.SetFill(&SolidColorBrush::CreateInstanceWithColor(black(s.veil))?)?,
+        match self.kind {
+            Kind::Fill => self.paint(s),
+            Kind::Line | Kind::Edge => {
+                // Visible alors qu'il devrait être caché : Windows vient de le remettre, à cette valeur.
+                let now = self.what.Opacity()?;
+                if now > 0.0 {
+                    self.opacity.set(now);
                 }
-                self.what.SetOpacity(self.opacity)
+                if s.look != 0 {
+                    self.touched.set(true);
+                    self.what.SetOpacity(0.0)
+                } else if self.touched.replace(false) {
+                    self.what.SetOpacity(self.opacity.get())
+                } else {
+                    Ok(())
+                }
             }
-            // Les traits qui l'entourent disparaissent.
-            _ => self.what.SetOpacity(if plain { self.opacity } else { 0.0 }),
+            Kind::Pill => {
+                let (b, on) = (self.what.cast::<Border>()?, s.look == 3);
+                if self.touched.replace(on) == on {
+                    return Ok(());
+                }
+                if on {
+                    self.round.set(b.CornerRadius()?);
+                }
+                let r = 11.0;
+                b.SetCornerRadius(if on { CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r } } else { self.round.get() })
+            }
+        }
+    }
+
+    fn paint(&self, s: State) -> Result<()> {
+        let shape = self.what.cast::<Shape>()?;
+        let (now, ours) = (shape.Fill().ok(), self.ours.try_borrow().ok().and_then(|o| o.clone()));
+        let kept = ours.as_ref().is_some_and(|(_, b)| now.as_ref() == Some(b));
+        // Un pinceau de Windows : il finissait de dessiner la barre, ou il change de thème. C'est celui-là qu'il faudra rendre.
+        let made_here = HERE.with(|h| h.try_borrow().is_ok_and(|h| now.as_ref().is_some_and(|b| h.made.contains(b))));
+        if !kept && !made_here && now.is_some() {
+            if let Ok(mut f) = self.fill.try_borrow_mut() {
+                *f = now;
+            }
+        }
+        if s.look == 0 {
+            if !self.touched.replace(false) {
+                return Ok(());
+            }
+            self.island(None);
+            if let Ok(mut o) = self.ours.try_borrow_mut() {
+                *o = None;
+            }
+            match self.fill.try_borrow().ok().and_then(|f| f.clone()) {
+                Some(b) => shape.SetFill(&b)?,
+                None => shape.cast::<DependencyObject>()?.ClearValue(&Shape::FillProperty()?)?,
+            }
+            return self.what.SetOpacity(self.opacity.get());
+        }
+        self.touched.set(true);
+        // Rien n'a changé : le même pinceau reste, sinon la barre clignoterait.
+        if let Some((_, b)) = ours.filter(|(o, _)| (o.look, o.veil) == (s.look, s.veil)) {
+            // Au démarrage de l'explorateur, l'îlot n'a peut-être pas encore trouvé sa place.
+            if s.look == 3 {
+                self.island(Some(s));
+            }
+            return if kept { Ok(()) } else { shape.SetFill(&b) };
+        }
+        let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
+        let veil = s.veil as f64 / 255.0;
+        let b: Brush = match s.look {
+            2 => verre::blur(0.10 + 0.75 * veil, 120)?,
+            3 => verre::blur(0.05, 40)?,
+            _ => SolidColorBrush::CreateInstanceWithColor(black(s.veil))?.cast()?,
+        };
+        self.island(Some(s).filter(|s| s.look == 3));
+        let _old = HERE.with(|h| {
+            let mut h = h.try_borrow_mut().ok()?;
+            h.made.push(b.clone());
+            (h.made.len() > 24).then(|| h.made.remove(0))
+        });
+        shape.SetFill(&b)?;
+        if let Ok(mut o) = self.ours.try_borrow_mut() {
+            *o = Some((s, b));
+        }
+        // L'îlot se montre lui-même, quand il sait où sont les applications.
+        if s.look == 3 { Ok(()) } else { self.what.SetOpacity(self.opacity.get()) }
+    }
+
+    /// Fait apparaître l'îlot, ou le retire.
+    fn island(&self, s: Option<State>) {
+        let old = self.island.try_borrow().ok().and_then(|i| i.clone());
+        let Some(s) = s else {
+            if let Some(i) = old {
+                if let Ok(mut s) = self.island.try_borrow_mut() {
+                    *s = None;
+                }
+                i.end();
+            }
+            return;
+        };
+        let i = old.or_else(|| {
+            let i = Rc::new(Island::new(self.key, &self.what).ok()?);
+            if let Ok(mut s) = self.island.try_borrow_mut() {
+                *s = Some(i.clone());
+            }
+            Some(i)
+        });
+        if let Some(i) = i {
+            i.set(Wish { veil: s.veil as f32 / 255.0, grow: s.options & 1 != 0, side: s.options & 2 != 0, music: s.options & 4 != 0 });
         }
     }
 }
 
-fn apply_here() {
-    let s = state();
+/// Retrouve l'îlot d'une barre, s'il est toujours là. Rien n'est tenu pendant que `f` travaille.
+pub(crate) fn with_island(key: u64, f: impl FnOnce(&Island)) {
+    let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
+    let i = p.and_then(|p| p.island.try_borrow().ok().and_then(|i| i.clone()));
+    if let Some(i) = i {
+        f(&i);
+    }
+}
+
+/// Tous les îlots de ce fil, un par écran.
+fn each_island(f: impl Fn(&Island)) {
+    let all: Vec<u64> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.iter().filter(|(_, p)| p.kind == Kind::Fill).map(|(k, _)| *k).collect()).unwrap_or_default());
+    all.into_iter().for_each(|k| with_island(k, &f));
+}
+
+/// Ce morceau est-il à habiller ? `None` : trop tôt pour le dire, Windows n'a pas fini de le construire.
+/// Les vignettes des fenêtres ont un fond qui porte le même nom, et la recherche ou l'horloge des pastilles : rien de tout cela ne change.
+fn is_ours(kind: Kind, what: &UIElement) -> Option<bool> {
+    if kind == Kind::Pill {
+        let up = what.cast().and_then(|d: DependencyObject| VisualTreeHelper::GetParent(&d)).ok()?;
+        return Some(ilot::class(&up).starts_with("Taskbar."));
+    }
+    if !is_in_bar(kind, what) {
+        return None;
+    }
+    // Sans pinceau, on ne saurait pas quoi rendre à Windows.
+    what.cast::<Shape>().and_then(|s| s.Fill()).ok().map(|_| true)
+}
+fn is_in_bar(kind: Kind, what: &UIElement) -> bool {
+    let back = if kind == Kind::Edge { Ok(what.clone()) } else { ilot::above(what, "Taskbar.TaskbarBackground") };
+    back.and_then(|b| ilot::above(&b, "Taskbar.TaskbarFrame")).is_ok()
+}
+
+/// Retient ce morceau tel que Windows l'a fait, puis l'habille.
+fn adopt(key: u64, kind: Kind, what: UIElement) {
+    let p = Rc::new(Piece {
+        key,
+        kind,
+        fill: RefCell::new(None),
+        opacity: Cell::new(what.Opacity().unwrap_or(1.0)),
+        round: Cell::default(),
+        what,
+        touched: Cell::new(false),
+        ours: RefCell::new(None),
+        island: RefCell::new(None),
+    });
     HERE.with(|h| {
-        for p in h.borrow().pieces.values() {
-            let _ = p.apply(s);
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.pieces.insert(key, p.clone());
         }
     });
+    let _ = p.apply(state());
+    if kind == Kind::Fill {
+        window();
+    }
+}
+
+/// Reprend les morceaux qui attendaient. Ceux qui n'ont rejoint aucune barre en trois secondes sont oubliés.
+fn adopt_waiting() {
+    let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.waiting)).unwrap_or_default());
+    let mut rest = vec![];
+    for mut w in all {
+        w.tries += 1;
+        let last = w.tries >= 75;
+        match is_ours(w.kind, &w.what) {
+            Some(true) => adopt(w.key, w.kind, w.what),
+            Some(false) => {}
+            None if !last => rest.push(w),
+            None if w.kind != Kind::Pill && is_in_bar(w.kind, &w.what) => adopt(w.key, w.kind, w.what),
+            None => {}
+        }
+    }
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.waiting.append(&mut rest);
+        }
+    });
+}
+
+/// Lâche les morceaux vraiment partis, rendus comme Windows les avait faits : ils peuvent resservir.
+/// Un écran débranché emporte ainsi sa barre et son îlot.
+fn let_go() {
+    let due: Vec<(u64, Rc<Piece>)> = HERE.with(|h| {
+        let Ok(mut h) = h.try_borrow_mut() else { return vec![] };
+        h.leaving.iter_mut().for_each(|l| l.1 += 1);
+        let keys: Vec<u64> = h.leaving.iter().filter(|l| l.1 >= 5).map(|l| l.0).collect();
+        h.leaving.retain(|l| l.1 < 5);
+        keys.into_iter().filter_map(|k| h.pieces.get(&k).map(|p| (k, p.clone()))).collect()
+    });
+    for (key, p) in due {
+        if p.what.cast::<FrameworkElement>().and_then(|f| f.IsLoaded()).unwrap_or(false) {
+            continue;
+        }
+        let _ = p.apply(PLAIN);
+        let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&key)));
+    }
+}
+
+/// Rien n'est tenu pendant qu'on change un élément : Windows peut rappeler cette bibliothèque avant d'avoir fini.
+fn apply_here() {
+    let s = state();
+    let all: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().cloned().collect()).unwrap_or_default());
+    for p in all {
+        let _ = p.apply(s);
+    }
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         SET => {
-            let s = State { look: wp.0 as u8, veil: (wp.0 >> 8) as u8, owner: lp.0 as u32 };
+            let s = State { look: wp.0 as u8, veil: (wp.0 >> 8) as u8, options: (wp.0 >> 16) as u8, owner: lp.0 as u32 };
             let old = std::mem::replace(&mut *STATE.lock().unwrap_or_else(|e| e.into_inner()), s);
             if old.owner != s.owner {
                 watch(hwnd, s.owner);
@@ -108,9 +348,66 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
             // Un GlassDesk plus récent a pu prendre le relais.
             if s.owner == lp.0 as u32 {
-                *s = State { look: 0, veil: 0, owner: 0 };
+                *s = PLAIN;
                 drop(s);
                 apply_here();
+                musique::forget();
+            }
+            LRESULT(0)
+        }
+        LEAVE => {
+            LEFT.store(true, Ordering::Relaxed);
+            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = PLAIN;
+            apply_here();
+            // Libérés hors de l'emprunt : cela peut rappeler cette bibliothèque.
+            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
+            if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let all = Shared((service, watcher));
+                std::thread::spawn(move || {
+                    let all = all;
+                    let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
+                });
+            }
+            let _ = DestroyWindow(hwnd);
+            LRESULT(1)
+        }
+        WM_COPYDATA => {
+            let ok = lp.0 != 0 && musique::receive(wp.0 as isize, &*(lp.0 as *const COPYDATASTRUCT));
+            if ok {
+                each_island(|i| i.sing());
+                match musique::pace() {
+                    Some(ms) => drop(SetTimer(Some(hwnd), BEAT, ms, None)),
+                    None => drop(KillTimer(Some(hwnd), BEAT)),
+                }
+            }
+            LRESULT(ok as isize)
+        }
+        VOLUME => {
+            musique::set_volume(Some(wp.0.min(100) as u8));
+            each_island(|i| i.run());
+            SetTimer(Some(hwnd), HUSH, 1500, None);
+            LRESULT(1)
+        }
+        FRONT => {
+            // L'explorateur a reçu le clic : Windows le laisse faire, alors qu'il refuse parfois à GlassDesk.
+            let ok = musique::wants_player() && SetForegroundWindow(HWND(wp.0 as *mut _)).as_bool();
+            LRESULT(ok as isize)
+        }
+        WM_TIMER if wp.0 == HUSH => {
+            let _ = KillTimer(Some(hwnd), HUSH);
+            musique::set_volume(None);
+            each_island(|i| i.run());
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == BEAT => {
+            each_island(|i| i.beat());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            adopt_waiting();
+            let_go();
+            if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.waiting.is_empty() && h.leaving.is_empty())) {
+                let _ = KillTimer(Some(hwnd), WAIT);
             }
             LRESULT(0)
         }
@@ -145,6 +442,21 @@ fn me() -> HINSTANCE {
     HINSTANCE(m.0)
 }
 
+/// La fenêtre invisible de ce fil, ouverte la première fois.
+fn window() -> HWND {
+    let h = HERE.with(|h| h.try_borrow().map(|h| h.window).unwrap_or_default());
+    if !h.0.is_null() {
+        return h;
+    }
+    let w = unsafe { open_window() };
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.window = w;
+        }
+    });
+    w
+}
+
 unsafe fn open_window() -> HWND {
     let class = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me(), lpszClassName: CLASS, ..Default::default() };
     RegisterClassW(&class);
@@ -159,34 +471,76 @@ struct Watcher {
 }
 
 impl Watcher_Impl {
-    fn seen(&self, link: &ParentChildRelation, e: &VisualElement, gone: bool) {
-        let (kind, name) = (e.Type.to_string(), e.Name.to_string());
+    fn seen(&self, _link: &ParentChildRelation, e: &VisualElement, gone: bool) {
+        if LEFT.load(Ordering::Relaxed) {
+            return;
+        }
         #[cfg(feature = "essai")]
-        note(link, &kind, &name, gone);
-        HERE.with(|h| {
-            let mut h = h.borrow_mut();
-            if gone {
-                h.pieces.remove(&e.Handle);
-                h.inside.remove(&e.Handle);
-                return;
-            }
-            let inside = kind == "Taskbar.TaskbarBackground" || h.inside.get(&link.Parent).copied().unwrap_or(false);
-            if !inside {
-                return;
-            }
-            h.inside.insert(e.Handle, true);
-            let fill = name == "BackgroundFill";
-            if !fill && name != "BackgroundStroke" && name != "ScreenEdgeStroke" {
-                return;
-            }
-            let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
-            let p = Piece { fill: if fill { what.cast::<Shape>().and_then(|s| s.Fill()).ok() } else { None }, opacity: what.Opacity().unwrap_or(1.0), what };
-            let _ = p.apply(state());
-            h.pieces.insert(e.Handle, p);
-            if h.window.0.is_null() {
-                h.window = unsafe { open_window() };
+        note(_link, e, gone);
+        // Appelé pour chaque élément dessiné par l'explorateur : les noms sont comparés sans être copiés.
+        let is = |b: &windows_core::BSTR, t: &str| b.len() == t.len() && b.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
+        // Déjà connu ? Windows annonce parfois deux fois le même morceau, ou le déplace.
+        enum Known {
+            Not,
+            Waiting,
+            Dressed(Rc<Piece>),
+            Leaving,
+        }
+        // Rien n'est libéré pendant l'emprunt : `_old` ne l'est qu'à la fin.
+        let (known, _old) = HERE.with(|h| {
+            let Ok(mut h) = h.try_borrow_mut() else { return (Known::Not, None) };
+            h.leaving.retain(|l| l.0 != e.Handle);
+            let at = h.waiting.iter().position(|w| w.key == e.Handle);
+            match (gone, h.pieces.get(&e.Handle).cloned()) {
+                (true, Some(_)) => {
+                    h.leaving.push((e.Handle, 0));
+                    (Known::Leaving, None)
+                }
+                (true, None) => (Known::Not, at.map(|i| h.waiting.swap_remove(i))),
+                (false, Some(p)) => (Known::Dressed(p), None),
+                (false, None) => (if at.is_some() { Known::Waiting } else { Known::Not }, None),
             }
         });
+        match known {
+            Known::Not if gone => return,
+            Known::Not => {}
+            Known::Waiting => return,
+            Known::Dressed(p) => {
+                let _ = p.apply(state());
+                return;
+            }
+            Known::Leaving => {
+                let _ = unsafe { SetTimer(Some(window()), WAIT, 40, None) };
+                return;
+            }
+        }
+        // Ce morceau est-il à habiller ?
+        let kind = if is(&e.Name, "BackgroundFill") {
+            Kind::Fill
+        } else if is(&e.Name, "BackgroundStroke") {
+            Kind::Line
+        } else if is(&e.Name, "ScreenEdgeStroke") {
+            Kind::Edge
+        } else if is(&e.Name, "BackgroundElement") && is(&e.Type, "Windows.UI.Xaml.Controls.Border") {
+            Kind::Pill
+        } else {
+            return;
+        };
+        let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) else { return };
+        match is_ours(kind, &what) {
+            Some(true) => return adopt(e.Handle, kind, what),
+            Some(false) => return,
+            None => {}
+        }
+        let added = HERE.with(|h| {
+            h.try_borrow_mut().is_ok_and(|mut h| {
+                h.waiting.push(Waiting { key: e.Handle, kind, what, tries: 0 });
+                true
+            })
+        });
+        if added {
+            let _ = unsafe { SetTimer(Some(window()), WAIT, 40, None) };
+        }
     }
 }
 
@@ -202,27 +556,24 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
     }
 }
 
-/// Note l'arbre de la barre dans un fichier, pour les essais.
+/// Note dans un fichier tout ce que Windows annonce, pour les essais.
 #[cfg(feature = "essai")]
-fn note(link: &ParentChildRelation, kind: &str, name: &str, gone: bool) {
+fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
     use std::io::Write;
-    static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
-    thread_local!(static DEPTH: RefCell<HashMap<u64, usize>> = RefCell::default());
-    let depth = DEPTH.with(|d| {
-        let mut d = d.borrow_mut();
-        let n = d.get(&link.Parent).map(|n| n + 1).unwrap_or(0);
-        d.insert(link.Child, n);
-        n
-    });
+    static FILE: Mutex<Option<(std::fs::File, std::time::Instant)>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let f = f.get_or_insert_with(|| std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"));
-    let _ = writeln!(f, "{}{}{kind}{}{name}", "  ".repeat(depth), if gone { "- " } else { "" }, if name.is_empty() { "" } else { " #" });
+    let (f, t) = f.get_or_insert_with(|| (std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"), std::time::Instant::now()));
+    let _ = writeln!(f, "{} {:?} {} {:x} dans {:x} {} #{}", t.elapsed().as_millis(), std::thread::current().id(), if gone { "-" } else { "+" }, e.Handle, link.Parent, *e.Type, *e.Name);
 }
 
 // ---------------- Chargement par l'explorateur ----------------
 
 struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
+/// Elle a cédé sa place : ce que l'explorateur dessine encore ne la regarde plus.
+static LEFT: AtomicBool = AtomicBool::new(false);
+/// Le lien avec la barre, à rompre pour céder la place.
+static LINK: Mutex<Option<Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>>> = Mutex::new(None);
 
 #[implement(IObjectWithSite)]
 struct Entry;
@@ -234,10 +585,11 @@ impl IObjectWithSite_Impl for Entry_Impl {
         // Le premier réglage arrive avec le chargement : la barre n'est jamais montrée à moitié habillée.
         if let Ok(b) = unsafe { tools.GetInitializationData() } {
             let n: Vec<u32> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [look, veil, owner] = n[..] {
-                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, owner };
+            if let [look, veil, owner, options] = n[..] {
+                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner };
             }
         }
+        LEFT.store(false, Ordering::Relaxed);
         // Depuis un autre fil : appelée d'ici, cette fonction attendrait le fil qui l'attend.
         let all = Shared((service, tools));
         std::thread::spawn(move || {
@@ -246,9 +598,8 @@ impl IObjectWithSite_Impl for Entry_Impl {
             let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));
             }
-            // L'explorateur garde cette bibliothèque : rien n'est rendu.
-            std::mem::forget((service, w));
         });
         Ok(())
     }

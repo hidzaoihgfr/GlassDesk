@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows-collections = "0.3"
+windows-future = "0.3"
 
 [build-dependencies]
 windows-bindgen = "0.65"
@@ -19,3 +20,7 @@ windows-bindgen = "0.65"
 [features]
 # Note tout ce que contient la barre des tâches, pour les essais.
 essai = []
+# Se fait passer pour la version d'après, pour essayer le passage de l'une à l'autre.
+suivante = []
+# Range la droite de la barre parmi les applications, comme les Windows récents, pour l'essayer sur les autres.
+recente = []

@@ -1,0 +1,23 @@
+name: Publier
+
+# Met en ligne la version déjà essayée, sans tout recommencer : l'exécutable est celui des essais réussis de ce même envoi.
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: L'exécutable des essais réussis
+        run: |
+          id=$(gh run list --workflow essai.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$id" ]; then echo "Les essais de cet envoi n'ont pas réussi : rien n'est publié."; exit 1; fi
+          gh run download "$id" -n GlassDesk -D sortie
+      - name: Publier
+        run: .github/essai/publier.sh

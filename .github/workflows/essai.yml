@@ -1,0 +1,277 @@
+name: Essai sous Windows
+
+# Compile GlassDesk, puis l'essaie sur le vrai bureau de deux Windows : l'un pour PC ordinaire, l'autre plus récent, pour PC ARM.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", ".github/workflows/publier.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: essai-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  essai:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Plusieurs machines à la fois : ces parties ne dépendent pas l'une de l'autre.
+        include:
+          - { nom: x64, partie: bureau, os: windows-latest }
+          - { nom: x64, partie: installation, os: windows-latest }
+          - { nom: x64, partie: version, os: windows-latest }
+          - { nom: x64, partie: musique, os: windows-latest }
+          - { nom: arm, partie: bureau, os: windows-11-arm }
+          - { nom: arm, partie: musique, os: windows-11-arm }
+    name: essai (${{ matrix.nom }}-${{ matrix.partie }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire. Ils s'installent pendant la compilation.
+      - name: Outils vidéo de Windows
+        if: matrix.nom == 'x64'
+        shell: pwsh
+        run: |
+          'Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded | Out-File "$PSScriptRoot\video.txt"; New-Item "$PSScriptRoot\video.fini"' | Set-Content "$env:RUNNER_TEMP\video.ps1"
+          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\video.ps1`"" -WindowStyle Hidden
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.partie == 'musique' && 'bureau' || matrix.partie }}
+          cache-on-failure: true
+      - name: La partie qui habille la barre
+        shell: pwsh
+        run: |
+          if ("${{ matrix.partie }}" -eq "bureau") {
+            # La même, qui se fait passer pour la version d'après.
+            cargo build --locked --release -p barre --features suivante
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\barre.dll barre\suivante.dll
+            # Et la même, sur une barre rangée comme celle des Windows récents.
+            cargo build --locked --release -p barre --features recente
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\barre.dll barre\recente.dll
+          }
+          cargo build --locked --release -p barre
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\barre.dll barre\barre.dll
+      - name: Compiler
+        if: matrix.partie != 'version'
+        run: cargo build --locked --release --features essai
+      # La version à donner : la même, sans les commandes d'essai.
+      - name: Version à installer
+        if: matrix.partie == 'version'
+        shell: pwsh
+        run: |
+          cargo test --locked --release --features essai --no-run
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory -Force sortie | Out-Null
+          Copy-Item target\release\glassdesk.exe sortie\GlassDesk.exe
+          "taille : $([Math]::Round((Get-Item sortie\GlassDesk.exe).Length / 1MB, 1)) Mo"
+      - name: Outils vidéo prêts
+        if: matrix.nom == 'x64'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
+          Get-Content "$env:RUNNER_TEMP\video.txt"
+          if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) { "les outils vidéo manquent"; exit 1 }
+      - name: Essais du code
+        if: matrix.partie == 'version' || (matrix.nom == 'arm' && matrix.partie == 'bureau')
+        run: cargo test --locked --release --features essai -- --nocapture
+      - name: Essais de la partie qui habille la barre
+        if: matrix.partie == 'version'
+        run: cargo test --locked --release -p barre
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          # Thème sombre et transparence, comme chez la plupart des joueurs. Sur ARM, l'accueil de Windows cache encore le bureau.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 10
+          # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+      - name: Barre et fond d'écran
+        if: matrix.partie == 'bureau'
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-bureau
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          # Ce que Windows range avec les applications, sur cette machine.
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
+          exit $c
+      # Un faux lecteur de musique, et de vrais clics dans la barre.
+      - name: Musique dans la barre
+        if: matrix.partie == 'musique'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages5"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-musique
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages5\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
+          exit $c
+      - name: Cinq démarrages de l'explorateur
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages4"
+          Stop-Process -Name explorer -Force; Start-Sleep 10
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          target\release\glassdesk.exe --essai-redemarrages
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages4\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 10
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
+      - name: La version d'après prend la place
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages3"
+          target\release\glassdesk.exe --essai-suivante "$pwd\barre\suivante.dll"
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages3\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
+      - name: La droite de la barre, comme sur un Windows récent
+        if: matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages6"
+          target\release\glassdesk.exe --essai-recent "$pwd\barre\recente.dll"
+          $c = $LASTEXITCODE
+          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          exit $c
+      # Le deuxième écran d'Écho : un vrai écran pour Windows, sans rien de branché.
+      - uses: actions/checkout@v4
+        if: matrix.nom == 'x64' && matrix.partie == 'bureau' && !cancelled()
+        with:
+          repository: hidzaoihgfr/echo
+          path: echo
+      - name: Deux écrans
+        if: matrix.nom == 'x64' && matrix.partie == 'bureau' && !cancelled()
+        timeout-minutes: 6
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Push-Location echo; pilote\obtenir.ps1; Pop-Location
+          $c = (Get-AuthenticodeSignature echo\pilote\MttVDD.cat).SignerCertificate
+          $s = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add($c); $s.Close()
+          gh release download v0.3.0 -R hidzaoihgfr/echo -p Echo.exe -D echo --clobber
+          $p = Start-Process echo\Echo.exe "--installer-pilote" -Wait -PassThru
+          "installation de l'écran virtuel : code $($p.ExitCode)"
+          # Une barre des tâches sur chaque écran.
+          Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" MMTaskbarEnabled 1 -Type DWord
+          DisplaySwitch.exe /extend; Start-Sleep 5
+          Stop-Process -Name explorer -Force; Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages2"
+          target\release\glassdesk.exe --essai-ecrans
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages2\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          # Un échec ici se comprend avec une bibliothèque bavarde, qui note ce que Windows annonce.
+          if ($c) {
+            cargo build --locked --release -p barre --features essai
+            Copy-Item target\release\barre.dll barre\bavarde.dll
+            Stop-Process -Name explorer -Force; Start-Sleep 12
+            target\release\glassdesk.exe --essai-sonde "$pwd\barre\bavarde.dll"
+          }
+          Start-Process echo\Echo.exe "--retirer-pilote" -Wait
+          exit $c
+      - name: Photos
+        if: (matrix.partie == 'bureau' || matrix.partie == 'musique') && !cancelled()
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName.Split("-")[0]; "photo $n : $($_.BaseName)"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }
+      - name: Installation, icône, mise à jour, retrait
+        if: matrix.partie == 'installation'
+        shell: pwsh
+        run: .github\essai\installation.ps1
+      - name: Par-dessus la version publiée
+        if: matrix.partie == 'version'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github\essai\succession.ps1 sortie\GlassDesk.exe
+      # Un programme sans signature, qui s'installe et touche à la barre des tâches, peut inquiéter l'antivirus : autant le savoir ici.
+      - name: Antivirus de Windows
+        if: matrix.partie == 'version' && !cancelled()
+        shell: pwsh
+        run: |
+          $av = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $av)) { "absent de cette machine"; exit 0 }
+          & $av -SignatureUpdate | Select-Object -Last 2
+          $mal = 0
+          foreach ($f in "sortie\GlassDesk.exe", "barre\barre.dll") {
+            $dit = & $av -Scan -ScanType 3 -File "$pwd\$f" -DisableRemediation | Out-String
+            $dit
+            if ($dit -match "LIST OF DETECTED THREATS") { $mal = 1 }
+          }
+          exit $mal
+      - uses: actions/upload-artifact@v4
+        if: matrix.partie == 'version'
+        with:
+          name: GlassDesk
+          path: sortie/GlassDesk.exe
+
+  # Seulement si tout a réussi, sur les deux Windows.
+  deposer:
+    needs: essai
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GlassDesk
+          path: sortie
+      # Construction du moment, pour l'essayer avant de la publier.
+      - name: Déposer la version d'essai
+        if: ${{ !startsWith(github.event.head_commit.message, 'Publier') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete essai --cleanup-tag --yes 2>/dev/null || true
+          gh release create essai sortie/GlassDesk.exe --target "$GITHUB_SHA" --prerelease --title "GlassDesk, version d'essai" --notes "Construction du moment, pas encore publiée. Prenez plutôt la dernière version."
+      # Une version que les GlassDesk installés iront chercher : seulement quand l'envoi s'appelle « Publier… ».
+      - name: Publier
+        if: startsWith(github.event.head_commit.message, 'Publier')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/essai/publier.sh

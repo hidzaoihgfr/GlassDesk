@@ -10,3 +10,7 @@
 
 ## Déjà en place
 - Un compte GitHub existe et il est relié à Claude : ne jamais proposer d'en créer un.
+
+## Technique
+- L'explorateur garde `barre.dll` ouverte jusqu'à ce qu'il redémarre, et n'en accepte qu'une à la fois. Dès que `barre/` sait faire quelque chose de nouveau : donner un nouveau nom à sa fenêtre (`CLASS`), et l'ajouter en tête de `KNOWN` dans `src/win/barre.rs`.
+- Publier : un envoi sur `main` dont le message commence par « Publier », avec le numéro changé dans `Cargo.toml` et `NOUVEAUTES.md`.

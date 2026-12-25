@@ -1,0 +1,33 @@
+# Nouveautés
+
+## 0.4.1 | 2026-12-25
+- Les deux bulles de droite apparaissent sur toutes les versions de Windows 11.
+- L'avancée du morceau et le volume glissent au lieu de sauter, le son aussi.
+- Un nouveau morceau remplace l'ancien en douceur.
+
+## 0.4.0 | 2026-12-25
+- À gauche de la barre, la musique : pochette, titre, boutons et avancée du morceau. Elle apparaît quand vous écoutez quelque chose.
+- Un clic sur la pochette ouvre le lecteur, et la molette change le volume.
+- À droite, une bulle de verre pour les icônes et une autre pour l'heure.
+- Les icônes de vos applications grossissent sous la souris.
+- Tout se coupe dans les options de la barre.
+
+## 0.3.2 | 2026-12-24
+- L'îlot de verre entoure aussi le menu Démarrer et la recherche, quand elle est affichée en toutes lettres.
+
+## 0.3.1 | 2026-12-24
+- L'îlot de verre s'arrête bien après vos applications, sur tous vos écrans.
+
+## 0.3.0 | 2026-12-24
+- Nouvel aspect pour la barre, « Îlot de verre » : le verre entoure seulement vos applications, et s'agrandit quand vous en ouvrez une autre.
+- Un halo suit la souris, comme dans Pulse.
+- Quand l'écran d'Écho se rebranche, sa barre est habillée elle aussi.
+- La barre de Windows revient toujours quand GlassDesk se ferme.
+
+## 0.2.0 | 2026-12-24
+- Un fond différent sur chaque écran, ou le même partout : cliquez sur l'écran à changer.
+- Le fond est animé sur tous les écrans, celui d'Écho compris.
+
+## 0.1.0 | 2026-12-24
+- La barre des tâches devient transparente, ou en verre dépoli.
+- Des fonds d'écran animés, à choisir, à installer ou à ajouter.

@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 use windows_core::{Interface, Result, HSTRING};
+use windows_numerics::Vector2;
 
 /// Ce que porte un envoi de GlassDesk : le morceau, ou sa pochette. Les mêmes que dans `src/win/musique.rs`.
 const SONG: usize = 1;
@@ -101,9 +102,10 @@ pub fn wants_player() -> bool {
 pub fn forget() {
     hear(|h| *h = Heard::default());
 }
-/// Le morceau avance-t-il ?
-pub fn is_playing() -> bool {
-    heard().song.is_some_and(|s| s.shown && s.playing)
+/// Si le morceau avance, le temps entre deux pas de sa ligne, en millièmes de seconde : assez court pour qu'on ne voie
+/// jamais un pas, et pas plus souvent que nécessaire.
+pub fn pace() -> Option<u32> {
+    heard().song.filter(|s| s.shown && s.playing).map(|s| if s.long > 0.0 { (s.long * 0.6).clamp(33.0, 200.0) as u32 } else { 200 })
 }
 
 fn white(a: f32) -> Result<SolidColorBrush> {
@@ -161,42 +163,114 @@ fn triangle(p: [(f32, f32); 3]) -> Result<Polygon> {
     Ok(t)
 }
 
-/// Un bouton : sa pastille, qui s'éclaire sous la souris, et ses dessins.
+/// Un bouton : sa pastille, qui s'éclaire sous la souris, et ses dessins, qui se fondent l'un dans l'autre.
 struct Button {
     face: Border,
     light: SolidColorBrush,
-    drawings: Vec<UIElement>,
+    drawings: Vec<(UIElement, ScaleTransform)>,
 }
 
 impl Button {
     /// Chaque dessin est un groupe de formes, un seul est visible à la fois.
     fn new(drawings: Vec<Vec<UIElement>>) -> Result<Button> {
         let (face, on, light) = (Border::new()?, Canvas::new()?, white(0.0)?);
-        face.SetWidth(KEY as f64 - 2.0)?;
-        face.SetHeight(KEY as f64 - 2.0)?;
+        let side = KEY as f64 - 2.0;
+        face.SetWidth(side)?;
+        face.SetHeight(side)?;
         let r = 9.0;
         face.SetCornerRadius(CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r })?;
         face.SetBackground(&light)?;
         face.SetIsHitTestVisible(false)?;
         let mut all = vec![];
         for d in drawings {
-            let one = Canvas::new()?;
+            let (one, size) = (Canvas::new()?, ScaleTransform::new()?);
             for shape in d {
                 one.cast::<Panel>()?.Children()?.Append(&shape)?;
             }
+            size.SetCenterX(side / 2.0)?;
+            size.SetCenterY(side / 2.0)?;
+            one.SetRenderTransform(&size)?;
             on.cast::<Panel>()?.Children()?.Append(&one)?;
-            all.push(one.cast()?);
+            all.push((one.cast()?, size));
         }
         face.SetChild(&on)?;
         Ok(Button { face, light, drawings: all })
     }
-    fn show(&self, which: usize, can: bool, over: f32) {
-        for (i, d) in self.drawings.iter().enumerate() {
-            let _ = d.SetVisibility(if i == which { Visibility::Visible } else { Visibility::Collapsed });
+    /// `which` : le dessin montré, ou entre deux. `can` et `over` : sa force, et celle de sa pastille.
+    fn show(&self, left: f32, which: f32, can: f32, over: f32) {
+        let _ = Canvas::SetLeft(&self.face, left as f64);
+        for (i, (d, size)) in self.drawings.iter().enumerate() {
+            let seen = (1.0 - (which - i as f32).abs()).clamp(0.0, 1.0) as f64;
+            let _ = d.SetOpacity(seen);
+            let _ = size.SetScaleX(0.6 + 0.4 * seen);
+            let _ = size.SetScaleY(0.6 + 0.4 * seen);
         }
-        let _ = self.face.SetOpacity(if can { 1.0 } else { 0.35 });
-        let _ = self.light.SetColor(Color { A: if can { (over * 255.0) as u8 } else { 0 }, R: 255, G: 255, B: 255 });
+        let _ = self.face.SetOpacity(can as f64);
+        let _ = self.light.SetColor(Color { A: (over.clamp(0.0, 1.0) * 255.0) as u8, R: 255, G: 255, B: 255 });
     }
+}
+
+/// La ligne d'avancée. Dessinée par le compositeur de Windows, elle glisse sans s'arrêter aux points de l'écran.
+struct Line {
+    root: ShapeVisual,
+    full: CompositionRoundedRectangleGeometry,
+    done: CompositionRoundedRectangleGeometry,
+    ink: CompositionColorBrush,
+}
+
+impl Line {
+    fn new(on: &UIElement) -> Result<Line> {
+        let c = ElementCompositionPreview::GetElementVisual(on)?.Compositor()?;
+        let root = c.CreateShapeVisual()?;
+        let shape = |light: f32| -> Result<(CompositionRoundedRectangleGeometry, CompositionColorBrush)> {
+            let (g, b) = (c.CreateRoundedRectangleGeometry()?, c.CreateColorBrushWithColor(ink(light))?);
+            let s = c.CreateSpriteShapeWithGeometry(&g)?;
+            s.SetFillBrush(&b)?;
+            root.Shapes()?.Append(&s)?;
+            Ok((g, b))
+        };
+        let ((full, _), (done, ink)) = (shape(0.22)?, shape(1.0)?);
+        ElementCompositionPreview::SetElementChildVisual(on, &root)?;
+        Ok(Line { root, full, done, ink })
+    }
+    /// `wide`, `high` : la taille de la bulle. `part` : ce qui est rempli, de 0 à 1.
+    fn show(&self, wide: f32, high: f32, part: f32, thick: f32, light: f32, seen: f32) -> Result<()> {
+        let (w, h) = ((wide - 2.0 * LINE).max(0.0), 2.0 + thick);
+        self.root.SetSize(Vector2 { X: wide.max(1.0), Y: high.max(1.0) })?;
+        self.root.SetOpacity(seen)?;
+        self.ink.SetColor(ink(light))?;
+        for (g, w) in [(&self.full, w), (&self.done, w * part.clamp(0.0, 1.0))] {
+            g.SetOffset(Vector2 { X: LINE, Y: high - 5.0 - thick / 2.0 })?;
+            g.SetSize(Vector2 { X: w, Y: h })?;
+            g.SetCornerRadius(Vector2 { X: h / 2.0, Y: h / 2.0 })?;
+        }
+        Ok(())
+    }
+}
+fn ink(a: f32) -> Color {
+    Color { A: (a.clamp(0.0, 1.0) * 255.0) as u8, R: 255, G: 255, B: 255 }
+}
+
+/// Tout ce qui glisse d'une valeur à l'autre, au lieu de sauter. De 0 à 1, sauf le temps et les places.
+#[derive(Clone, Copy, Default)]
+struct Glide {
+    /// Le temps écrit, en secondes, et la part du morceau déjà passée.
+    at: f32,
+    part: f32,
+    /// Le volume, et combien il se montre à la place de l'avancée.
+    volume: f32,
+    loud: f32,
+    line: f32,
+    thick: f32,
+    /// Où sont les boutons et le temps.
+    keys: f32,
+    time: f32,
+    /// Lecture ou pause, puis la pastille et la force de chaque bouton.
+    pause: f32,
+    over: [f32; 3],
+    can: [f32; 3],
+    /// Le titre et la pochette : ceux d'avant s'effacent, puis les nouveaux apparaissent.
+    fresh: f32,
 }
 
 /// Ce qui se voit dans la bulle, sur un écran.
@@ -207,10 +281,11 @@ pub struct Music {
     note: TextBlock,
     title: TextBlock,
     artist: TextBlock,
+    /// Prend la place de l'artiste pendant que la molette tourne.
+    level: TextBlock,
     time: TextBlock,
     buttons: [Button; 3],
-    line: Rectangle,
-    done: Rectangle,
+    line: Line,
     /// Largeur des textes et du temps, mesurées à chaque morceau.
     sizes: Cell<(f32, f32)>,
     plan: Cell<Plan>,
@@ -218,8 +293,10 @@ pub struct Music {
     over: Cell<Option<Spot>>,
     down: Cell<Option<Spot>>,
     drawn: RefCell<Option<Rc<Vec<u8>>>>,
-    /// Un nouveau morceau apparaît en douceur, de 0 à 1.
-    fresh: Cell<f32>,
+    glide: Cell<Glide>,
+    /// L'ancien morceau est en train de s'effacer, et le nouveau vient de prendre sa place.
+    leaving: Cell<bool>,
+    changed: Cell<bool>,
 }
 
 impl Music {
@@ -246,17 +323,14 @@ impl Music {
         note.SetFontFamily(&FontFamily::CreateInstanceWithName(&HSTRING::from("Segoe Fluent Icons, Segoe MDL2 Assets"))?)?;
         note.SetText(&HSTRING::from("\u{E8D6}"))?;
         let (title, artist, time) = (label(12.0, 600, 1.0, 150.0)?, label(11.0, 400, 0.72, 150.0)?, label(11.0, 400, 0.84, 120.0)?);
+        let level = label(11.0, 400, 0.72, 150.0)?;
         let back = vec![block(7.0, 8.0, 2.0, 12.0)?.cast()?, triangle([(20.0, 9.0), (20.0, 19.0), (12.0, 14.0)])?.cast()?];
         let play = vec![triangle([(10.5, 8.5), (10.5, 19.5), (19.5, 14.0)])?.cast()?];
         let pause = vec![block(8.0, 8.0, 4.0, 12.0)?.cast()?, block(16.0, 8.0, 4.0, 12.0)?.cast()?];
         let next = vec![triangle([(8.0, 9.0), (8.0, 19.0), (16.0, 14.0)])?.cast()?, block(19.0, 8.0, 2.0, 12.0)?.cast()?];
         let buttons = [Button::new(vec![back])?, Button::new(vec![play, pause])?, Button::new(vec![next])?];
-        let (line, done) = (block(0.0, 0.0, 10.0, 2.0)?, block(0.0, 0.0, 0.0, 2.0)?);
-        line.SetFill(&white(0.22)?)?;
-        for r in [&line, &done] {
-            r.SetIsHitTestVisible(false)?;
-        }
-        for (e, x, y) in [(picture.cast()?, PAD, 5.0), (note.cast()?, 14.5, 13.5), (title.cast()?, 0.0, 5.0), (artist.cast()?, 0.0, 20.0), (time.cast()?, 0.0, 13.0), (line.cast()?, LINE, 0.0), (done.cast::<UIElement>()?, LINE, 0.0)] {
+        let line = Line::new(&e)?;
+        for (e, x, y) in [(picture.cast()?, PAD, 5.0), (note.cast()?, 14.5, 13.5), (title.cast()?, 0.0, 5.0), (artist.cast()?, 0.0, 20.0), (level.cast()?, 0.0, 20.0), (time.cast::<UIElement>()?, 0.0, 13.0)] {
             put(&all, &e, x, y)?;
         }
         for b in &buttons {
@@ -269,6 +343,7 @@ impl Music {
                     crate::with_island(key, |i| {
                         if let Some(m) = i.music() {
                             f(&m, e);
+                            i.run();
                         }
                     });
                 }
@@ -301,17 +376,19 @@ impl Music {
             note,
             title,
             artist,
+            level,
             time,
             buttons,
             line,
-            done,
             sizes: Cell::default(),
             plan: Cell::default(),
             high: Cell::new(44.0),
             over: Cell::new(None),
             down: Cell::new(None),
             drawn: RefCell::new(None),
-            fresh: Cell::new(1.0),
+            glide: Cell::default(),
+            leaving: Cell::new(false),
+            changed: Cell::new(false),
         };
         m.read();
         Ok(m)
@@ -326,15 +403,16 @@ impl Music {
         }
     }
 
-    /// Prend le dernier morceau annoncé.
+    /// Prend le dernier morceau annoncé. S'il est nouveau, l'ancien s'efface d'abord.
     pub fn read(&self) {
         let h = heard();
         let Some(s) = &h.song else { return };
-        if self.title.Text().map(|t| t != s.title.as_str()).unwrap_or(true) {
-            self.fresh.set(0.0);
+        let same = self.drawn.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| Rc::ptr_eq(d, &h.picture)));
+        let other = !same || self.title.Text().map(|t| t != s.title.as_str()).unwrap_or(true);
+        if other && self.glide.get().fresh > 0.0 {
+            return self.leaving.set(true);
         }
         write(&self.title, &s.title);
-        let same = self.drawn.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| Rc::ptr_eq(d, &h.picture)));
         if !same {
             let _ = self.draw(&h.picture);
             if let Ok(mut d) = self.drawn.try_borrow_mut() {
@@ -348,26 +426,82 @@ impl Music {
         // Le temps garde la place de sa plus longue écriture : la bulle ne tremble pas à chaque seconde.
         write(&self.time, &if s.long > 0.0 { format!("{0} / {0}", clock(s.long)) } else { String::new() });
         write(&self.artist, &s.artist);
-        // Sans artiste, le titre se met au milieu.
-        let _ = Canvas::SetTop(&self.title, if s.artist.is_empty() { 13.0 } else { 5.0 });
         let time = if s.long > 0.0 { width(&self.time) } else { 0.0 };
         self.sizes.set((width(&self.title).max(width(&self.artist)).max(LEAST), time));
         self.reveal();
-        self.beat();
-        self.paint();
+        self.changed.set(true);
     }
-    /// Avance de `dt` secondes. `true` : plus rien ne bouge.
+    /// Un nouveau morceau vient de s'écrire : la bulle est à remesurer.
+    pub fn has_changed(&self) -> bool {
+        self.changed.replace(false)
+    }
+
+    /// Avance de `dt` secondes. `true` : plus rien ne glisse.
     pub fn step(&self, dt: f32) -> bool {
-        let mut f = self.fresh.get();
-        if f == 1.0 {
-            return true;
+        let h = heard();
+        let Some(s) = &h.song else { return true };
+        let (mut g, p, now, long) = (self.glide.get(), self.plan.get(), s.now() as f32, s.long as f32);
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        let mut still = true;
+        let mut go = |a: &mut f32, b: f32, speed: f32, near: f32| still &= to(a, b, dt, speed, near);
+        // Tant que le morceau avance tout seul, ses pas sont plus petits que ces écarts : il les fait sans glisser.
+        go(&mut g.at, now, 9.0, 0.4);
+        go(&mut g.part, if long > 0.0 { now / long } else { 0.0 }, 9.0, 0.003);
+        if let Some(v) = h.volume {
+            if g.loud == 0.0 {
+                g.volume = v as f32 / 100.0;
+            }
+            go(&mut g.volume, v as f32 / 100.0, 13.0, 0.002);
         }
-        let still = to(&mut f, 1.0, dt, 7.0, 0.01);
-        self.fresh.set(f);
-        for e in [self.picture.cast::<UIElement>(), self.note.cast(), self.title.cast(), self.artist.cast()].into_iter().flatten() {
-            let _ = e.SetOpacity(f as f64);
+        go(&mut g.loud, on(h.volume.is_some()), 11.0, 0.01);
+        go(&mut g.line, on(long > 0.0 || h.volume.is_some()), 10.0, 0.01);
+        go(&mut g.thick, on(matches!(self.over.get(), Some(Spot::Line(_))) && s.can[3]), 16.0, 0.02);
+        go(&mut g.keys, p.keys, 13.0, 0.2);
+        go(&mut g.time, p.time.unwrap_or(p.keys + 3.0 * KEY), 13.0, 0.2);
+        go(&mut g.pause, on(s.playing), 17.0, 0.01);
+        for (i, me) in [Spot::Previous, Spot::Toggle, Spot::Next].into_iter().enumerate() {
+            let over = if self.down.get() == Some(me) { 0.26 } else if self.over.get() == Some(me) { 0.13 } else { 0.0 };
+            go(&mut g.over[i], if s.can[i] { over } else { 0.0 }, 18.0, 0.004);
+            go(&mut g.can[i], if s.can[i] { 1.0 } else { 0.35 }, 12.0, 0.01);
+        }
+        go(&mut g.fresh, on(!self.leaving.get()), if self.leaving.get() { 24.0 } else { 8.0 }, 0.02);
+        self.glide.set(g);
+        if self.leaving.get() && g.fresh == 0.0 {
+            self.leaving.set(false);
+            self.read();
+            return false;
         }
         still
+    }
+
+    /// Dessine tout là où il en est. `left`, `wide` : la bulle. `seen` : sa transparence.
+    pub fn place(&self, left: f32, wide: f32, seen: f32) {
+        let _ = self.all.SetMargin(Thickness { Left: left as f64, Top: TOP as f64, Right: 0.0, Bottom: 0.0 });
+        let _ = self.all.SetOpacity(seen as f64);
+        let _ = self.all.SetVisibility(if seen > 0.0 { Visibility::Visible } else { Visibility::Collapsed });
+        let (g, Some(s)) = (self.glide.get(), heard().song) else { return };
+        if seen == 0.0 {
+            return;
+        }
+        let part = g.part + (g.volume - g.part) * g.loud;
+        let _ = self.line.show(wide, self.high.get(), part, g.thick, 1.0 - 0.25 * g.loud, g.line);
+        if s.long > 0.0 {
+            write(&self.time, &format!("{} / {}", clock(g.at as f64), clock(s.long)));
+        }
+        if g.loud > 0.0 {
+            write(&self.level, &format!("Volume {:.0} %", g.volume * 100.0));
+        }
+        // Sans artiste, le titre se met au milieu, et laisse sa place au volume quand il se montre.
+        let _ = Canvas::SetTop(&self.title, if s.artist.is_empty() { 13.0 - 8.0 * g.loud as f64 } else { 5.0 });
+        let _ = self.artist.SetOpacity((g.fresh * (1.0 - g.loud)) as f64);
+        let _ = self.level.SetOpacity(g.loud as f64);
+        for e in [self.picture.cast::<UIElement>(), self.note.cast(), self.title.cast()].into_iter().flatten() {
+            let _ = e.SetOpacity(g.fresh as f64);
+        }
+        let _ = Canvas::SetLeft(&self.time, g.time as f64);
+        for (i, b) in self.buttons.iter().enumerate() {
+            b.show(g.keys + KEY * i as f32 + 1.0, if i == 1 { g.pause } else { 0.0 }, g.can[i], g.over[i]);
+        }
     }
 
     fn draw(&self, picture: &[u8]) -> Result<()> {
@@ -391,38 +525,6 @@ impl Music {
         self.picture.SetFill(&ink)
     }
 
-    /// Le temps et la ligne d'avancée, une fois par seconde.
-    pub fn beat(&self) {
-        let h = heard();
-        let Some(s) = &h.song else { return };
-        let now = s.now();
-        if s.long > 0.0 {
-            write(&self.time, &format!("{} / {}", clock(now), clock(s.long)));
-        }
-        let part = match h.volume {
-            Some(v) => v as f64 / 100.0,
-            None if s.long > 0.0 => now / s.long,
-            None => 0.0,
-        };
-        let full = (self.plan.get().wide - 2.0 * LINE).max(0.0) as f64;
-        let _ = self.done.SetWidth(full * part.clamp(0.0, 1.0));
-        let _ = self.line.SetOpacity(if s.long > 0.0 || h.volume.is_some() { 1.0 } else { 0.0 });
-        let _ = self.done.SetOpacity(if h.volume.is_some() { 0.7 } else { 1.0 });
-        write(&self.artist, &h.volume.map_or_else(|| s.artist.clone(), |v| format!("Volume {v} %")));
-    }
-
-    fn paint(&self) {
-        let Some(s) = heard().song else { return };
-        for (i, b) in self.buttons.iter().enumerate() {
-            let me = [Spot::Previous, Spot::Toggle, Spot::Next][i];
-            let over = if self.down.get() == Some(me) { 0.26 } else if self.over.get() == Some(me) { 0.13 } else { 0.0 };
-            b.show((i == 1 && s.playing) as usize, s.can[i], over);
-        }
-        let on = matches!(self.over.get(), Some(Spot::Line(_))) && s.can[3];
-        let _ = self.line.SetHeight(if on { 3.0 } else { 2.0 });
-        let _ = self.done.SetHeight(if on { 3.0 } else { 2.0 });
-    }
-
     /// Ses trois tailles possibles, de la plus complète à la plus petite. `None` : rien à montrer.
     pub fn wants(&self) -> Option<[f32; 3]> {
         let (text, time) = self.sizes.get();
@@ -432,9 +534,11 @@ impl Music {
     /// Montre les textes qui ont leur place.
     fn reveal(&self) {
         let p = self.plan.get();
-        for (e, at) in [(&self.title, p.text), (&self.artist, p.text), (&self.time, p.time)] {
+        for (e, at) in [(&self.title, p.text), (&self.artist, p.text), (&self.level, p.text), (&self.time, p.time)] {
             let _ = e.SetVisibility(if at.is_some() { Visibility::Visible } else { Visibility::Collapsed });
-            let _ = Canvas::SetLeft(e, at.unwrap_or(0.0) as f64);
+        }
+        for e in [&self.title, &self.artist, &self.level] {
+            let _ = Canvas::SetLeft(e, p.text.unwrap_or(0.0) as f64);
         }
     }
 
@@ -448,23 +552,8 @@ impl Music {
         self.plan.set(p);
         self.high.set(high);
         self.reveal();
-        for (i, b) in self.buttons.iter().enumerate() {
-            let _ = Canvas::SetLeft(&b.face, (p.keys + KEY * i as f32 + 1.0) as f64);
-        }
         let _ = self.all.SetWidth(p.wide as f64);
         let _ = self.all.SetHeight(high as f64);
-        let _ = self.line.SetWidth((p.wide - 2.0 * LINE).max(0.0) as f64);
-        for r in [&self.line, &self.done] {
-            let _ = Canvas::SetTop(r, (high - 5.0) as f64);
-        }
-        self.beat();
-    }
-
-    /// Suit la bulle : son bord gauche, et sa transparence.
-    pub fn place(&self, left: f32, seen: f32) {
-        let _ = self.all.SetMargin(Thickness { Left: left as f64, Top: TOP as f64, Right: 0.0, Bottom: 0.0 });
-        let _ = self.all.SetOpacity(seen as f64);
-        let _ = self.all.SetVisibility(if seen > 0.0 { Visibility::Visible } else { Visibility::Collapsed });
     }
 
     fn under(&self, e: &PointerRoutedEventArgs) -> Option<Spot> {
@@ -474,9 +563,7 @@ impl Music {
     fn hover(&self, s: Option<Spot>) {
         // Seul le genre compte : sur la ligne, la place exacte change à chaque point.
         let line = |s: Option<Spot>| if let Some(Spot::Line(_)) = s { Some(Spot::Line(0.0)) } else { s };
-        if self.over.replace(line(s)) != line(s) {
-            self.paint();
-        }
+        self.over.set(line(s));
     }
     fn press(&self, e: &PointerRoutedEventArgs) {
         // Le clic droit reste celui de Windows.
@@ -484,7 +571,6 @@ impl Music {
             return;
         }
         self.down.set(self.under(e));
-        self.paint();
         let _ = e.SetHandled(true);
     }
     fn release(&self, e: &PointerRoutedEventArgs) {
@@ -511,8 +597,6 @@ impl Music {
                 _ => {}
             }
         }
-        self.beat();
-        self.paint();
     }
 }
 

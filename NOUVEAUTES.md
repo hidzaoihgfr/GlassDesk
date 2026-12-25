@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 0.4.1 | 2026-12-25
+- Les deux bulles de droite apparaissent sur toutes les versions de Windows 11.
+- L'avancée du morceau et le volume glissent au lieu de sauter, le son aussi.
+- Un nouveau morceau remplace l'ancien en douceur.
+
 ## 0.4.0 | 2026-12-25
 - À gauche de la barre, la musique : pochette, titre, boutons et avancée du morceau. Elle apparaît quand vous écoutez quelque chose.
 - Un clic sur la pochette ouvre le lecteur, et la molette change le volume.

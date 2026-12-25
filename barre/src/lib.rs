@@ -29,9 +29,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre5");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre6");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre7");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -375,18 +375,17 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let ok = lp.0 != 0 && musique::receive(wp.0 as isize, &*(lp.0 as *const COPYDATASTRUCT));
             if ok {
                 each_island(|i| i.sing());
-                if musique::is_playing() {
-                    SetTimer(Some(hwnd), BEAT, 1000, None);
-                } else {
-                    let _ = KillTimer(Some(hwnd), BEAT);
+                match musique::pace() {
+                    Some(ms) => drop(SetTimer(Some(hwnd), BEAT, ms, None)),
+                    None => drop(KillTimer(Some(hwnd), BEAT)),
                 }
             }
             LRESULT(ok as isize)
         }
         VOLUME => {
             musique::set_volume(Some(wp.0.min(100) as u8));
-            each_island(|i| i.music().iter().for_each(|m| m.beat()));
-            SetTimer(Some(hwnd), HUSH, 1400, None);
+            each_island(|i| i.run());
+            SetTimer(Some(hwnd), HUSH, 1500, None);
             LRESULT(1)
         }
         FRONT => {
@@ -397,11 +396,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_TIMER if wp.0 == HUSH => {
             let _ = KillTimer(Some(hwnd), HUSH);
             musique::set_volume(None);
-            each_island(|i| i.music().iter().for_each(|m| m.beat()));
+            each_island(|i| i.run());
             LRESULT(0)
         }
         WM_TIMER if wp.0 == BEAT => {
-            each_island(|i| i.music().iter().for_each(|m| m.beat()));
+            each_island(|i| i.beat());
             LRESULT(0)
         }
         WM_TIMER => {

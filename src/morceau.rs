@@ -39,6 +39,32 @@ impl Song {
     }
 }
 
+/// Un volume qui glisse vers celui demandé, au lieu de sauter. De 0 à 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Ramp {
+    pub now: f32,
+    pub to: f32,
+}
+impl Ramp {
+    pub fn new(now: f32) -> Ramp {
+        Ramp { now, to: now }
+    }
+    /// Un peu plus ou un peu moins fort, au pour cent près. Renvoie le volume visé, de 0 à 100.
+    pub fn turn(&mut self, by: f32) -> usize {
+        let v = ((self.to + by).clamp(0.0, 1.0) * 100.0).round();
+        self.to = v / 100.0;
+        v as usize
+    }
+    /// Un petit pas, toutes les quinze millièmes de seconde. `true` : arrivé.
+    pub fn step(&mut self) -> bool {
+        self.now += (self.to - self.now) * 0.3;
+        if (self.to - self.now).abs() < 0.004 {
+            self.now = self.to;
+        }
+        self.now == self.to
+    }
+}
+
 /// Le programme qui va avec un lecteur, sans son « .exe » : pour retrouver sa fenêtre et son volume.
 pub fn program(player: &str) -> String {
     let l = player.to_lowercase();
@@ -107,6 +133,21 @@ mod tests {
         // Durée inconnue : rien à suivre.
         let live = Song { long: 0, ..song() };
         assert!(!Song { at: 0, ..live.clone() }.differs(&live, 5_000));
+    }
+
+    #[test]
+    fn the_volume_slides() {
+        let mut r = Ramp::new(0.53);
+        assert_eq!((r.turn(0.05), r.turn(0.05), r.turn(-0.05)), (58, 63, 58));
+        let mut seen = vec![r.now];
+        while !r.step() {
+            assert!(r.now > *seen.last().unwrap() && r.now < 0.58, "{seen:?}");
+            seen.push(r.now);
+        }
+        // Une quinzaine de pas au plus, soit moins d'un quart de seconde.
+        assert!((4..16).contains(&seen.len()) && r.now == 0.58, "{seen:?}");
+        // Il s'arrête aux deux bouts, et repart de là.
+        assert_eq!((r.turn(3.0), r.turn(-0.05), r.turn(-9.0), r.turn(0.05)), (100, 95, 0, 5));
     }
 
     #[test]

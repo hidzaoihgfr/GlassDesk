@@ -3,7 +3,7 @@
 use super::{barre, text, wide};
 use crate::app::Shared;
 use crate::config::Look;
-use crate::morceau::{cover, program, Song};
+use crate::morceau::{cover, program, Ramp, Song};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, Receiver};
@@ -40,9 +40,10 @@ const LIST: usize = 3;
 const STOP: u32 = WM_APP + 2;
 /// Un clic ou la molette sur la musique de la barre. Le même que dans `barre/src/musique.rs`.
 const PLAYER: u32 = WM_APP + 5;
-/// Les minuteries : regarder dans un instant, et de temps en temps.
+/// Les minuteries : regarder dans un instant, de temps en temps, et faire glisser le volume.
 const SOON: usize = 1;
 const OFTEN: usize = 2;
+const SLIDE: usize = 3;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
 
@@ -131,6 +132,11 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SetTimer(Some(h), SOON, wait, None);
             }
         }),
+        WM_TIMER if wp.0 == SLIDE => with(&|w| {
+            if w.gain.as_mut().is_none_or(|g| g.step()) {
+                let _ = KillTimer(Some(h), SLIDE);
+            }
+        }),
         WM_TIMER => with(&|w| {
             if wp.0 == SOON {
                 let _ = KillTimer(Some(h), SOON);
@@ -190,11 +196,12 @@ struct Worker {
     /// Le lecteur écouté en dernier, et quand.
     heard: Option<(String, Instant)>,
     wheel: isize,
+    gain: Option<Gain>,
 }
 
 impl Worker {
     fn new(me: isize, shared: Arc<Shared>) -> Worker {
-        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0 }
+        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], doors: vec![], told: None, picture: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
     fn leave(&mut self) {
@@ -223,6 +230,10 @@ impl Worker {
                     let _ = KillTimer(Some(h), OFTEN);
                 }
             }
+        }
+        // Le volume qu'on vient de régler reste sous la main un instant, puis on le relit : il a pu changer ailleurs.
+        if self.gain.as_ref().is_some_and(|g| g.last.elapsed() > Duration::from_secs(2)) {
+            self.gain = None;
         }
         if !on {
             return self.leave();
@@ -335,8 +346,15 @@ impl Worker {
                 self.wheel += value;
                 let by = self.wheel / 24;
                 self.wheel %= 24;
-                if let Some(v) = (by != 0).then(|| change_volume(&program(&name_of(&s)), by as f32 / 100.0)).flatten() {
-                    barre::show_volume((v * 100.0).round() as usize);
+                if by == 0 {
+                    return;
+                }
+                if self.gain.is_none() {
+                    self.gain = Gain::open(&program(&name_of(&s)));
+                }
+                if let Some(g) = &mut self.gain {
+                    barre::show_volume(g.turn(by as f32 / 100.0));
+                    unsafe { SetTimer(Some(HWND(self.me as *mut _)), SLIDE, 15, None) };
                 }
                 return;
             }
@@ -381,36 +399,55 @@ fn is_program(pid: u32, name: &str) -> bool {
     file_of(pid).and_then(|f| f.to_lowercase().rsplit('\\').next().map(|f| f.contains(name))).unwrap_or(false)
 }
 
-/// Change le volume de ce programme, ou celui du PC s'il n'a pas le sien. Renvoie le nouveau, de 0 à 1.
-fn change_volume(name: &str, by: f32) -> Option<f32> {
-    let next = |v: f32| ((v + by).clamp(0.0, 1.0) * 100.0).round() / 100.0;
-    unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let device = all.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        let list = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).and_then(|m| m.GetSessionEnumerator());
-        let mut mine: Vec<ISimpleAudioVolume> = vec![];
-        if let Ok(list) = list {
-            for i in 0..list.GetCount().unwrap_or(0) {
-                let Ok(s) = list.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
-                if !name.is_empty() && s.GetProcessId().is_ok_and(|pid| pid != 0 && is_program(pid, name)) {
-                    mine.extend(s.cast());
+/// Le volume d'un programme, ou celui du PC s'il n'a pas le sien, en train d'aller vers celui demandé.
+struct Gain {
+    mine: Vec<ISimpleAudioVolume>,
+    all: IAudioEndpointVolume,
+    ramp: Ramp,
+    last: Instant,
+}
+
+impl Gain {
+    fn open(name: &str) -> Option<Gain> {
+        unsafe {
+            let list: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = list.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+            let all: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+            let mut mine: Vec<ISimpleAudioVolume> = vec![];
+            if let Ok(list) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).and_then(|m| m.GetSessionEnumerator()) {
+                for i in 0..list.GetCount().unwrap_or(0) {
+                    let Ok(s) = list.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                    if !name.is_empty() && s.GetProcessId().is_ok_and(|pid| pid != 0 && is_program(pid, name)) {
+                        mine.extend(s.cast());
+                    }
                 }
             }
+            let now = mine.first().map_or_else(|| all.GetMasterVolumeLevelScalar(), |m| m.GetMasterVolume()).ok()?;
+            Some(Gain { mine, all, ramp: Ramp::new(now), last: Instant::now() })
         }
-        if let Some(first) = mine.first() {
-            let v = next(first.GetMasterVolume().ok()?);
-            for m in &mine {
-                let _ = m.SetMasterVolume(v, std::ptr::null());
-                if by > 0.0 {
-                    let _ = m.SetMute(false, std::ptr::null());
-                }
+    }
+    /// Un peu plus ou un peu moins fort. Renvoie le volume visé, de 0 à 100.
+    fn turn(&mut self, by: f32) -> usize {
+        self.last = Instant::now();
+        if by > 0.0 {
+            for m in &self.mine {
+                let _ = unsafe { m.SetMute(false, std::ptr::null()) };
             }
-            return Some(v);
         }
-        let e: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-        let v = next(e.GetMasterVolumeLevelScalar().ok()?);
-        e.SetMasterVolumeLevelScalar(v, std::ptr::null()).ok()?;
-        Some(v)
+        self.ramp.turn(by)
+    }
+    /// Un petit pas vers lui. `true` : arrivé.
+    fn step(&mut self) -> bool {
+        let done = self.ramp.step();
+        unsafe {
+            for m in &self.mine {
+                let _ = m.SetMasterVolume(self.ramp.now, std::ptr::null());
+            }
+            if self.mine.is_empty() {
+                let _ = self.all.SetMasterVolumeLevelScalar(self.ramp.now, std::ptr::null());
+            }
+        }
+        done
     }
 }
 

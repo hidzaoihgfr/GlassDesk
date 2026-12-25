@@ -16,7 +16,8 @@ struct Known {
     leaves: bool,
 }
 /// La première est celle livrée ici.
-const KNOWN: [Known; 5] = [
+const KNOWN: [Known; 6] = [
+    Known { class: w!("GlassDeskBarre6"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre5"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre4"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre3"), most: 3, leaves: true },
@@ -138,7 +139,7 @@ pub fn give_way() -> bool {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre6")).is_empty()
+    !doors(w!("GlassDeskBarre7")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;

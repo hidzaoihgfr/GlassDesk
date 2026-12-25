@@ -193,6 +193,45 @@ impl Seen {
     }
 }
 
+/// Ce que remplit la ligne d'avancée, en points et fractions de point, lu très vite sur l'écran.
+fn filled(from: i32, to: i32) -> f32 {
+    unsafe {
+        let (w, y) = (to - from, GetSystemMetrics(SM_CYSCREEN) - 6);
+        let dc = GetDC(None);
+        let mem = CreateCompatibleDC(Some(dc));
+        let bmp = CreateCompatibleBitmap(dc, w, 1);
+        let old = SelectObject(mem, bmp.into());
+        let _ = BitBlt(mem, 0, 0, w, 1, Some(dc), from, y, SRCCOPY | CAPTUREBLT);
+        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -1, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; (w * 4) as usize];
+        GetDIBits(mem, bmp, 0, 1, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, dc);
+        // Le blanc de la partie remplie, au-dessus du gris du reste.
+        px.chunks_exact(4).map(|p| ((p[1] as f32 - 110.0) / 75.0).clamp(0.0, 1.0)).sum()
+    }
+}
+/// Suit la ligne pendant ce temps-là.
+fn follow(from: i32, to: i32, ms: u64) -> Vec<f32> {
+    let t = Instant::now();
+    let mut v = vec![];
+    while t.elapsed() < Duration::from_millis(ms) {
+        v.push(filled(from, to));
+        pause(12);
+    }
+    v
+}
+/// A-t-elle glissé d'un bout à l'autre, sans sauter ? Renvoie aussi le nombre de places vues en chemin.
+fn slid(v: &[f32], from: f32, to: f32) -> (bool, usize) {
+    let (low, high) = (from.min(to) + 3.0, from.max(to) - 3.0);
+    let mut on = v.iter().filter(|x| (low..high).contains(*x)).map(|x| x.round() as i32).collect::<Vec<_>>();
+    on.dedup();
+    let end = v.last().copied().unwrap_or_default();
+    (on.len() >= 4 && (end - to).abs() < 4.0, on.len())
+}
+
 /// Photo de la barre, une fois la souris partie.
 fn look(bare: &image::RgbImage, name: &str) -> Seen {
     away();
@@ -267,6 +306,29 @@ pub fn run() -> Result<()> {
     pause(700);
     let s = look(&bare, "45-plus-loin");
     check((0.74..0.82).contains(&s.line), &format!("l'avancée suit : {:.2}", s.line));
+
+    // Rien ne saute : ni le volume, ni l'avancée, ni un saut dans le morceau.
+    let (a, b) = (left + 9, right - 9);
+    let full = (b - a) as f32;
+    let start = filled(a, b);
+    let settled = follow(a, b, 2600);
+    let mut steps = settled.windows(2).map(|w| w[1] - w[0]).filter(|d| d.abs() > 0.004).collect::<Vec<_>>();
+    steps.sort_by(f32::total_cmp);
+    let most = steps.last().copied().unwrap_or_default();
+    check(steps.len() >= 6 && most < 0.7, &format!("l'avancée glisse : {} petits pas en 2,6 secondes, le plus grand de {most:.2} point", steps.len()));
+    barre::show_volume(20);
+    let (ok, n) = slid(&follow(a, b, 700), start, full * 0.2);
+    check(ok, &format!("la ligne va de l'avancée au volume en passant par {n} places"));
+    barre::show_volume(85);
+    let (ok, n) = slid(&follow(a, b, 700), full * 0.2, full * 0.85);
+    check(ok, &format!("le volume monte de 20 à 85 % en passant par {n} places"));
+    pause(1700);
+    let now = filled(a, b);
+    fake.be_at(30.0, 258.0)?;
+    let (ok, n) = slid(&follow(a, b, 1100), now, full * 31.0 / 258.0);
+    check(ok, &format!("un retour en arrière dans le morceau passe par {n} places"));
+    fake.be_at(193.5, 258.0)?;
+    pause(1200);
 
     // La molette, puis la pochette, qui montre le lecteur.
     go(at[1], 26);

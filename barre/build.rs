@@ -100,6 +100,7 @@ Windows.UI.Composition.CompositionSpriteShape
 Windows.UI.Composition.CompositionGeometry
 Windows.UI.Composition.CompositionRoundedRectangleGeometry
 Windows.UI.Composition.CompositionBrush
+Windows.UI.Composition.CompositionColorBrush
 Windows.UI.Composition.CompositionGradientBrush
 Windows.UI.Composition.CompositionLinearGradientBrush
 Windows.UI.Composition.CompositionRadialGradientBrush

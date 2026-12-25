@@ -7,7 +7,7 @@ use crate::plan::room;
 use crate::verre::{blur, Glass, ROUND, TOP};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 use windows_core::{IInspectable, Interface, Result};
 
@@ -243,9 +243,11 @@ pub struct Island {
     icons: RefCell<Vec<Rc<Icon>>>,
     right: RefCell<Option<Rc<Right>>>,
     tune: RefCell<Option<Rc<Tune>>>,
-    /// Là où Windows range les icônes de droite.
-    tray: RefCell<Option<DependencyObject>>,
+    /// Ce que Windows range à droite.
+    tray: RefCell<Vec<Rc<Part>>>,
     wish: Cell<Wish>,
+    /// Dernière fois que la droite a été cherchée.
+    tried: Cell<Instant>,
     moving: Cell<Moving>,
     layout: i64,
     moved: i64,
@@ -311,10 +313,47 @@ fn children(e: &DependencyObject) -> Vec<DependencyObject> {
     (0..VisualTreeHelper::GetChildrenCount(e).unwrap_or(0)).filter_map(|i| VisualTreeHelper::GetChild(e, i).ok()).collect()
 }
 
-/// Ce que Windows range dans la barre, écrit une fois à côté des réglages : de quoi comprendre une bulle mal placée.
-fn note(apps: &[Item], right: &[(String, Item)], wide: f32) {
-    static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.swap(true, Ordering::Relaxed) {
+/// Un morceau de la droite de la barre : l'heure, ou des icônes.
+struct Part {
+    what: DependencyObject,
+    name: String,
+    clock: bool,
+}
+
+/// Cherche ce que Windows range à droite, où qu'il le range : selon sa version, c'est à côté des applications, ou parmi elles.
+fn find_tray(e: &DependencyObject, depth: u32, out: &mut Vec<Part>) {
+    for c in children(e) {
+        let kind = class(&c);
+        if kind.starts_with("SystemTray.") && !kind.ends_with("Frame") {
+            let name = c.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default();
+            let clock = name == "NotificationCenterButton" || name == "SecondaryClockStack" || holds(&c, "SystemTray.DateTimeIconContent", 16);
+            if !name.starts_with("ShowDesktop") {
+                out.push(Part { what: c, name, clock });
+            }
+        } else if depth > 0 && !kind.ends_with("Button") {
+            find_tray(&c, depth - 1, out);
+        }
+    }
+}
+/// Contient-il un élément de ce genre ?
+fn holds(e: &DependencyObject, kind: &str, depth: u32) -> bool {
+    children(e).iter().any(|c| class(c) == kind || depth > 0 && holds(c, kind, depth - 1))
+}
+/// Le tout premier parent.
+fn top(e: &DependencyObject) -> DependencyObject {
+    let mut at = e.clone();
+    while let Ok(p) = VisualTreeHelper::GetParent(&at) {
+        at = p;
+    }
+    at
+}
+
+/// Ce que Windows range dans la barre, écrit à côté des réglages : de quoi comprendre une bulle mal placée. Une fois sans
+/// rien à droite, avec tout ce que contient la barre, puis une fois complet.
+fn note(top: &DependencyObject, back: &UIElement, apps: &[Item], right: &[(Rc<Part>, Item)], wide: f32) {
+    static DONE: AtomicU8 = AtomicU8::new(0);
+    let now = if right.is_empty() { 1 } else { 2 };
+    if DONE.fetch_max(now, Ordering::Relaxed) >= now {
         return;
     }
     let Some(d) = std::env::var_os("LOCALAPPDATA") else { return };
@@ -322,28 +361,38 @@ fn note(apps: &[Item], right: &[(String, Item)], wide: f32) {
     for i in apps {
         t += &format!("{} {:.0}-{:.0} {}\r\n", if is_app(i) { "+" } else { "-" }, i.left, i.right, i.kind);
     }
-    for (name, i) in right {
-        t += &format!("> {:.0}-{:.0} {} #{name}\r\n", i.left, i.right, i.kind);
+    for (p, i) in right {
+        t += &format!("> {:.0}-{:.0} {} #{}{}\r\n", i.left, i.right, i.kind, p.name, if p.clock { " (heure)" } else { "" });
+    }
+    if right.is_empty() {
+        t += "rien trouvé à droite, voici toute la barre\r\n";
+        outline(top, back, 0, &mut t);
     }
     let _ = std::fs::write(std::path::Path::new(&d).join("GlassDesk").join("barre.txt"), t);
 }
-
-/// La partie de droite de cette barre : le cadre, et la grille où tout est rangé.
-fn tray(frame: &FrameworkElement) -> Option<(DependencyObject, DependencyObject)> {
-    let all = VisualTreeHelper::GetParent(&frame.cast::<DependencyObject>().ok()?).ok()?;
-    let tray = children(&all).into_iter().find(|c| class(c) == "SystemTray.SystemTrayFrame")?;
-    let grid = below(&tray, "SystemTrayFrameGrid", 3)?.cast().ok()?;
-    Some((tray, grid))
+/// Le genre, le nom et la place de chaque élément. Aucun texte affiché n'est lu.
+fn outline(e: &DependencyObject, back: &UIElement, depth: usize, t: &mut String) {
+    for c in children(e) {
+        if t.len() > 60_000 || depth > 24 {
+            return;
+        }
+        let f = c.cast::<FrameworkElement>();
+        let name = f.as_ref().ok().and_then(|f| f.Name().ok()).map(|n| n.to_string()).unwrap_or_default();
+        let at = c.cast::<UIElement>().and_then(|e| e.TransformToVisual(back)?.TransformPoint(Point { X: 0.0, Y: 0.0 })).map(|p| p.X).unwrap_or(-1.0);
+        let w = f.and_then(|f| f.ActualWidth()).unwrap_or(-1.0);
+        *t += &format!("{}{} #{name} {at:.0}+{w:.0}\r\n", " ".repeat(depth), class(&c));
+        outline(&c, back, depth + 1, t);
+    }
 }
 
 impl Right {
-    fn new(key: u64, frame: &FrameworkElement, holder: &Panel, root: &ContainerVisual) -> Result<Right> {
-        let (tray, grid) = tray(frame).ok_or_else(missing)?;
-        let tray: UIElement = tray.cast()?;
+    fn new(key: u64, parts: &[Rc<Part>], holder: &Panel, root: &ContainerVisual) -> Result<Right> {
+        let tray: UIElement = VisualTreeHelper::GetParent(&parts.first().ok_or_else(missing)?.what)?.cast()?;
         let bubbles = [Bubble::extra(root, holder)?, Bubble::extra(root, holder)?];
         let (moved, left) = pointer(key, &tray)?;
-        let clock = below(&grid, "NotificationCenterButton", 0).and_then(|c| {
-            let c: FrameworkElement = c.cast().ok()?;
+        // Un deuxième écran n'a que l'heure : elle n'a personne dont s'écarter.
+        let clock = parts.iter().find(|p| p.clock && p.name != "SecondaryClockStack").and_then(|p| {
+            let c: FrameworkElement = p.what.cast().ok()?;
             let was = c.Margin().ok()?;
             c.SetMargin(Thickness { Left: was.Left + APART, ..was }).ok()?;
             Some((c, was))
@@ -351,10 +400,10 @@ impl Right {
         Ok(Right { tray, clock, holder: holder.clone(), bubbles, moved, left })
     }
 
-    fn aim(&self, items: &[(String, Item)]) -> bool {
+    fn aim(&self, items: &[(Rc<Part>, Item)]) -> bool {
         let mut at: [Option<(f32, f32)>; 2] = [None; 2];
-        for (name, i) in items.iter().filter(|(n, _)| n != "ShowDesktopStack") {
-            let a = &mut at[(name == "NotificationCenterButton" || name == "SecondaryClockStack") as usize];
+        for (p, i) in items {
+            let a = &mut at[p.clock as usize];
             *a = Some(a.map_or((i.left, i.right), |(l, r)| (l.min(i.left), r.max(i.right))));
         }
         // Si l'heure n'a pas pu s'écarter, les deux bulles se partagent le peu de place qu'il y a.
@@ -416,8 +465,9 @@ impl Island {
             icons: RefCell::default(),
             right: RefCell::new(None),
             tune: RefCell::new(None),
-            tray: RefCell::new(None),
+            tray: RefCell::default(),
             wish: Cell::default(),
+            tried: Cell::new(Instant::now()),
             moving: Cell::new(moving),
             layout,
             moved,
@@ -427,11 +477,14 @@ impl Island {
 
     pub fn set(&self, w: Wish) {
         self.wish.set(w);
+        self.tried.set(Instant::now());
         let holder = || -> Result<Panel> { VisualTreeHelper::GetParent(&self.apps.fill.cast::<DependencyObject>()?)?.cast() };
         let (right, tune) = (self.right(), self.tune());
-        if w.side != right.is_some() {
+        // Windows reconstruit parfois toute cette partie : les bulles changent alors avec elle.
+        let moved = self.look_right();
+        if w.side != right.is_some() || moved && right.is_some() {
             right.iter().for_each(|r| r.end());
-            let new = w.side.then(|| Right::new(self.key, &self.frame, &holder().ok()?, &self.root).ok().map(Rc::new)).flatten();
+            let new = w.side.then(|| Right::new(self.key, &self.parts(), &holder().ok()?, &self.root).ok().map(Rc::new)).flatten();
             let _old = self.right.try_borrow_mut().map(|mut r| std::mem::replace(&mut *r, new));
         }
         if w.music != tune.is_some() {
@@ -491,14 +544,27 @@ impl Island {
         self.right().iter().for_each(|r| r.bubbles.iter().for_each(&mut f));
         self.tune().iter().for_each(|t| f(&t.bubble));
     }
-    /// Ce que Windows range à droite, avec son nom.
-    fn side(&self, wide: f32) -> Vec<(String, Item)> {
-        let known = self.tray.try_borrow().ok().and_then(|t| t.clone());
-        let Some(grid) = known.or_else(|| tray(&self.frame).map(|t| t.1)) else { return vec![] };
-        if let Ok(mut t) = self.tray.try_borrow_mut() {
-            *t = Some(grid.clone());
+    fn parts(&self) -> Vec<Rc<Part>> {
+        self.tray.try_borrow().map(|t| t.clone()).unwrap_or_default()
+    }
+    /// Cherche ce que Windows range à droite. `true` : ce n'est plus la même chose.
+    fn look_right(&self) -> bool {
+        let mut new = vec![];
+        if let Ok(f) = self.frame.cast() {
+            find_tray(&top(&f), 14, &mut new);
         }
-        children(&grid).iter().filter_map(|c| Some((c.cast::<FrameworkElement>().and_then(|f| f.Name()).ok()?.to_string(), place_of(c, &self.back, wide)?))).collect()
+        let old = self.parts();
+        if new.len() == old.len() && new.iter().zip(&old).all(|(a, b)| a.what == b.what && a.clock == b.clock) {
+            return false;
+        }
+        if let Ok(mut t) = self.tray.try_borrow_mut() {
+            *t = new.into_iter().map(Rc::new).collect();
+        }
+        true
+    }
+    /// Ce qui s'y voit, et sa place.
+    fn side(&self, wide: f32) -> Vec<(Rc<Part>, Item)> {
+        self.parts().into_iter().filter_map(|p| place_of(&p.what, &self.back, wide).map(|i| (p, i))).collect()
     }
     fn list(&self) -> Option<DependencyObject> {
         let known = self.list.try_borrow().ok().and_then(|i| i.clone());
@@ -524,6 +590,10 @@ impl Island {
     /// Les applications, l'heure ou les icônes ont-elles bougé ?
     pub fn measure(&self) {
         let (Some(list), Some((wide, high))) = (self.list(), self.size()) else { return };
+        // Au démarrage de Windows, la droite de la barre se construit après le reste.
+        if self.wish.get().side && self.right().is_none() && self.tried.get().elapsed().as_millis() > 400 {
+            return self.set(self.wish.get());
+        }
         let mut found: Vec<(DependencyObject, Item)> = vec![];
         for c in children(&list) {
             let Some(item) = place_of(&c, &self.back, wide) else { continue };
@@ -537,8 +607,8 @@ impl Island {
         let around = span(&items);
         let (right, tune) = (self.right(), self.tune());
         let side = if right.is_some() || tune.is_some() { self.side(wide) } else { vec![] };
-        if around.is_some() {
-            note(&items, &side, wide);
+        if let (true, Ok(f)) = (around.is_some() && self.wish.get().side, self.frame.cast()) {
+            note(&top(&f), &self.back, &items, &side, wide);
         }
         // Un autre écran, ou un autre zoom : tout est à redessiner, même ce qui n'a pas changé de place.
         let mut moved = self.moving.get().size != (wide, high);
@@ -600,7 +670,7 @@ impl Island {
         self.each(|b| b.place(wide, high, mouse));
         if let Some(t) = self.tune() {
             let a = t.bubble.at.get();
-            t.music.place(a.now.0.max(TOP), a.seen);
+            t.music.place(a.now.0.max(TOP), a.now.1 - a.now.0.max(TOP), a.seen);
         }
         let glow = self.apps.at.get().glow;
         for i in self.icons.try_borrow().map(|i| i.clone()).unwrap_or_default() {
@@ -609,8 +679,19 @@ impl Island {
         }
     }
 
+    /// Le morceau avance : un tout petit pas, sans réveiller le dessin image par image.
+    pub fn beat(&self) {
+        let Some(t) = self.tune().filter(|t| t.bubble.at.get().seen > 0.0 && self.moving.get().beat.is_none()) else { return };
+        let still = t.music.step(0.05);
+        let a = t.bubble.at.get();
+        t.music.place(a.now.0.max(TOP), a.now.1 - a.now.0.max(TOP), a.seen);
+        if !still {
+            self.run();
+        }
+    }
+
     /// Suit le mouvement image par image, seulement pendant qu'il dure.
-    fn run(&self) {
+    pub fn run(&self) {
         let mut m = self.moving.get();
         if m.beat.is_some() {
             return;
@@ -643,8 +724,12 @@ impl Island {
         let mouse = [to(&mut m.mouse.0, m.goal.0, dt, 24.0, 0.3), to(&mut m.mouse.1, m.goal.1, dt, 24.0, 0.3)];
         self.moving.set(m);
         let mut still = mouse.iter().all(|s| *s);
+        if let Some(t) = self.tune() {
+            // Encore invisible : tout prend sa place d'un coup.
+            still &= t.music.step(if t.bubble.at.get().seen == 0.0 { 1000.0 } else { dt });
+        }
         self.each(|b| still &= b.step(dt));
-        still & self.music().is_none_or(|m| m.step(dt))
+        still
     }
     fn tick(&self) {
         let mut m = self.moving.get();
@@ -652,6 +737,9 @@ impl Island {
         let dt = now.duration_since(std::mem::replace(&mut m.last, now)).as_secs_f32().min(0.05);
         self.moving.set(m);
         let still = self.step(dt);
+        if self.music().is_some_and(|m| m.has_changed()) {
+            self.measure();
+        }
         self.place();
         if still {
             self.rest();

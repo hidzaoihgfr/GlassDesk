@@ -274,6 +274,90 @@ pub fn player(late: u64, how: &str) -> Result<()> {
     Ok(())
 }
 
+/// Des lecteurs qui se mettent à jouer juste après s'être présentés, un peu plus tard à chaque fois : GlassDesk en manque-t-il ?
+pub fn starts() -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let desk = Desk::start(settings(Look::Island, true));
+    pause(1500);
+    let (mut missed, mut late, mut worst, mut slow) = (0, 0, 0, vec![]);
+    for i in 0..50u64 {
+        let gap = i * 4 % 160;
+        let title = format!("Départ {i}");
+        let f = Fake::new()?;
+        pause(gap);
+        f.begin(&title)?;
+        let t = soon(4000, || stock().song.is_some_and(|s| s.title == title && s.playing));
+        match t {
+            None => {
+                missed += 1;
+                info(&format!("{title}, {gap} ms après : manqué ; Windows {:?} ; {}", Fake::known(), crate::win::musique::said()));
+            }
+            Some(t) => {
+                worst = worst.max(t);
+                if t > 400 {
+                    late += 1;
+                    slow.push((gap, t));
+                }
+            }
+        }
+        f.quit();
+        soon(3000, || stock().song.is_none());
+    }
+    info(&format!("rattrapés, attente puis délai en ms : {slow:?} ; {}", crate::win::musique::said()));
+    check(missed == 0, &format!("50 départs : {missed} manqués, {late} rattrapés, le plus long en {worst} ms"));
+    // Rien ne joue : la liste ne doit pas être redemandée sans cesse.
+    let n = crate::win::musique::RENEWED.load(Ordering::Relaxed);
+    pause(21_000);
+    let n = crate::win::musique::RENEWED.load(Ordering::Relaxed) - n;
+    check(n <= 3, &format!("sans musique, {n} listes neuves en 21 secondes"));
+    desk.close();
+    Ok(())
+}
+
+/// Suivre la musique toute la journée : qu'est-ce que cela coûte, et la mémoire tient-elle ?
+pub fn wear() -> Result<()> {
+    use windows::Foundation::TypedEventHandler;
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // Mémoire en Ko, poignées, calcul en ms : Windows les donne lui-même.
+    let weigh = || -> Result<[f64; 3]> {
+        let what = format!("$p = Get-Process -Id {}; \"$([int]($p.PrivateMemorySize64 / 1KB)) $($p.HandleCount) $([int]$p.TotalProcessorTime.TotalMilliseconds)\"", std::process::id());
+        let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &what]).output()?;
+        let v: Vec<f64> = String::from_utf8_lossy(&done.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        v.try_into().map_err(|v| anyhow::anyhow!("mesure : {v:?}"))
+    };
+    let list = || -> Result<()> {
+        let m = Manager::RequestAsync()?.join()?;
+        let a = m.SessionsChanged(&TypedEventHandler::new(|_, _| Ok(())))?;
+        let _ = m.GetSessions()?.Size()?;
+        Ok(m.RemoveSessionsChanged(a)?)
+    };
+    let measure = |what: &str, n: u32, each: &dyn Fn() -> Result<()>| -> Result<()> {
+        (0..n / 5).try_for_each(|_| each())?;
+        let (a, t) = (weigh()?, Instant::now());
+        (0..n).try_for_each(|_| each())?;
+        let (spent, b) = (t.elapsed(), weigh()?);
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        check(d[0] < 4096.0 && d[1] < 100.0, &format!("{what}, {n} fois en {spent:.1?} : {:.2} ms de calcul chacune, {} Ko et {} poignées de plus", d[2] / n as f64, d[0], d[1]));
+        Ok(())
+    };
+    measure("liste neuve", 2000, &list)?;
+    let f = Fake::new()?;
+    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+    pause(500);
+    let s = Manager::RequestAsync()?.join()?.GetCurrentSession()?;
+    measure("lecture du morceau", 2000, &|| {
+        let p = s.TryGetMediaPropertiesAsync()?.join()?;
+        let _ = (p.Title()?, s.GetPlaybackInfo()?.PlaybackStatus()?, s.GetTimelineProperties()?.EndTime()?);
+        Ok(())
+    })?;
+    measure("ouverture de la pochette", 500, &|| {
+        let from = s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?;
+        anyhow::ensure!(from.Size()? > 0);
+        Ok(())
+    })
+}
+
 /// Un GlassDesk à part, qu'on pourra arrêter brutalement.
 pub fn alone() -> Result<()> {
     let _desk = Desk::start(settings(Look::Island, true));

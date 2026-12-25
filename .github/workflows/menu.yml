@@ -16,9 +16,13 @@ jobs:
           - { nom: arm-secours1, os: windows-11-arm }
           - { nom: arm-secours2, os: windows-11-arm }
           - { nom: arm-secours3, os: windows-11-arm }
-          - { nom: arm-lecteur1, os: windows-11-arm, liste: "0 sta arret;0 mta arret;300 sta arret;300 mta arret;600 sta arret" }
-          - { nom: arm-lecteur2, os: windows-11-arm, liste: "300 sta arret;300 sta relance;2500 mta arret;2500 sta relance;300 mta relance" }
-          - { nom: x64-lecteur, os: windows-latest, liste: "0 sta arret;300 sta arret;300 mta arret;2500 mta relance;600 sta relance" }
+          - { nom: arm-secours4, os: windows-11-arm }
+          - { nom: arm-departs, os: windows-11-arm, quoi: departs }
+          - { nom: arm-departs-avant, os: windows-11-arm, quoi: departs }
+          - { nom: x64-departs, os: windows-latest, quoi: departs }
+          - { nom: x64-departs-avant, os: windows-latest, quoi: departs }
+          - { nom: arm-usure, os: windows-11-arm, quoi: usure }
+          - { nom: x64-usure, os: windows-latest, quoi: usure }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -66,20 +70,20 @@ jobs:
           # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
-      - name: La musique, de toutes les façons
-        if: matrix.liste
+      - name: La musique
+        if: matrix.quoi
         timeout-minutes: 9
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          $mal = 0
-          "${{ matrix.liste }}" -split ";" | ForEach-Object { "=== $_"; $a = $_ -split " "; target\release\glassdesk.exe --essai-lecteur $a[0] "$($a[1]) $($a[2])"; if ($LASTEXITCODE) { $mal++ } }
-          "ratées : $mal"
-          exit $mal
+          # « avant » : sans la correction, pour savoir si c'est bien elle qui change tout.
+          if ("${{ matrix.nom }}" -like "*avant") { $env:GLASSDESK_SANS_RELANCE = "1" }
+          target\release\glassdesk.exe --essai-${{ matrix.quoi }}
+          exit $LASTEXITCODE
       - name: Le menu Démarrer
-        if: ${{ !matrix.liste }}
+        if: ${{ !matrix.quoi }}
         timeout-minutes: 9
         shell: pwsh
         run: |

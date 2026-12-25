@@ -305,6 +305,8 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-bureau" => desk(),
         "--essai-ecrans" => screens(),
         "--essai-menu" => menu::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-usure" => menu::wear(),
+        "--essai-departs" => menu::starts(),
         "--essai-lecteur" => menu::player(std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0), &std::env::args().nth(3).unwrap_or_default()),
         "--essai-menu-seul" => menu::alone(),
         "--essai-musique" => musique::run(),

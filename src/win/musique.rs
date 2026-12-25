@@ -38,25 +38,30 @@ const TITLE: usize = 1;
 const PLACE: usize = 2;
 /// Un lecteur s'est ouvert ou fermé.
 const LIST: usize = 3;
+/// Le menu Démarrer s'ouvre : ce qu'il va montrer doit être sûr.
+const SURE: usize = 4;
 const STOP: u32 = WM_APP + 2;
 /// Un clic ou la molette sur la musique de la barre. Le même que dans `barre/src/musique.rs`.
 const PLAYER: u32 = WM_APP + 5;
-/// Les minuteries : regarder dans un instant, de temps en temps, et faire glisser le volume.
+/// Les minuteries : regarder dans un instant, de temps en temps, faire glisser le volume, et vérifier un nouveau lecteur.
 const SOON: usize = 1;
 const OFTEN: usize = 2;
 const SLIDE: usize = 3;
+const AGAIN: usize = 4;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
 /// Un lecteur qui ne répond pas dans ce délai est figé.
 const ENOUGH: Duration = Duration::from_secs(3);
-/// Aucun lecteur depuis aussi longtemps : la liste est peut-être périmée, on la redemande.
+/// Rien ne joue depuis aussi longtemps : la liste des lecteurs est peut-être périmée, on la redemande.
 const RENEW: Duration = Duration::from_secs(10);
+/// Un lecteur vient d'arriver : au bout de ce délai, on vérifie qu'il ne joue vraiment pas.
+const DOUBT: Duration = Duration::from_secs(1);
 
 /// La fenêtre de la musique, pour lui parler d'ailleurs.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// Le menu Démarrer s'ouvre : que joue-t-on en ce moment ?
 pub fn wake() {
-    post(WINDOW.load(Ordering::Relaxed), LOOK, STATE);
+    post(WINDOW.load(Ordering::Relaxed), LOOK, SURE);
 }
 /// Un bouton du menu Démarrer. 1 : précédent, 2 : pause, 3 : suivant, 4 : ouvrir le lecteur.
 pub fn press(what: usize) {
@@ -67,9 +72,11 @@ pub fn press(what: usize) {
 #[cfg(feature = "essai")]
 pub static SAID: parking_lot::Mutex<(String, &str, Option<Instant>)> = parking_lot::Mutex::new((String::new(), "", None));
 #[cfg(feature = "essai")]
+pub static RENEWED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "essai")]
 pub fn said() -> String {
     let s = SAID.lock();
-    format!("{} ; étape « {} » depuis {:.1?}", s.0, s.1, s.2.map(|t| t.elapsed()).unwrap_or_default())
+    format!("{} listes neuves ; {} ; étape « {} » depuis {:.1?}", RENEWED.load(Ordering::Relaxed), s.0, s.1, s.2.map(|t| t.elapsed()).unwrap_or_default())
 }
 #[cfg(feature = "essai")]
 fn step(what: &'static str) {
@@ -164,7 +171,15 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         LOOK => with(&|w| {
             match wp.0 {
                 TITLE => w.picture_until = Some(Instant::now() + Duration::from_secs(8)),
-                LIST => w.followed.clear(),
+                LIST => {
+                    w.followed.clear();
+                    // Une liste toute neuve peut s'annoncer elle-même : inutile de la vérifier aussitôt.
+                    if w.manager.as_ref().is_none_or(|m| m.3.elapsed() > DOUBT) {
+                        w.doubt = Some(Instant::now() + DOUBT);
+                        SetTimer(Some(h), AGAIN, DOUBT.as_millis() as u32 + 50, None);
+                    }
+                }
+                SURE => w.doubt = Some(Instant::now()),
                 _ => {}
             }
             let wait = if wp.0 == PLACE { 500 } else { 70 };
@@ -179,8 +194,10 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }),
         WM_TIMER => with(&|w| {
+            if wp.0 != OFTEN {
+                let _ = KillTimer(Some(h), wp.0);
+            }
             if wp.0 == SOON {
-                let _ = KillTimer(Some(h), SOON);
                 w.soon = None;
             }
             w.look();
@@ -228,6 +245,8 @@ struct Worker {
     often: bool,
     /// La liste des lecteurs, telle que Windows l'a donnée, et quand.
     manager: Option<(Manager, i64, i64, Instant)>,
+    /// À vérifier à partir de ce moment, si rien ne joue.
+    doubt: Option<Instant>,
     followed: Vec<Followed>,
     /// Le menu Démarrer montre aussi la musique, et ce qu'il en sait déjà.
     menu: bool,
@@ -247,19 +266,25 @@ struct Worker {
 
 impl Worker {
     fn new(me: isize, shared: Arc<Shared>) -> Worker {
-        Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
+        Worker { me, shared, soon: None, often: false, manager: None, doubt: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
-    /// Windows arrête parfois le service qui tient cette liste, puis le relance. L'ancienne liste reste alors telle quelle : ses lecteurs
-    /// ne répondent plus, et les nouveaux n'y entrent jamais. Une neuve remet tout en place.
+    /// Ce que Windows dit des lecteurs se périme parfois. S'il relance le service qui tient leur liste, l'ancienne reste telle quelle :
+    /// ses lecteurs ne répondent plus, et les nouveaux n'y entrent jamais. Et un lecteur qui se met à jouer à l'instant où l'on fait sa
+    /// connaissance passe ensuite toujours pour arrêté. Une liste neuve remet tout en place.
     fn is_stale(&self, read: &Result<(Song, Option<Properties>)>) -> bool {
         #[cfg(feature = "essai")]
         if std::env::var_os("GLASSDESK_SANS_RELANCE").is_some() {
             return false;
         }
-        let wait = if self.followed.is_empty() { RENEW } else { Duration::from_secs(1) };
-        // Un lecteur figé n'y est pour rien : lui répond trop tard, pas à côté.
-        read.as_ref().is_err_and(|e| e.code() != ERROR_TIMEOUT.to_hresult()) && self.manager.as_ref().is_some_and(|m| m.3.elapsed() > wait)
+        let Some(age) = self.manager.as_ref().map(|m| m.3.elapsed()) else { return false };
+        match read {
+            Ok((s, _)) if s.playing => false,
+            // Un lecteur figé n'y est pour rien : lui répond trop tard, pas à côté.
+            Err(e) if e.code() == ERROR_TIMEOUT.to_hresult() => false,
+            Err(_) if !self.followed.is_empty() => age > DOUBT,
+            _ => age > RENEW || self.doubt.is_some_and(|t| Instant::now() >= t),
+        }
     }
     fn drop_manager(&mut self) {
         self.followed.clear();
@@ -312,7 +337,10 @@ impl Worker {
         let mut read = self.read();
         if self.is_stale(&read) {
             self.drop_manager();
+            self.doubt = None;
             read = self.read();
+            #[cfg(feature = "essai")]
+            RENEWED.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(feature = "essai")]
         {

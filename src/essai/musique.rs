@@ -96,6 +96,19 @@ impl Fake {
         self.media.SetPlaybackStatus(MediaPlaybackStatus::Playing)?;
         Ok(())
     }
+    /// Se met à jouer aussitôt, sans rien préparer d'autre.
+    pub fn begin(&self, title: &str) -> Result<()> {
+        let d = self.media.DisplayUpdater()?;
+        d.SetType(MediaPlaybackType::Music)?;
+        d.MusicProperties()?.SetTitle(&HSTRING::from(title))?;
+        d.Update()?;
+        Ok(self.media.SetPlaybackStatus(MediaPlaybackStatus::Playing)?)
+    }
+    /// Ce lecteur s'en va.
+    pub fn quit(self) {
+        let _ = self.media.SetIsEnabled(false);
+        let _ = unsafe { PostMessageW(Some(HWND(self.window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
     fn radio(&self, title: &str) -> Result<()> {
         let d = self.media.DisplayUpdater()?;
         d.ClearAll()?;

@@ -136,6 +136,8 @@ impl Canvas {
             self.view = None;
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);
+                // L'ancienne image doit vraiment être lâchée avant d'en changer la taille.
+                self.ctx.Flush();
                 self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)?;
             }
             self.size = (w, h);

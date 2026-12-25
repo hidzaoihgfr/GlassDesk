@@ -313,6 +313,7 @@ struct Face {
     ctx: egui::Context,
     menu: Menu,
     canvas: Option<Canvas>,
+    broken: bool,
     phase: Phase,
     spot: Option<Spot>,
     events: Vec<Event>,
@@ -341,6 +342,7 @@ impl Face {
             ctx: egui::Context::default(),
             menu: Menu::default(),
             canvas: None,
+            broken: false,
             phase: Phase::Hidden,
             spot: None,
             events: vec![],
@@ -366,8 +368,18 @@ impl Face {
         self.ctx = egui::Context::default();
         crate::ui::style(&self.ctx);
         self.menu = Menu::default();
-        self.canvas = Canvas::new(self.h, (640, 566)).map_err(|e| crate::journal!("menu Démarrer : {e:#}")).ok();
+        let new = Canvas::new(self.h, (640, 566));
+        // Une seule ligne dans le journal, même si cela dure.
+        if let (Err(e), false) = (&new, self.broken) {
+            crate::journal!("menu Démarrer : {e:#}");
+        }
+        self.broken = new.is_err();
+        self.canvas = new.ok();
         touche::READY.store(self.canvas.is_some(), Relaxed);
+        if self.canvas.is_none() {
+            // Un pilote en pleine mise à jour revient au bout de quelques secondes. En attendant, Windows garde son menu.
+            self.next = Some(Instant::now() + Duration::from_secs(5));
+        }
         self.warm_up();
     }
     /// Dessine une fois sans rien montrer : la première ouverture sera aussi rapide que les autres.
@@ -570,6 +582,9 @@ impl Face {
 
     fn draw(&mut self) {
         self.next = None;
+        if self.canvas.is_none() {
+            return self.build();
+        }
         // Sans les touches, un menu ne sert à rien, et ne saurait pas quand se fermer.
         if self.is_seen() && unsafe { GetForegroundWindow() } != self.h {
             if self.opened.elapsed() > Duration::from_millis(400) {

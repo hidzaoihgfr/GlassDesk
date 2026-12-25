@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 use std::sync::mpsc::channel;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::*;
@@ -86,9 +87,29 @@ fn give_up() {
 }
 /// Le menu de Windows est-il déjà ouvert ? La touche le referme alors, comme d'habitude.
 fn is_theirs_open() -> bool {
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    super::musique::file_of(pid).is_some_and(|f| ["StartMenuExperienceHost.exe", "SearchHost.exe"].iter().any(|n| f.ends_with(n)))
+    let belongs = |h: HWND, to: &[&str]| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        super::musique::file_of(pid).is_some_and(|f| to.iter().any(|n| f.ends_with(n)))
+    };
+    const START: &str = "StartMenuExperienceHost.exe";
+    if !belongs(unsafe { GetForegroundWindow() }, &[START, "SearchHost.exe"]) {
+        return false;
+    }
+    // Sa recherche s'ouvre aussi toute seule, avec Windows + S : c'est le menu lui-même qui compte.
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Windows.UI.Core.CoreWindow"), None) } {
+        if h.is_invalid() {
+            break;
+        }
+        let mut hidden = 0u32;
+        let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4) };
+        if hidden == 0 && belongs(h, &[START]) {
+            return true;
+        }
+        last = Some(h);
+    }
+    false
 }
 /// Le menu de Windows, ou celui du clic droit sur son bouton.
 pub fn theirs(right: bool) {

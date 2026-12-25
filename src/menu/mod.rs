@@ -715,7 +715,7 @@ impl Menu {
         if self.query.trim().chars().count() < 2 {
             return say("La météo de quelle ville ?", "Vous pourrez en changer en cliquant sur la météo.");
         }
-        let Some(t) = stock.towns.as_ref().filter(|t| t.asked == self.query.trim()) else { return };
+        let Some(t) = stock.towns.as_ref().filter(|t| t.asked == self.query.trim()) else { return say("Recherche…", "") };
         let Some(found) = &t.found else { return say("Internet ne répond pas", "Réessayez dans un instant.") };
         if found.is_empty() {
             return say("Aucune ville de ce nom", "Vérifiez l'orthographe, ou essayez la grande ville la plus proche.");

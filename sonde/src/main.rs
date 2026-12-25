@@ -232,21 +232,51 @@ fn admin() -> Result<()> {
     std::fs::write(log, "")?;
     let _ = Command::new("icacls").args(["C:\\sonde", "/grant", "*S-1-1-0:(OI)(CI)F", "/T"]).stdout(Stdio::null()).status();
     // Le même programme, ramené au niveau d'une application ordinaire : c'est ce niveau que Windows compare.
+    let ordinary = |args: &str| -> Result<PROCESS_INFORMATION> {
+        unsafe {
+            let mut t = HANDLE::default();
+            DuplicateTokenEx(my_token()?, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut t)?;
+            let mut sid = PSID::default();
+            AllocateAndInitializeSid(&SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 16] }, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
+            let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+            SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
+            let mut line = wide(&format!("C:\\sonde\\sonde.exe {args}"));
+            let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+            let mut pi = PROCESS_INFORMATION::default();
+            CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
+            Ok(pi)
+        }
+    };
     unsafe {
-        let mut t = HANDLE::default();
-        DuplicateTokenEx(my_token()?, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut t)?;
-        let mut sid = PSID::default();
-        AllocateAndInitializeSid(&SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 16] }, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
-        let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
-        SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
-        let mut line = wide(&format!("C:\\sonde\\sonde.exe guetteur --journal {log}"));
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-        let mut pi = PROCESS_INFORMATION::default();
-        CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
+        let pi = ordinary(&format!("guetteur --journal {log}"))?;
         let read = || std::fs::read_to_string(log).unwrap_or_default();
         let t = until(9000, || read().contains("PRÊT"));
         info(&format!("GlassDesk ordinaire lancé en {t:?} ms : {}", read().lines().find(|l| l.starts_with("NIVEAU")).unwrap_or("rien")));
         pause(400);
+        // Une application ordinaire devant : le cas de tous les jours.
+        let app = ordinary("fenetre")?;
+        until(4000, || shown().iter().any(|s| s.contains("Administrateur")));
+        pause(500);
+        keys(&["clic:420,130"]);
+        pause(500);
+        info(&format!("devant : {}", describe(front())));
+        let (mut mine, mut theirs) = (0, 0);
+        for _ in 0..6 {
+            keys(&["win", "ecrire:note"]);
+            pause(400);
+            mine += (ours() == (true, true)) as u32;
+            theirs += (start_menu() != (false, false)) as u32;
+            keys(&["win"]);
+            pause(400);
+        }
+        tell(mine == 6 && theirs == 0, &format!("devant une application ordinaire : notre menu {mine} fois sur 6, celui de Windows {theirs} fois, {} lettres sur 24", read().matches("LETTRE").count()));
+        info(&format!("refermé, on retrouve : {}", describe(front())));
+        let before = shown();
+        keys(&["win+e"]);
+        let t = until(6000, || shown().iter().any(|s| !before.contains(s) && s.contains("CabinetWClass")));
+        tell(t.is_some() && !ours().0, "et Windows + E marche toujours");
+        let _ = TerminateProcess(app.hProcess, 0);
+        pause(500);
         // Devant le bureau, puis devant une fenêtre de cet essai, qui a les droits d'administrateur.
         keys(&["win+d"]);
         pause(700);

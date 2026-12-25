@@ -226,55 +226,50 @@ fn settings(look: Look, menu: bool) -> Arc<Shared> {
     shared
 }
 
-/// Le service de Windows qui connaît les lecteurs, arrêté puis relancé.
-fn restart_players() {
-    let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Service NPSMSvc_* | ForEach-Object { Restart-Service $_.Name -Force; (Get-Service $_.Name).Status }"]).output();
-    info(&format!("service de musique relancé : {}", done.map(|o| format!("{} {}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())).unwrap_or_else(|e| e.to_string())));
+/// Ce lecteur joue ce morceau : quand le menu le montre-t-il, avec sa pochette ?
+fn heard(f: &Fake, title: &str, artist: &str, ink: [u8; 3], ms: u64) -> Option<u128> {
+    let there = || stock().song.is_some_and(|s| s.title == title && s.playing && s.cover.is_some());
+    f.play(title, artist, ink).ok()?;
+    let t = soon(ms, there);
+    let known = Fake::known();
+    info(&format!("« {title} » : menu {:?} en {t:?} ms ; Windows {known:?} ; {}", stock().song.map(|s| (s.title, s.playing, s.cover.is_some())), crate::win::musique::said()));
+    // Windows perd parfois lui-même un morceau, ou sa pochette. GlassDesk n'y peut rien : le lecteur le redit.
+    if t.is_some() || known.iter().any(|k| k.1 == title && k.2 && k.3) {
+        return t;
+    }
+    f.play(title, artist, ink).ok()?;
+    let t = soon(ms, there);
+    info(&format!("redit : en {t:?} ms ; Windows {:?}", Fake::known()));
+    t
 }
 
-/// Un lecteur, et rien d'autre : le menu le voit-il, même quand le service de Windows vient de démarrer, ou redémarre en pleine lecture ?
-/// `late` : l'attente, en millisecondes, entre GlassDesk et le lecteur.
-pub fn player(late: u64) -> Result<()> {
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    restart_players();
+/// Le service de Windows qui connaît les lecteurs : arrêté, puis relancé ou non. Windows le relance de lui-même quand on en a besoin.
+fn stop_players(again: bool) {
+    let what = format!("Get-Service NPSMSvc_* | ForEach-Object {{ {}-Service $_.Name -Force; (Get-Service $_.Name).Status }}", if again { "Restart" } else { "Stop" });
+    let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &what]).output();
+    info(&format!("service de musique : {}", done.map(|o| format!("{} {}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())).unwrap_or_else(|e| e.to_string())));
+}
+
+/// Un lecteur, et rien d'autre : le menu le voit-il, même quand le service de Windows vient de démarrer, ou redémarre ?
+/// `late` : l'attente, en millisecondes, entre GlassDesk et le lecteur. `how` : « sta » pour un lecteur d'un seul fil, « arret » pour un
+/// service arrêté au départ.
+pub fn player(late: u64, how: &str) -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, if how.contains("sta") { COINIT_APARTMENTTHREADED } else { COINIT_MULTITHREADED }) };
+    stop_players(!how.contains("arret"));
     let desk = Desk::start(settings(Look::Island, true));
     pause(late);
-    let there = || stock().song.map(|s| (s.title, s.playing, s.cover.is_some()));
-    let tell = |what: &str, t: Option<u128>| info(&format!("{what} : menu {:?} en {t:?} ms ; Windows {:?} ; {}", there(), Fake::known(), crate::win::musique::SAID.lock()));
-    let is = |title: &str| there().is_some_and(|s| s == (title.to_string(), true, true));
+    if late > 1000 {
+        info("relancé sans aucun lecteur");
+        stop_players(true);
+    }
     let f = Fake::new()?;
-    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-    let mut t = soon(3000, || is("Nightcall"));
-    tell(&format!("lecteur {late} ms après"), t);
-    // Si Windows lui-même n'en sait rien, GlassDesk n'y peut rien : le lecteur se présente à nouveau.
-    if t.is_none() && !Fake::known().iter().any(|k| k.1 == "Nightcall") {
-        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-    }
-    if t.is_none() {
-        t = soon(15000, || is("Nightcall"));
-        tell("plus tard", t);
-    }
-    check(t.is_some(), "la musique arrive dans le menu");
-
-    restart_players();
-    f.play("Resonance", "Home", [40, 90, 200])?;
-    let t = soon(3000, || is("Resonance"));
-    tell("après le service", t);
-    let f = if t.is_none() && !Fake::known().iter().any(|k| k.1 == "Resonance") {
-        info("ce lecteur-là a perdu Windows : un autre prend la suite");
-        let f = Fake::new()?;
-        f.play("Resonance", "Home", [40, 90, 200])?;
-        f
-    } else {
-        f
-    };
-    let t = t.or_else(|| soon(15000, || is("Resonance")));
-    tell("et ensuite", t);
-    check(t.is_some(), "le service de Windows relancé, la musique revient dans le menu");
-    f.play("Midnight City", "M83", [150, 40, 160])?;
-    let t = soon(4000, || is("Midnight City"));
-    tell("morceau suivant", t);
-    check(t.is_some(), "et elle suit de nouveau les morceaux");
+    let t = heard(&f, "Nightcall", "Kavinsky", [226, 104, 32], 14000);
+    check(t.is_some(), &format!("la musique arrive dans le menu en {t:?} ms"));
+    stop_players(true);
+    let t = heard(&f, "Resonance", "Home", [40, 90, 200], 14000);
+    check(t.is_some(), &format!("le service de Windows relancé, elle revient en {t:?} ms"));
+    let t = heard(&f, "Midnight City", "M83", [150, 40, 160], 4000);
+    check(t.is_some(), &format!("et suit de nouveau les morceaux en {t:?} ms"));
     desk.close();
     Ok(())
 }
@@ -611,17 +606,7 @@ fn gestures(shared: &Shared, start: Instant) {
 fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
     let f = Fake::new()?;
-    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-    let there = || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some());
-    let mut t = until(8, there);
-    if t.is_none() {
-        // Une machine toute neuve n'a pas toujours fini de préparer cette partie de Windows.
-        let known = Fake::known();
-        info(&format!("lecteurs que Windows connaît : {known:?}"));
-        check(!known.iter().any(|k| k.1 == "Nightcall" && k.2), "si Windows sait ce que joue le lecteur, le menu aussi");
-        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
-        t = until(8, there);
-    }
+    let t = heard(&f, "Nightcall", "Kavinsky", [226, 104, 32], 14000);
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));

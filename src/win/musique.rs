@@ -47,6 +47,8 @@ const OFTEN: usize = 2;
 const SLIDE: usize = 3;
 /// En pause depuis plus longtemps, la musique quitte la barre.
 const PATIENCE: Duration = Duration::from_secs(600);
+/// Un lecteur qui ne répond pas dans ce délai est figé.
+const ENOUGH: Duration = Duration::from_secs(3);
 /// Aucun lecteur depuis aussi longtemps : la liste est peut-être périmée, on la redemande.
 const RENEW: Duration = Duration::from_secs(10);
 
@@ -61,9 +63,28 @@ pub fn press(what: usize) {
     post(WINDOW.load(Ordering::Relaxed), PLAYER, what);
 }
 
-/// Essais : ce que la dernière lecture a donné.
+/// Essais : ce que la dernière lecture a donné, puis l'étape en cours et depuis quand.
 #[cfg(feature = "essai")]
-pub static SAID: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+pub static SAID: parking_lot::Mutex<(String, &str, Option<Instant>)> = parking_lot::Mutex::new((String::new(), "", None));
+#[cfg(feature = "essai")]
+pub fn said() -> String {
+    let s = SAID.lock();
+    format!("{} ; étape « {} » depuis {:.1?}", s.0, s.1, s.2.map(|t| t.elapsed()).unwrap_or_default())
+}
+#[cfg(feature = "essai")]
+fn step(what: &'static str) {
+    let mut s = SAID.lock();
+    (s.1, s.2) = (what, Some(Instant::now()));
+}
+#[cfg(not(feature = "essai"))]
+fn step(_: &'static str) {}
+
+/// Attend une réponse de Windows ou d'un lecteur, mais pas sans fin : un lecteur figé ne doit pas arrêter la musique pour toujours.
+fn answer<T: Send + 'static>(ask: impl FnOnce(Box<dyn FnOnce(Result<T>) + Send>) -> Result<()>) -> Result<T> {
+    let (tell, told) = channel();
+    ask(Box::new(move |r| drop(tell.send(r))))?;
+    told.recv_timeout(ENOUGH).unwrap_or_else(|_| Err(ERROR_TIMEOUT.to_hresult().into()))
+}
 
 /// Essais : tout ce que la molette a tourné.
 #[cfg(feature = "essai")]
@@ -229,14 +250,16 @@ impl Worker {
         Worker { me, shared, soon: None, often: false, manager: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
-    /// Demandée trop tôt, au démarrage de Windows, cette liste peut rester vide pour de bon. Et si Windows relance le service qui la
-    /// tient, elle ne répond plus. Dans les deux cas, on la redemande.
-    fn is_stale(&self) -> bool {
+    /// Windows arrête parfois le service qui tient cette liste, puis le relance. L'ancienne liste reste alors telle quelle : ses lecteurs
+    /// ne répondent plus, et les nouveaux n'y entrent jamais. Une neuve remet tout en place.
+    fn is_stale(&self, read: &Result<(Song, Option<Properties>)>) -> bool {
         #[cfg(feature = "essai")]
         if std::env::var_os("GLASSDESK_SANS_RELANCE").is_some() {
             return false;
         }
-        self.manager.as_ref().is_some_and(|m| m.0.GetSessions().is_err() || self.followed.is_empty() && m.3.elapsed() > RENEW)
+        let wait = if self.followed.is_empty() { RENEW } else { Duration::from_secs(1) };
+        // Un lecteur figé n'y est pour rien : lui répond trop tard, pas à côté.
+        read.as_ref().is_err_and(|e| e.code() != ERROR_TIMEOUT.to_hresult()) && self.manager.as_ref().is_some_and(|m| m.3.elapsed() > wait)
     }
     fn drop_manager(&mut self) {
         self.followed.clear();
@@ -286,15 +309,16 @@ impl Worker {
         if self.doors.is_empty() && !menu {
             return;
         }
-        if self.is_stale() {
+        let mut read = self.read();
+        if self.is_stale(&read) {
             self.drop_manager();
+            read = self.read();
         }
-        let read = self.read();
         #[cfg(feature = "essai")]
         {
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let sessions = self.manager.as_ref().map(|m| m.0.GetSessions().map(|s| s.Size()));
-            *SAID.lock() = format!("lecture {} : {:?}, lecteurs {sessions:?}, suivis {}", N.fetch_add(1, Ordering::Relaxed), read.as_ref().map(|r| (&r.0.title, r.0.playing, r.0.shown)).map_err(|e| e.to_string()), self.followed.len());
+            SAID.lock().0 = format!("lecture {} : {:?}, lecteurs {sessions:?}, suivis {}", N.fetch_add(1, Ordering::Relaxed), read.as_ref().map(|r| (&r.0.title, r.0.playing, r.0.shown)).map_err(|e| e.to_string()), self.followed.len());
         }
         let (song, properties) = read.unwrap_or_default();
         let other = self.told.as_ref().is_none_or(|(o, _)| (&o.player, &o.title, &o.artist) != (&song.player, &song.title, &song.artist));
@@ -303,11 +327,13 @@ impl Worker {
         }
         // La pochette d'abord : le nouveau titre apparaît avec la sienne.
         if song.shown && self.picture_until.is_some_and(|t| Instant::now() < t) {
-            let new = properties.and_then(|p| picture(&p).ok()).unwrap_or_default();
+            step("la pochette");
+            let new = properties.and_then(picture_of).unwrap_or_default();
             if self.picture.as_ref() != Some(&new) && self.send(2, &new) {
                 self.picture = Some(new);
             }
         }
+        step("dire au menu et à la barre");
         if self.menu && self.told.as_ref().is_none_or(|(o, _)| (&o.title, &o.artist, o.playing, o.can, o.shown) != (&song.title, &song.artist, song.playing, song.can, song.shown)) || self.shown != self.picture {
             self.shown = self.picture.clone();
             let art = self.picture.as_deref().and_then(art);
@@ -317,6 +343,7 @@ impl Worker {
         if self.told.as_ref().is_none_or(|(o, t)| song.differs(o, t.elapsed().as_millis() as i64)) {
             self.told = self.send(1, song.text().as_bytes()).then(|| (song, Instant::now()));
         }
+        step("attendre");
     }
 
     /// `false` : une des barres, trop occupée, n'a pas répondu.
@@ -335,7 +362,8 @@ impl Worker {
         if let Some((m, ..)) = &self.manager {
             return Ok(m.clone());
         }
-        let (m, me) = (Manager::RequestAsync()?.join()?, self.me);
+        step("la liste");
+        let (m, me) = (answer(|f| Manager::RequestAsync()?.when(f))?, self.me);
         let a = m.SessionsChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, LIST))))?;
         let b = m.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| Ok(post(me, LOOK, TITLE))))?;
         self.manager = Some((m.clone(), a, b, Instant::now()));
@@ -360,7 +388,8 @@ impl Worker {
 
     fn read(&mut self) -> Result<(Song, Option<Properties>)> {
         let s = self.pick()?;
-        let (player, p, info, t) = (name_of(&s), s.TryGetMediaPropertiesAsync()?.join()?, s.GetPlaybackInfo()?, s.GetTimelineProperties()?);
+        step("le morceau");
+        let (player, p, info, t) = (name_of(&s), answer(|f| s.TryGetMediaPropertiesAsync()?.when(f))?, s.GetPlaybackInfo()?, s.GetTimelineProperties()?);
         let (playing, c) = (info.PlaybackStatus()? == Status::Playing, info.Controls()?);
         if playing {
             self.heard = Some((player.clone(), Instant::now()));
@@ -434,6 +463,15 @@ fn art(b: &[u8]) -> Option<Arc<eframe::egui::ColorImage>> {
 }
 
 /// La pochette du morceau, prête à être montrée.
+/// Lue à part, et attendue elle aussi un moment seulement.
+fn picture_of(p: Properties) -> Option<Vec<u8>> {
+    let (tell, told) = channel();
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        drop(tell.send(picture(&p).ok()));
+    });
+    told.recv_timeout(ENOUGH).ok().flatten()
+}
 fn picture(p: &Properties) -> anyhow::Result<Vec<u8>> {
     let from = p.Thumbnail()?.OpenReadAsync()?.join()?;
     let size = from.Size()?;

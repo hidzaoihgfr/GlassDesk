@@ -43,6 +43,7 @@ fn doors(class: PCWSTR) -> Vec<HWND> {
     v
 }
 /// La bibliothèque de cette version est-elle en place ?
+#[cfg(feature = "essai")]
 pub fn is_loaded() -> bool {
     !doors(KNOWN[0].class).is_empty()
 }

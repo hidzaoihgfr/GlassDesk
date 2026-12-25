@@ -105,6 +105,9 @@ jobs:
           Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 10
+          # Ouverte malgré tout, cette fenêtre Linux se referme d'elle-même en une minute, et décalerait les icônes au milieu des mesures.
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-Process wsl -ErrorAction SilentlyContinue) -and $t.Elapsed.TotalSeconds -lt 75) { Start-Sleep 1 }
           # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
           (New-Object -ComObject Shell.Application).MinimizeAll()
           # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.

@@ -1,6 +1,6 @@
 name: Menu
 
-# Seulement la musique, plusieurs fois de suite : pourquoi manque-t-elle parfois ?
+# La musique dans le menu, sur plusieurs machines à la fois : pourquoi manque-t-elle parfois ?
 on:
   push:
     branches: [menu]
@@ -13,11 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: x64, os: windows-latest }
-          - { nom: x64-avant, os: windows-latest }
-          - { nom: arm, os: windows-11-arm }
-          - { nom: arm2, os: windows-11-arm }
-          - { nom: arm-avant, os: windows-11-arm }
+          - { nom: arm-secours1, os: windows-11-arm }
+          - { nom: arm-secours2, os: windows-11-arm }
+          - { nom: arm-secours3, os: windows-11-arm }
+          - { nom: arm-lecteur1, os: windows-11-arm, liste: "0 sta arret;0 mta arret;300 sta arret;300 mta arret;600 sta arret" }
+          - { nom: arm-lecteur2, os: windows-11-arm, liste: "300 sta arret;300 sta relance;2500 mta arret;2500 sta relance;300 mta relance" }
+          - { nom: x64-lecteur, os: windows-latest, liste: "0 sta arret;300 sta arret;300 mta arret;2500 mta relance;600 sta relance" }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -43,24 +44,57 @@ jobs:
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
+          # Thème sombre et transparence, comme chez la plupart des joueurs. Sur ARM, l'accueil de Windows cache encore le bureau.
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
-          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          # Une de ces machines ouvre Linux toute seule, au milieu des essais : à sa place, un programme qui ne fait rien.
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
           Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 10
-      - name: La musique, huit fois
-        timeout-minutes: 8
+          # Ouverte malgré tout, cette fenêtre Linux se referme d'elle-même en une minute, et décalerait les icônes au milieu des mesures.
+          Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | ForEach-Object { $p = $_; "linux : $($p.CommandLine) à $($p.CreationDate), lancé par $((Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)").Name)" }
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-Process wsl -ErrorAction SilentlyContinue) -and $t.Elapsed.TotalSeconds -lt 75) { Start-Sleep 1 }
+          # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+      - name: La musique, de toutes les façons
+        if: matrix.liste
+        timeout-minutes: 9
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          # « avant » : sans la correction, pour savoir si c'est bien elle qui change tout.
-          if ("${{ matrix.nom }}" -like "*avant") { $env:GLASSDESK_SANS_RELANCE = "1" }
           $mal = 0
-          Get-Service NPSMSvc* | Format-Table Name, Status, StartType | Out-String
-          0, 100, 250, 400, 600, 1000, 2500, 0 | ForEach-Object { "=== lecteur $_ ms après"; target\release\glassdesk.exe --essai-lecteur $_; if ($LASTEXITCODE) { $mal++ } }
+          "${{ matrix.liste }}" -split ";" | ForEach-Object { "=== $_"; $a = $_ -split " "; target\release\glassdesk.exe --essai-lecteur $a[0] "$($a[1]) $($a[2])"; if ($LASTEXITCODE) { $mal++ } }
           "ratées : $mal"
           exit $mal
+      - name: Le menu Démarrer
+        if: ${{ !matrix.liste }}
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-menu secours
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $c
+      - name: Photos
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName; "photo $n"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }

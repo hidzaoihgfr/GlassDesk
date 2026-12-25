@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
@@ -858,8 +858,15 @@ fn keep_apps(shared: Arc<Shared>, jobs: Receiver<Work>) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
     let mut last: Option<Instant> = None;
-    while let Ok(Work::Look) = jobs.recv() {
-        while jobs.try_recv().is_ok() {}
+    let mut told = false;
+    // À l'ouverture de Windows, tout n'est pas encore là : on regarde de nouveau une minute plus tard, puis à chaque ouverture du menu.
+    let mut again = Some(Duration::from_secs(60));
+    loop {
+        let wait = if last.is_none() && told { Some(Duration::from_secs(3)) } else if last.is_some() { again.take() } else { None };
+        match wait.map_or_else(|| jobs.recv().map_err(|_| RecvTimeoutError::Disconnected), |w| jobs.recv_timeout(w)) {
+            Err(RecvTimeoutError::Disconnected) => return,
+            _ => while jobs.try_recv().is_ok() {},
+        }
         // D'abord ce qui change le plus souvent, avec la liste déjà connue.
         if last.is_some() {
             recall(&shared);
@@ -871,7 +878,9 @@ fn keep_apps(shared: Arc<Shared>, jobs: Receiver<Work>) {
         let found = match applis::all() {
             Ok(f) => f,
             Err(e) => {
-                crate::journal!("menu Démarrer : {e:#}");
+                if !std::mem::replace(&mut told, true) {
+                    crate::journal!("menu Démarrer : {e:#}");
+                }
                 continue;
             }
         };

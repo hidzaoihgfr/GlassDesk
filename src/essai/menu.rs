@@ -623,6 +623,8 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
         };
         let mut ok = 0;
         for i in 0..4 {
+            // Les applications qui s'ouvrent ou se ferment déplacent toute la barre.
+            let (x, y) = start_button().unwrap_or((x, y));
             click(x, y, false);
             ok += (soon(1500, || ours() == (i % 2 == 0)).is_some() && !theirs()) as u32;
             if i == 0 {
@@ -672,7 +674,7 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
                     let _ = GetWindowRect(window(), &mut r);
                 }
                 // Un clic doit encore tomber juste.
-                press(193.0, 99.0, false);
+                press(142.0, 99.0, false);
                 let hit = is("toutes=true");
                 picture("78-agrandi");
                 check(up && hit && (r.right - r.left - 1104).abs() < 3, &format!("à 150 %, le menu fait {} points de large, et les clics tombent juste", r.right - r.left));

@@ -8,7 +8,6 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,13 +26,77 @@ static SEEN: AtomicU32 = AtomicU32::new(0);
 /// Dernier signe de vie de la fenêtre, et moment où la touche a été relâchée, en microsecondes.
 static BEAT: AtomicI64 = AtomicI64::new(0);
 static ASKED: AtomicI64 = AtomicI64::new(0);
+/// Dernière fermeture par un clic à côté : ce clic peut être celui du bouton Démarrer.
+static CLOSED: AtomicI64 = AtomicI64::new(-1_000_000);
+/// Ce qu'il y a derrière le menu, flou, prêt à être posé.
+static BACK: std::sync::Mutex<(i32, i32, Vec<u8>)> = std::sync::Mutex::new((0, 0, vec![]));
+
+/// Photographie ce qu'il y a derrière, le rend flou et sombre, et y pose les reflets et le liseré : le verre de la barre.
+unsafe fn frost(x: i32, y: i32, w: i32, h: i32) {
+    let (sw, sh) = (w / 4, h / 4);
+    let dc = GetDC(None);
+    let mem = CreateCompatibleDC(Some(dc));
+    let bmp = CreateCompatibleBitmap(dc, sw, sh);
+    let old = SelectObject(mem, bmp.into());
+    SetStretchBltMode(mem, HALFTONE);
+    let _ = StretchBlt(mem, 0, 0, sw, sh, Some(dc), x, y, w, h, SRCCOPY);
+    let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: sw, biHeight: -sh, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    let mut px = vec![0u8; (sw * sh * 4) as usize];
+    GetDIBits(mem, bmp, 0, sh as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp.into());
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, dc);
+    let (sw, sh) = (sw as usize, sh as usize);
+    let mut a: Vec<[f32; 3]> = px.chunks_exact(4).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
+    let blur = |v: &[[f32; 3]], n: usize, step: usize, out: &mut [[f32; 3]], lines: usize, jump: usize| {
+        let r = 5i32;
+        for l in 0..lines {
+            let at = |i: i32| v[l * jump + i.clamp(0, n as i32 - 1) as usize * step];
+            let mut s = [0f32; 3];
+            (-r..=r).for_each(|i| (0..3).for_each(|k| s[k] += at(i)[k]));
+            for i in 0..n as i32 {
+                out[l * jump + i as usize * step] = s.map(|c| c / (2 * r + 1) as f32);
+                (0..3).for_each(|k| s[k] += at(i + r + 1)[k] - at(i - r)[k]);
+            }
+        }
+    };
+    let mut b = a.clone();
+    for _ in 0..3 {
+        blur(&a, sw, 1, &mut b, sh, sw);
+        blur(&b, sh, sw, &mut a, sw, 1);
+    }
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = ((x as f32 / 4.0 - 0.4).clamp(0.0, sw as f32 - 1.01), (y as f32 / 4.0 - 0.4).clamp(0.0, sh as f32 - 1.01));
+            let (ix, iy, tx, ty) = (fx as usize, fy as usize, fx.fract(), fy.fract());
+            // Teinte sombre, lumière qui vient d'en haut à gauche, liseré.
+            let light = 26.0 * (1.0 - (x as f32 / w as f32 * 0.35 + y as f32 / h as f32) / 1.35).powi(2) + 9.0;
+            let edge = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            let rim = if edge { 60.0 + 70.0 * (1.0 - (x + y) as f32 / (w + h) as f32) } else { 0.0 };
+            for k in 0..3 {
+                let c = |i: usize, j: usize| a[(iy + j) * sw + ix + i][k];
+                let v = (c(0, 0) * (1.0 - tx) + c(1, 0) * tx) * (1.0 - ty) + (c(0, 1) * (1.0 - tx) + c(1, 1) * tx) * ty;
+                out[(y * w + x) * 4 + k] = (v * 0.46 + light + rim).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    *BACK.lock().unwrap() = (w as i32, h as i32, out);
+}
 
 fn clock() -> i64 {
     static T: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     T.get_or_init(Instant::now).elapsed().as_micros() as i64
 }
+static LOG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 fn say(s: &str) {
     use std::io::Write;
+    if let Some(f) = LOG.get().and_then(|p| std::fs::OpenOptions::new().append(true).open(p).ok()) {
+        let _ = writeln!(&f, "{s}");
+        return;
+    }
     println!("{s}");
     let _ = std::io::stdout().flush();
 }
@@ -111,14 +174,19 @@ unsafe fn show(h: HWND) {
     let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut m);
     let (r, w, hh) = (m.rcWork, 620, 560);
-    let _ = SetWindowPos(h, Some(HWND_TOPMOST), (r.left + r.right - w) / 2, r.bottom - hh - 12, w, hh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    let (x, y) = ((r.left + r.right - w) / 2, r.bottom - hh - 12);
+    let t = clock();
+    frost(x, y, w, hh);
+    let glass = clock() - t;
+    let _ = InvalidateRect(Some(h), None, false);
+    let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, w, hh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
     // Un mouvement de souris nul : Windows accepte alors que cette fenêtre passe devant.
     SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
     let ok = SetForegroundWindow(h).as_bool();
     let _ = SetFocus(Some(h));
     let _ = UpdateWindow(h);
     let _ = DwmFlush();
-    say(&format!("OUVERT en {:.1} ms, devant : {} ({ok})", (clock() - ASKED.load(Relaxed)) as f64 / 1000.0, GetForegroundWindow() == h));
+    say(&format!("OUVERT en {:.1} ms dont {:.1} pour le verre, devant : {} ({ok}), à {x},{y}", (clock() - ASKED.load(Relaxed)) as f64 / 1000.0, glass as f64 / 1000.0, GetForegroundWindow() == h));
 }
 
 unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -135,7 +203,9 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         START => {
             say(&format!("BOUTON {}", wp.0));
             ASKED.store(clock(), Relaxed);
-            if wp.0 == 2 {
+            if wp.0 == 1 && clock() - CLOSED.load(Relaxed) < 500_000 {
+                say("LAISSÉ FERMÉ");
+            } else if wp.0 == 2 {
                 // Le clic droit garde le menu de Windows, celui de Windows + X.
                 put(&[(VK_LWIN, false), (VIRTUAL_KEY(b'X' as u16), false), (VIRTUAL_KEY(b'X' as u16), true), (VK_LWIN, true)]);
             } else {
@@ -164,6 +234,7 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_ACTIVATE if wp.0 as u32 & 0xffff == WA_INACTIVE => {
             if IsWindowVisible(h).as_bool() {
                 let _ = ShowWindow(h, SW_HIDE);
+                CLOSED.store(clock(), Relaxed);
                 say("FERMÉ à côté");
             }
             LRESULT(0)
@@ -171,7 +242,11 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_PAINT => {
             let mut p = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut p);
-            FillRect(dc, &p.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+            let b = BACK.lock().unwrap();
+            if b.0 > 0 {
+                let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: b.0, biHeight: -b.1, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+                SetDIBitsToDevice(dc, 0, 0, b.0 as u32, b.1 as u32, 0, 0, 0, b.1 as u32, b.2.as_ptr() as *const _, &bi, DIB_RGB_COLORS);
+            }
             SetTextColor(dc, COLORREF(0x00ffffff));
             SetBkMode(dc, TRANSPARENT);
             let mut r = RECT { left: 30, top: 30, right: 600, bottom: 80 };
@@ -200,7 +275,10 @@ fn is_game() -> bool {
 }
 
 /// `library` : la partie qui se pose sur le bouton Démarrer. `stuck` : la fenêtre se fige, pour voir.
-pub fn run(library: Option<&str>, stuck: bool) -> anyhow::Result<()> {
+pub fn run(library: Option<&str>, stuck: bool, log: Option<String>) -> anyhow::Result<()> {
+    if let Some(l) = log {
+        let _ = LOG.set(l);
+    }
     unsafe {
         let me = GetModuleHandleW(None)?;
         let c = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: me.into(), lpszClassName: w!("SondeMenu"), hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
@@ -208,9 +286,7 @@ pub fn run(library: Option<&str>, stuck: bool) -> anyhow::Result<()> {
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("SondeMenu"), w!("Menu"), WS_POPUP, 0, 0, 620, 560, None, None, Some(me.into()), None)?;
         // Le verre de Windows : flou, sombre, coins ronds.
         let set = |a: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(h, a, &v as *const _ as *const _, 4).is_ok();
-        let ok = [set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1), set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0), set(DWMWA_WINDOW_CORNER_PREFERENCE, 2)];
-        let _ = DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
-        say(&format!("VERRE sombre {}, flou {}, coins {}", ok[0], ok[1], ok[2]));
+        say(&format!("COINS RONDS {}", set(DWMWA_WINDOW_CORNER_PREFERENCE, 2)));
         WINDOW.store(h.0 as i64, Relaxed);
         clock();
         BEAT.store(clock(), Relaxed);

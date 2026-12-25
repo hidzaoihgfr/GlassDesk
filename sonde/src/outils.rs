@@ -34,7 +34,7 @@ pub fn screen() -> (i32, i32) {
 }
 
 pub fn photo(name: &str) {
-    let (w, h) = screen();
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
     unsafe {
         let dc = GetDC(None);
         let mem = CreateCompatibleDC(Some(dc));

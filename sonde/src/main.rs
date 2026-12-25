@@ -121,6 +121,15 @@ fn windows_key() {
     }
     tell(mine == 6 && theirs == 0, &format!("la touche ouvre le nôtre {mine} fois sur 6, devant ; celui de Windows aperçu {theirs} fois"));
     tell(g.has("FERMÉ par la touche") && !ours().0, &format!("la touche le referme : {} fois", g.count("FERMÉ par la touche")));
+    // Aussitôt après la touche, sans attendre que le menu soit là.
+    let before = g.count("LETTRE");
+    for _ in 0..5 {
+        keys(&["win", "ecrire:note"]);
+        pause(300);
+        keys(&["esc"]);
+        pause(300);
+    }
+    tell(g.count("LETTRE") - before == 20, &format!("tapées aussitôt après la touche : {} lettres reçues sur 20", g.count("LETTRE") - before));
     keys(&["win"]);
     until(1000, || ours().0);
     let (w, _) = screen();
@@ -143,13 +152,14 @@ fn windows_key() {
     each("Windows + R", &["win+r"], "#32770");
     keys(&["esc"]);
     pause(300);
-    each("Windows + Maj + S", &["win+maj+s"], "snipping");
-    keys(&["esc"]);
-    pause(700);
-    each("Windows + V", &["win+v"], "textinputhost");
+    each("Windows + V", &["win+v"], "");
     keys(&["esc"]);
     pause(400);
-    each("Windows + I", &["win+i"], "systemsettings");
+    each("Windows + I", &["win+i"], "settings");
+    each("Windows + Maj + S", &["win+maj+s"], "snipping");
+    keys(&["esc"]);
+    let _ = Command::new("taskkill").args(["/F", "/IM", "PickerHost.exe", "/IM", "SnippingTool.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    pause(700);
     keys(&["win+d"]);
     pause(900);
     tell(!ours().0, &format!("Windows + D : devant, {}", describe(front())));
@@ -221,7 +231,11 @@ fn admin() -> Result<()> {
         v
     };
     info(&format!("cet essai est au niveau {:#x} ; contrôle des comptes : {uac}", integrity(mine)));
-    let log = "C:\\Users\\Public\\guetteur-ordinaire.txt";
+    let log = "C:\\sonde\\guetteur.txt";
+    let _ = std::fs::create_dir_all("C:\\sonde");
+    std::fs::copy(std::env::current_exe()?, "C:\\sonde\\sonde.exe")?;
+    std::fs::write(log, "")?;
+    let _ = Command::new("icacls").args(["C:\\sonde", "/grant", "*S-1-1-0:(OI)(CI)F", "/T"]).stdout(Stdio::null()).status();
     unsafe {
         let mut t = HANDLE::default();
         CreateRestrictedToken(mine, LUA_TOKEN, None, None, None, &mut t)?;
@@ -230,21 +244,23 @@ fn admin() -> Result<()> {
         let l = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
         SetTokenInformation(t, TokenIntegrityLevel, &l as *const _ as *const _, std::mem::size_of_val(&l) as u32)?;
         info(&format!("GlassDesk ordinaire : niveau {:#x}", integrity(t)));
-        let _ = std::fs::remove_file(log);
-        let exe = std::env::current_exe()?.display().to_string();
-        let mut line = wide(&format!("cmd.exe /c \"\"{exe}\" guetteur > {log}\""));
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let mut line = wide(&format!("C:\\sonde\\sonde.exe guetteur --journal {log}"));
+        let mut place = wide("winsta0\\default");
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(place.as_mut_ptr()), ..Default::default() };
         let mut pi = PROCESS_INFORMATION::default();
         CreateProcessAsUserW(Some(t), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi)?;
         let read = || std::fs::read_to_string(log).unwrap_or_default();
-        until(9000, || read().contains("PRÊT"));
+        let t = until(9000, || read().contains("PRÊT"));
+        let mut code = 0;
+        let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+        info(&format!("lancé en {t:?} ms, code {code}"));
         pause(400);
         // Devant le bureau, puis devant une fenêtre de cet essai, qui a les droits d'administrateur.
         keys(&["win+d"]);
         pause(700);
         keys(&["win"]);
         let a = until(1500, || ours().0);
-        info(&format!("devant le bureau, notre menu : {a:?} ms"));
+        tell(a.is_some(), &format!("devant le bureau, un GlassDesk ordinaire ouvre notre menu : {a:?} ms, {}", describe(front())));
         tidy();
         let mut up = me().arg("fenetre").spawn()?;
         until(3000, || describe(front()).contains("Administrateur"));
@@ -293,13 +309,18 @@ fn start_button(library: &str) {
     photo("4-bouton");
     click("clic");
     pause(600);
-    info(&format!("un second clic : le nôtre {:?}, celui de Windows {:?}", ours(), start_menu()));
+    tell(!ours().0 && start_menu() == (false, false), &format!("un second clic le referme : le nôtre {:?}, celui de Windows {:?}", ours(), start_menu()));
+    for i in 0..4 {
+        click("clic");
+        pause(500);
+        tell(ours().0 == (i % 2 == 0) && start_menu() == (false, false), &format!("clic {} : le nôtre {:?}", i + 3, ours().0));
+    }
     tidy();
     let before = shown();
     click("droit");
     pause(1800);
     let new: Vec<String> = shown().into_iter().filter(|s| !before.contains(s)).collect();
-    info(&format!("le clic droit : {new:?}"));
+    tell(!new.is_empty() && !ours().0, &format!("le clic droit garde le menu de Windows : {new:?}"));
     photo("4-clic-droit");
     keys(&["esc"]);
     g.dump();
@@ -310,6 +331,39 @@ fn start_button(library: &str) {
     tell(t.is_some(), &format!("GlassDesk arrêté brutalement : le bouton rouvre celui de Windows en {t:?} ms"));
     photo("4-bouton-rendu");
     tidy();
+}
+
+/// L'écran où l'on est : celui de la souris, avec un deuxième écran à côté.
+fn two_screens(library: &str) {
+    println!("--- deux écrans");
+    let all = unsafe { [GetSystemMetrics(SM_CMONITORS), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CXSCREEN)] };
+    info(&format!("{} écrans, de {} à {} ; le premier fait {}", all[0], all[1], all[1] + all[2], all[3]));
+    let g = Watcher::start("ecrans", &["--barre", library]);
+    pause(3000);
+    let place = || unsafe {
+        let mut r = RECT::default();
+        let _ = FindWindowW(w!("SondeMenu"), None).map(|h| GetWindowRect(h, &mut r));
+        (r.left + r.right) / 2
+    };
+    // Le deuxième est à droite du premier.
+    let other = |x: i32| x >= all[3];
+    let mut rows = vec![];
+    for (name, x) in [("premier", all[3] / 2), ("deuxième", all[3] + 300)] {
+        unsafe {
+            let _ = SetCursorPos(x, 300);
+        }
+        pause(300);
+        keys(&["win"]);
+        let t = until(1500, || ours().0);
+        pause(500);
+        let at = place();
+        tell(t.is_some() && other(at) == (name == "deuxième") && start_menu() == (false, false), &format!("souris sur le {name} écran : notre menu est centré à {at}"));
+        photo(&format!("8-{}", if name == "premier" { "premier" } else { "deuxieme" }));
+        keys(&["esc"]);
+        pause(500);
+        rows.push(at);
+    }
+    g.dump();
 }
 
 fn icon(i: &IShellItem) -> Option<image::RgbImage> {
@@ -454,7 +508,8 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str).unwrap_or("") {
         "guetteur" => {
             let library = rest.iter().position(|a| a == "--barre").and_then(|i| rest.get(i + 1)).map(String::as_str);
-            guetteur::run(library, rest.iter().any(|a| a == "--fige"))?
+            let log = rest.iter().position(|a| a == "--journal").and_then(|i| rest.get(i + 1)).cloned();
+            guetteur::run(library, rest.iter().any(|a| a == "--fige"), log)?
         }
         "frappe" => type_all(rest),
         "plein" => window(true)?,
@@ -463,6 +518,22 @@ fn main() -> Result<()> {
         "jeu" => game(),
         "admin" => admin()?,
         "bouton" => start_button(rest.first().map(String::as_str).unwrap_or_default()),
+        "ecrans" => two_screens(rest.first().map(String::as_str).unwrap_or_default()),
+        "recentes" => {
+            recent();
+            // Le premier bouton d'application de la barre, comme tout le monde.
+            let t = std::fs::read_to_string(format!("{}\\GlassDesk\\barre.txt", std::env::var("LOCALAPPDATA").unwrap_or_default())).unwrap_or_default();
+            for l in t.lines().filter(|l| l.contains("TaskListButton")).take(3) {
+                let n: Vec<i32> = l[2..].split(' ').next().unwrap_or_default().split('-').filter_map(|v| v.parse().ok()).collect();
+                if let [a, b] = n[..] {
+                    keys(&[&format!("clic:{},{}", (a + b) / 2, screen().1 - 24)]);
+                    pause(3500);
+                    println!("        un clic dans la barre : {}", describe(front()));
+                }
+            }
+            pause(1500);
+            recent();
+        }
         "reste" => {
             applications()?;
             recent();

@@ -113,11 +113,17 @@ impl Fake {
         t.SetEndTime(time(long))?;
         Ok(self.media.UpdateTimelineProperties(&t)?)
     }
-    /// Les lecteurs que Windows connaît en ce moment.
-    pub fn known() -> Vec<String> {
-        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
-        let list = || -> windows::core::Result<Vec<String>> { Ok(Manager::RequestAsync()?.join()?.GetSessions()?.into_iter().map(|s| s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default()).collect()) };
-        list().unwrap_or_else(|e| vec![format!("{e}")])
+    /// Les lecteurs que Windows connaît en ce moment, et ce qu'il en sait : nom, titre, joue-t-il, et sa pochette.
+    pub fn known() -> Vec<(String, String, bool, bool)> {
+        use windows::Media::Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
+        let one = |s: Session| {
+            let p = s.TryGetMediaPropertiesAsync().and_then(|p| p.join());
+            let title = p.as_ref().map(|p| p.Title().map(|t| t.to_string()).unwrap_or_default()).unwrap_or_else(|e| format!("erreur {e}"));
+            let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()) == Ok(Status::Playing);
+            (s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default(), title, playing, p.and_then(|p| p.Thumbnail()).is_ok())
+        };
+        let list = || -> windows::core::Result<Vec<_>> { Ok(Manager::RequestAsync()?.join()?.GetSessions()?.into_iter().map(one).collect()) };
+        list().unwrap_or_else(|e| vec![(format!("erreur {e}"), String::new(), false, false)])
     }
     /// A-t-on reçu cette demande ?
     pub fn got(&self, what: &str) -> bool {

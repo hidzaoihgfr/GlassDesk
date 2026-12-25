@@ -226,6 +226,32 @@ fn settings(look: Look, menu: bool) -> Arc<Shared> {
     shared
 }
 
+/// Un lecteur, et rien d'autre : la barre et le menu le voient-ils ?
+pub fn player() -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let shared = settings(Look::Island, true);
+    let desk = Desk::start(shared.clone());
+    until(20, || WATCHING.load(Ordering::Relaxed) && *shared.bar.lock() == Bar::Dressed);
+    let f = Fake::new()?;
+    f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+    let there = || stock().song.map(|s| (s.title, s.playing, s.cover.is_some()));
+    let whole = Some(("Nightcall".to_string(), true, true));
+    let t = soon(8000, || there() == whole);
+    info(&format!("menu : {:?} en {t:?} ms ; Windows : {:?} ; la musique : {}", there(), Fake::known(), crate::win::musique::SAID.lock()));
+    if t.is_none() {
+        for again in 1..=3 {
+            let t = soon(4000, || there() == whole);
+            info(&format!("plus tard, {again} : {:?} en {t:?} ; Windows : {:?} ; la musique : {}", there(), Fake::known(), crate::win::musique::SAID.lock()));
+        }
+        f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
+        let t = soon(8000, || there() == whole);
+        info(&format!("après l'avoir redit : {:?} en {t:?} ; la musique : {}", there(), crate::win::musique::SAID.lock()));
+    }
+    check(t.is_some(), "la musique arrive dans le menu");
+    desk.close();
+    Ok(())
+}
+
 /// Un GlassDesk à part, qu'on pourra arrêter brutalement.
 pub fn alone() -> Result<()> {
     let _desk = Desk::start(settings(Look::Island, true));
@@ -557,7 +583,7 @@ fn gestures(shared: &Shared, start: Instant) {
 /// La musique, la météo, l'arrêt, le bouton, puis tout ce qui peut mal tourner.
 fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     println!("--- la musique et la météo");
-    let mut f = Fake::new()?;
+    let f = Fake::new()?;
     f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
     let there = || stock().song.as_ref().is_some_and(|s| s.title == "Nightcall" && s.playing && s.cover.is_some());
     let mut t = until(8, there);
@@ -565,8 +591,7 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
         // Une machine toute neuve n'a pas toujours fini de préparer cette partie de Windows.
         let known = Fake::known();
         info(&format!("lecteurs que Windows connaît : {known:?}"));
-        check(known.is_empty(), "si Windows connaît le lecteur, le menu aussi");
-        f = Fake::new()?;
+        check(!known.iter().any(|k| k.1 == "Nightcall" && k.2), "si Windows sait ce que joue le lecteur, le menu aussi");
         f.play("Nightcall", "Kavinsky", [226, 104, 32])?;
         t = until(8, there);
     }

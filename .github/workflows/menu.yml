@@ -1,6 +1,6 @@
 name: Menu
 
-# Seulement le menu Démarrer, pendant sa construction.
+# Seulement la musique, plusieurs fois de suite : pourquoi manque-t-elle parfois ?
 on:
   push:
     branches: [menu]
@@ -8,16 +8,15 @@ concurrency:
   group: menu
   cancel-in-progress: true
 jobs:
-  menu:
+  lecteur:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { nom: x64, partie: gestes, os: windows-latest }
-          - { nom: x64, partie: secours, os: windows-latest }
-          - { nom: arm, partie: gestes, os: windows-11-arm }
-          - { nom: arm, partie: secours, os: windows-11-arm }
-    name: ${{ matrix.nom }}-${{ matrix.partie }}
+          - { nom: x64, os: windows-latest }
+          - { nom: arm, os: windows-11-arm }
+          - { nom: arm2, os: windows-11-arm }
+    name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -25,9 +24,7 @@ jobs:
       - name: Outils vidéo de Windows
         if: matrix.nom == 'x64'
         shell: pwsh
-        run: |
-          'Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded | Out-File "$PSScriptRoot\video.txt"; New-Item "$PSScriptRoot\video.fini"' | Set-Content "$env:RUNNER_TEMP\video.ps1"
-          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\video.ps1`"" -WindowStyle Hidden
+        run: Install-WindowsFeature Server-Media-Foundation | Out-Null
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -36,80 +33,28 @@ jobs:
       - name: Compiler
         shell: pwsh
         run: |
-          cargo build --release -p barre --features essai
+          cargo build --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
           cargo build --release --features essai
           if ($LASTEXITCODE) { exit 1 }
-      - name: Outils vidéo prêts
-        if: matrix.nom == 'x64'
-        timeout-minutes: 8
-        shell: pwsh
-        run: |
-          while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
-          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
-          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
-          Set-ItemProperty $t EnableTransparency 1 -Type DWord
-          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
           Start-Sleep 4
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 10
-          (New-Object -ComObject Shell.Application).MinimizeAll()
-          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
-          Start-Sleep 2
-      - name: Les épinglées de Windows
-        if: matrix.nom == 'arm'
-        timeout-minutes: 3
+      - name: La musique, dix fois
+        timeout-minutes: 8
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          foreach ($quoi in "powershell.exe", "pwsh.exe") {
-            $f = "$env:TEMP\essai-$quoi.json"; $t = [Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Process $quoi "-NoProfile -NonInteractive -Command `"Export-StartLayout -Path '$f' -Verbose`"" -PassThru -WindowStyle Hidden -RedirectStandardError "$f.err" -RedirectStandardOutput "$f.out"
-            $fini = $p.WaitForExit(60000)
-            "$quoi : fini $fini en $([int]$t.Elapsed.TotalMilliseconds) ms, fichier $(Test-Path $f)"
-            Get-Content "$f.err", "$f.out" -ErrorAction SilentlyContinue | Select-Object -First 12
-            if (Test-Path $f) { (Get-Content $f -Raw).Substring(0, [Math]::Min(900, (Get-Item $f).Length)) }
-            if (-not $fini) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Format-Table Name, CommandLine | Out-String; $p.Kill() }
-          }
-          $t = [Diagnostics.Stopwatch]::StartNew(); powershell.exe -NoProfile -Command "1+1"; "powershell seul : $([int]$t.Elapsed.TotalMilliseconds) ms"
-          exit 0
-      - name: Le menu Démarrer
-        timeout-minutes: 9
-        shell: pwsh
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages8"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          target\release\glassdesk.exe --essai-menu ${{ matrix.partie }}
-          $c = $LASTEXITCODE
-          Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
-          Get-Content "$env:LOCALAPPDATA\GlassDesk\barre.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "rangé | $_" }
-          exit $c
-      - name: Photos
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: |
-          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
-            $n = $_.BaseName; "photo $n"
-            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
-          }
-  code:
-    name: code
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: version
-      - run: cargo test --release --features essai -- --nocapture
-      - run: cargo test --release -p barre
+          $mal = 0
+          1..10 | ForEach-Object { "=== fois $_"; target\release\glassdesk.exe --essai-lecteur; if ($LASTEXITCODE) { $mal++ } }
+          "ratées : $mal"
+          exit $mal

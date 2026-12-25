@@ -59,6 +59,10 @@ pub fn press(what: usize) {
     post(WINDOW.load(Ordering::Relaxed), PLAYER, what);
 }
 
+/// Essais : ce que la dernière lecture a donné.
+#[cfg(feature = "essai")]
+pub static SAID: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
 /// Essais : tout ce que la molette a tourné.
 #[cfg(feature = "essai")]
 pub static TURNED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -267,7 +271,14 @@ impl Worker {
         if self.doors.is_empty() && !menu {
             return;
         }
-        let (song, properties) = self.read().unwrap_or_default();
+        let read = self.read();
+        #[cfg(feature = "essai")]
+        {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let sessions = self.manager.as_ref().map(|m| m.0.GetSessions().map(|s| s.Size()));
+            *SAID.lock() = format!("lecture {} : {:?}, lecteurs {sessions:?}, suivis {}", N.fetch_add(1, Ordering::Relaxed), read.as_ref().map(|r| (&r.0.title, r.0.playing, r.0.shown)).map_err(|e| e.to_string()), self.followed.len());
+        }
+        let (song, properties) = read.unwrap_or_default();
         let other = self.told.as_ref().is_none_or(|(o, _)| (&o.player, &o.title, &o.artist) != (&song.player, &song.title, &song.artist));
         if other {
             self.picture_until = Some(Instant::now() + Duration::from_secs(8));

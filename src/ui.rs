@@ -18,7 +18,7 @@ const BACK: Color32 = Color32::from_rgb(8, 9, 11);
 /// Texte sur le verre blanc.
 const INK: Color32 = Color32::from_rgb(10, 11, 14);
 const LINE: Color32 = Color32::from_rgb(44, 45, 50);
-const TEXT: Color32 = Color32::from_rgb(244, 245, 247);
+pub const TEXT: Color32 = Color32::from_rgb(244, 245, 247);
 const SOFT: Color32 = Color32::from_rgb(160, 162, 168);
 const WARN: Color32 = Color32::from_rgb(255, 210, 122);
 
@@ -886,9 +886,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut over) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut over) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -942,13 +942,14 @@ impl<'a> App<'a> {
                 }
                 let ui = &mut c[island as usize];
                 changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
-                if menu {
+                changed |= switch(ui, &mut tab, "Alt + Tab en verre", "Éteint, celui de Windows revient");
+                if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
             });
             if changed {
                 let mut c = self.shared.config.lock();
-                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over) = (look, veil, side, grow, music, menu, over);
+                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over) = (look, veil, side, grow, music, menu, tab, over);
                 c.save();
                 drop(c);
                 self.desk.dress();

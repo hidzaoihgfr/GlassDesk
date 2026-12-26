@@ -1,11 +1,12 @@
 //! Le menu Démarrer en verre, côté Windows : sa fenêtre, toujours prête, ce qui la remplit, et ce qu'il fait.
 //! Une seule règle : tout ce que Windows dit à la fenêtre est noté, puis lu l'un après l'autre par le même fil.
+use super::derriere::{behind, Camera};
 use super::peintre::Canvas;
-use super::{applis, arret, dessus, economiseur, reseau, touche, veille, zone};
+use super::{applis, arret, clavier, dessus, economiseur, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
 use crate::menu::temps::Now;
-use crate::menu::{flou, meteo, Act, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
+use crate::menu::{meteo, Act, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
 use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TextureOptions, TouchPhase, ViewportId};
 use parking_lot::Mutex;
@@ -21,7 +22,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -191,7 +192,7 @@ struct Window(HWND);
 impl Drop for Window {
     fn drop(&mut self) {
         BOARD.window.store(0, Relaxed);
-        touche::READY.store(false, Relaxed);
+        touche::LINE.ready.store(false, Relaxed);
         let _ = unsafe { DestroyWindow(self.0) };
     }
 }
@@ -262,64 +263,9 @@ fn place(all: RECT, mut work: RECT, dpi: f32, hides: bool, left: bool) -> Spot {
     Spot { place: r, stage: Stage { left: (x - r.left) as f32 / scale, top: (y - r.top) as f32 / scale, from }, scale }
 }
 
-/// Photographie ce qu'il y a derrière, en petit : le verre en fera un flou.
-fn behind(r: RECT) -> egui::ColorImage {
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let (sw, sh) = ((w / flou::LESS).max(1), (h / flou::LESS).max(1));
-    let mut px = vec![0u8; (sw * sh * 4) as usize];
-    unsafe {
-        let dc = GetDC(None);
-        let mem = CreateCompatibleDC(Some(dc));
-        let bmp = CreateCompatibleBitmap(dc, sw, sh);
-        let old = SelectObject(mem, bmp.into());
-        SetStretchBltMode(mem, HALFTONE);
-        let _ = StretchBlt(mem, 0, 0, sw, sh, Some(dc), r.left, r.top, w, h, SRCCOPY);
-        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: sw, biHeight: -sh, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-        GetDIBits(mem, bmp, 0, sh as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, dc);
-    }
-    px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-    // Autant de flou à l'œil, quelle que soit la finesse de l'écran.
-    flou::blur(sw as usize, sh as usize, &px, ((5.0 * h as f32 / 626.0).round() as i32).clamp(4, 14))
-}
-
-/// Photographie d'avance, sur un fil à part : pendant ce temps, le menu peut déjà prendre les touches.
-struct Camera {
-    ask: Sender<(Spot, Instant)>,
-    got: Receiver<(Instant, egui::ColorImage)>,
-    /// La dernière photo demandée : de quel endroit, et quand.
-    wanted: Option<(Spot, Instant)>,
-}
-impl Camera {
-    fn new() -> Camera {
-        let ((ask, asked), (give, got)) = (channel::<(Spot, Instant)>(), channel());
-        std::thread::spawn(move || {
-            while let Ok((s, when)) = asked.recv() {
-                if give.send((when, behind(s.place))).is_err() {
-                    return;
-                }
-            }
-        });
-        Camera { ask, got, wanted: None }
-    }
-    fn shoot(&mut self, s: Spot) {
-        let now = Instant::now();
-        self.wanted = self.ask.send((s, now)).is_ok().then_some((s, now));
-    }
-    /// La photo de cet endroit, si elle vient d'être prise, ou si elle arrive.
-    fn take(&mut self, s: Spot) -> Option<egui::ColorImage> {
-        let (_, when) = self.wanted.take().filter(|(p, when)| *p == s && when.elapsed() < Duration::from_millis(600))?;
-        loop {
-            // Les précédentes n'ont pas servi : elles s'en vont.
-            let (t, i) = self.got.recv_timeout(Duration::from_millis(400)).ok()?;
-            if t == when {
-                return Some(i);
-            }
-        }
-    }
+/// L'étendue du flou, derrière lui : la même à l'œil, quelle que soit la finesse de l'écran.
+fn soft(r: RECT) -> i32 {
+    ((5.0 * (r.bottom - r.top) as f32 / 626.0).round() as i32).clamp(4, 14)
 }
 
 pub(super) fn moment() -> Now {
@@ -330,7 +276,7 @@ fn unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
 
-fn try_front(h: HWND) -> bool {
+pub(super) fn try_front(h: HWND) -> bool {
     unsafe {
         let _ = SetForegroundWindow(h);
         let _ = SetFocus(Some(h));
@@ -382,7 +328,7 @@ pub(super) fn front_quietly(h: HWND) -> bool {
     }
 }
 /// Les fenêtres de Windows lui-même : on ne leur rend pas la main, on la laisse à la suivante.
-fn is_shell(h: HWND) -> bool {
+pub(super) fn is_shell(h: HWND) -> bool {
     let mut b = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
     matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "")
@@ -430,7 +376,7 @@ struct Face {
     sky: Sender<Sky>,
     #[cfg(feature = "essai")]
     asked: Option<Instant>,
-    _guard: touche::Guard,
+    _guard: clavier::Guard,
 }
 
 impl Face {
@@ -459,7 +405,7 @@ impl Face {
             sky,
             #[cfg(feature = "essai")]
             asked: None,
-            _guard: touche::Guard::start(h),
+            _guard: clavier::Guard::start(h, touche::EAR),
         };
         f.build();
         f
@@ -477,7 +423,7 @@ impl Face {
         }
         self.broken = new.is_err();
         self.canvas = new.ok();
-        touche::READY.store(self.canvas.is_some(), Relaxed);
+        touche::LINE.ready.store(self.canvas.is_some(), Relaxed);
         if self.canvas.is_none() {
             // Un pilote en pleine mise à jour revient au bout de quelques secondes. En attendant, Windows garde son menu.
             self.next = Some(Instant::now() + Duration::from_secs(5));
@@ -510,7 +456,7 @@ impl Face {
     fn lost(&mut self, e: anyhow::Error) {
         crate::journal!("menu Démarrer, la carte graphique a été perdue : {e:#}");
         self.canvas = None;
-        touche::READY.store(false, Relaxed);
+        touche::LINE.ready.store(false, Relaxed);
         unsafe {
             let _ = ShowWindow(self.h, SW_HIDE);
         }
@@ -578,7 +524,7 @@ impl Face {
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
         if !(same && self.menu.back.is_some() && self.left.is_some_and(|l| t - l < Duration::from_millis(250))) {
-            let back = self.camera.take(s).unwrap_or_else(|| behind(s.place));
+            let back = self.camera.take(s.place).unwrap_or_else(|| behind(s.place, soft(s.place)));
             self.menu.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         }
         let glass = t.elapsed() - keys;
@@ -636,7 +582,7 @@ impl Face {
         match w {
             Word::Stop => return false,
             Word::Asked(what, n) => {
-                if !touche::take(n) {
+                if !touche::LINE.take(n) {
                     return true;
                 }
                 #[cfg(feature = "essai")]
@@ -656,7 +602,8 @@ impl Face {
             Word::Soon => {
                 // À peine fermé, il est encore sur la photo.
                 if self.phase == Phase::Hidden && self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(250)) {
-                    self.camera.shoot(spot());
+                    let r = spot().place;
+                    self.camera.shoot(r, soft(r));
                 }
             }
             Word::News => {
@@ -980,7 +927,7 @@ fn run(shared: Arc<Shared>) {
             panic!("tombé exprès, pour l'essai");
         }
         // Si ce fil se fige quelque part, cela se verra : la touche Windows retourne alors à Windows.
-        touche::BUSY.store(unsafe { GetTickCount() } | 1, Relaxed);
+        touche::LINE.work(true);
         let mut m = MSG::default();
         unsafe {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1007,7 +954,7 @@ fn run(shared: Arc<Shared>) {
             Some(_) if now => (f.canvas.as_ref().map(|c| c.signal()), 250),
             Some(d) => (None, d.as_millis().clamp(1, 60_000) as u32),
         };
-        touche::BUSY.store(0, Relaxed);
+        touche::LINE.work(false);
         let r = unsafe { MsgWaitForMultipleObjectsEx(signal.as_ref().map(std::slice::from_ref), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         // Le signal est venu, ou il tarde trop : on dessine quand même.
         f.slot = now && (r == WAIT_TIMEOUT || signal.is_some() && r == WAIT_OBJECT_0);

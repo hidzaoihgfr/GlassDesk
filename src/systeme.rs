@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, economiseur, ecrans, fond, menu, musique, touche, veille, wide};
+    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -30,12 +30,13 @@ mod real {
         bar: Mutex<Option<barre::Keeper>>,
         music: Mutex<Option<musique::Player>>,
         start: Mutex<Option<menu::StartMenu>>,
+        tab: Mutex<Option<bascule::Switcher>>,
         held: AtomicBool,
     }
 
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
-            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), held: AtomicBool::new(false), shared };
+            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), tab: Mutex::new(None), held: AtomicBool::new(false), shared };
             d.show();
             d.serve();
             economiseur::watch(d.shared.clone());
@@ -46,16 +47,20 @@ mod real {
             let p = self.shared.config.lock().plan();
             self.fond.order(fond::Order::Show(p));
         }
-        /// Met le menu Démarrer en place, ou rend celui de Windows.
+        /// Met le menu Démarrer et Alt + Tab en place, ou rend ceux de Windows.
         fn serve(&self) {
-            let (on, over) = {
+            let (on, over, tab) = {
                 let c = self.shared.config.lock();
-                (c.menu, c.over)
+                (c.menu, c.over, c.tab)
             };
-            touche::OVER.store(over, Ordering::Relaxed);
+            clavier::OVER.store(over, Ordering::Relaxed);
             let mut s = self.start.lock();
             if on != s.is_some() {
                 *s = on.then(|| menu::StartMenu::start(self.shared.clone()));
+            }
+            let mut t = self.tab.lock();
+            if tab != t.is_some() {
+                *t = tab.then(bascule::Switcher::start);
             }
         }
         /// Applique l'aspect de la barre choisi dans les réglages.
@@ -72,6 +77,7 @@ mod real {
         pub fn close(&self) {
             economiseur::stop();
             drop(self.start.lock().take());
+            drop(self.tab.lock().take());
             drop(self.music.lock().take());
             drop(self.bar.lock().take());
             self.fond.close();

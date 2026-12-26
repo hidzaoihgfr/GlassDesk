@@ -1,0 +1,116 @@
+//! Alt + Tab : les touches. Ne comptent que Tab avec Alt puis, tant que le panneau est là, Échap, les flèches, et Alt qui se
+//! relâche. Toutes les autres passent, telles quelles, et rien n'est gardé.
+use super::bascule::{ASK, GO, QUIT, STEP};
+use super::clavier::{plain, press, Ear, Line, MARK, NOTHING};
+use super::economiseur;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// La fenêtre du panneau.
+pub static LINE: Line = Line::new();
+/// C'est à nous, depuis le premier Tab jusqu'à ce qu'Alt se relâche.
+pub static ON: AtomicBool = AtomicBool::new(false);
+/// Cet Alt a servi : en se relâchant, il ne doit pas ouvrir le menu de l'application qui est devant.
+static USED: AtomicBool = AtomicBool::new(false);
+/// Les touches dont l'appui n'a pas été transmis : leur relâchement ne l'est pas non plus.
+static KEPT: AtomicU32 = AtomicU32::new(0);
+/// Essais : ce fil guette-t-il en ce moment ?
+pub static WATCHING: AtomicBool = AtomicBool::new(false);
+
+const OURS: [VIRTUAL_KEY; 6] = [VK_TAB, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN];
+
+/// Ce que ce fil guette.
+pub const EAR: Ear = Ear {
+    class: w!("GlassDeskAltTab"),
+    line: &LINE,
+    on_key,
+    on_message: plain,
+    forget: || {
+        ON.store(false, Relaxed);
+        USED.store(false, Relaxed);
+        KEPT.store(0, Relaxed);
+    },
+    look: |on| WATCHING.store(on, Relaxed),
+    give_up: theirs,
+    leave: || WATCHING.store(false, Relaxed),
+};
+
+fn held(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
+}
+/// Le panneau est figé : Windows montre le sien, ou passe tout de suite à la fenêtre d'avant si Alt est déjà relâché.
+fn theirs() {
+    ON.store(false, Relaxed);
+    USED.store(false, Relaxed);
+    if held(VK_MENU) {
+        press(&[(VK_TAB, false), (VK_TAB, true)]);
+    } else {
+        press(&[(VK_LMENU, false), (VK_TAB, false), (VK_TAB, true), (VK_LMENU, true)]);
+    }
+}
+
+/// `true` : cette touche est pour nous, personne d'autre ne la verra.
+fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
+    if matches!(k, VK_MENU | VK_LMENU | VK_RMENU) {
+        if down || !USED.swap(false, Relaxed) {
+            return false;
+        }
+        if ON.swap(false, Relaxed) {
+            LINE.tell(GO, 0, 0);
+        }
+        press(&[(NOTHING, false), (NOTHING, true), (k, true)]);
+        return true;
+    }
+    let Some(i) = OURS.iter().position(|o| *o == k) else { return false };
+    let bit = 1 << i;
+    if !down {
+        return KEPT.fetch_and(!bit, Relaxed) & bit != 0;
+    }
+    let ours = match (k, ON.load(Relaxed)) {
+        (VK_TAB, on) if alt => {
+            let back = held(VK_SHIFT) as usize;
+            if on {
+                LINE.tell(STEP, back, 0)
+            } else {
+                // Avec Ctrl ou la touche Windows, c'est un autre raccourci : Windows s'en occupe.
+                let plain = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN) && !economiseur::is_on();
+                if !plain {
+                    return false;
+                }
+                ON.store(true, Relaxed);
+                let ours = LINE.ask(ASK, back, 300);
+                if ours {
+                    USED.store(true, Relaxed);
+                } else {
+                    ON.store(false, Relaxed);
+                }
+                ours
+            }
+        }
+        (_, false) | (VK_TAB, _) => false,
+        (VK_ESCAPE, _) => {
+            ON.store(false, Relaxed);
+            LINE.tell(QUIT, 0, 0)
+        }
+        // Gauche, droite, haut, bas : à la suite de Tab et Maj + Tab.
+        _ => LINE.tell(STEP, i, 0),
+    };
+    if ours {
+        KEPT.fetch_or(bit, Relaxed);
+    }
+    ours
+}
+
+unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if k.dwExtraInfo != MARK && keep(VIRTUAL_KEY(k.vkCode as u16), down, k.flags.contains(LLKHF_ALTDOWN)) {
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, w, l)
+}

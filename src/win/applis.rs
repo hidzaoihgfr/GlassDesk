@@ -30,28 +30,41 @@ impl Found {
 
     /// Son image, telle que Windows la montre.
     pub fn icon(&self) -> Option<ColorImage> {
-        // Une vieille icône n'existe qu'en petit : en grand, Windows l'entoure d'un cadre.
-        self.image(SIDE).filter(|i| !is_framed(i)).or_else(|| self.image(48)).or_else(|| self.image(32))
+        icon_of(&self.item)
     }
-    fn image(&self, side: i32) -> Option<ColorImage> {
-        unsafe {
-            let b = self.item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY | SIIGBF_SCALEUP).ok()?;
-            let mut about = BITMAP::default();
-            GetObjectW(b.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));
-            let (w, h) = (about.bmWidth.clamp(0, 512), about.bmHeight.abs().clamp(0, 512));
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-            let dc = GetDC(None);
-            let lines = GetDIBits(dc, b, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
-            ReleaseDC(None, dc);
-            let _ = DeleteObject(b.into());
-            if lines == 0 || w == 0 {
-                return None;
-            }
-            // Une vieille image ne dit rien de sa transparence : elle est pleine.
-            let solid = px.chunks_exact(4).all(|p| p[3] == 0);
-            Some(ColorImage::new([w as usize, h as usize], px.chunks_exact(4).map(|p| if solid { Color32::from_rgb(p[2], p[1], p[0]) } else { Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]) }).collect()))
+}
+
+/// L'image de ce que l'explorateur montre : une application, un programme.
+pub fn icon_of(i: &IShellItem) -> Option<ColorImage> {
+    // Une vieille icône n'existe qu'en petit : en grand, Windows l'entoure d'un cadre.
+    image(i, SIDE).filter(|i| !is_framed(i)).or_else(|| image(i, 48)).or_else(|| image(i, 32))
+}
+fn image(item: &IShellItem, side: i32) -> Option<ColorImage> {
+    unsafe {
+        let b = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY | SIIGBF_SCALEUP).ok()?;
+        let i = pixels(b, true);
+        let _ = DeleteObject(b.into());
+        i
+    }
+}
+/// Les points d'une image de Windows. `multiplied` : ses couleurs le sont déjà par leur transparence.
+pub fn pixels(b: HBITMAP, multiplied: bool) -> Option<ColorImage> {
+    unsafe {
+        let mut about = BITMAP::default();
+        GetObjectW(b.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));
+        let (w, h) = (about.bmWidth.clamp(0, 512), about.bmHeight.abs().clamp(0, 512));
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, b, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        if lines == 0 || w == 0 {
+            return None;
         }
+        // Une vieille image ne dit rien de sa transparence : elle est pleine.
+        let solid = px.chunks_exact(4).all(|p| p[3] == 0);
+        let one = |p: &[u8]| if solid { Color32::from_rgb(p[2], p[1], p[0]) } else if multiplied { Color32::from_rgba_premultiplied(p[2], p[1], p[0], p[3]) } else { Color32::from_rgba_unmultiplied(p[2], p[1], p[0], p[3]) };
+        Some(ColorImage::new([w as usize, h as usize], px.chunks_exact(4).map(one).collect()))
     }
 }
 

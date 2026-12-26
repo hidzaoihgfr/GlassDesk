@@ -115,7 +115,7 @@ pub(super) fn start_button() -> Option<(i32, i32)> {
 pub(super) fn send(i: INPUT) {
     unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
 }
-fn key(vk: VIRTUAL_KEY, up: bool) {
+pub(super) fn key(vk: VIRTUAL_KEY, up: bool) {
     let mut f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
     if matches!(vk, VK_LWIN | VK_RWIN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
         f |= KEYEVENTF_EXTENDEDKEY;
@@ -129,10 +129,13 @@ pub(super) fn keys(s: &str) {
         "win" => VK_LWIN,
         "maj" => VK_SHIFT,
         "ctrl" => VK_CONTROL,
+        "alt" => VK_LMENU,
         "esc" => VK_ESCAPE,
         "entrée" => VK_RETURN,
         "tab" => VK_TAB,
         "bas" => VK_DOWN,
+        "haut" => VK_UP,
+        "gauche" => VK_LEFT,
         "droite" => VK_RIGHT,
         "retour" => VK_BACK,
         k => VIRTUAL_KEY(k.to_uppercase().bytes().next().unwrap_or(b'A') as u16),
@@ -367,7 +370,7 @@ pub fn alone() -> Result<()> {
 }
 
 /// Agrandit tout, comme dans les paramètres de Windows : 0 pour 100 %, 1 pour 125 %, 2 pour 150 %.
-fn zoom(step: i32) -> bool {
+pub(super) fn zoom(step: i32) -> bool {
     use windows::Win32::Devices::Display::*;
     #[repr(C)]
     struct Get {
@@ -573,7 +576,7 @@ impl Game {
         self.news()
     }
     /// Combien d'images par seconde en ce moment.
-    fn pace(&self) -> u32 {
+    pub fn pace(&self) -> u32 {
         let n = self.images.load(Ordering::Relaxed);
         pause(1000);
         self.images.load(Ordering::Relaxed) - n
@@ -591,7 +594,7 @@ pub(super) fn bar_is_seen() -> bool {
     describe(at).contains("Shell_TrayWnd")
 }
 /// La souris est-elle libre, et visible ?
-fn mouse_is_free() -> bool {
+pub(super) fn mouse_is_free() -> bool {
     let (mut r, mut c) = (RECT::default(), CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() });
     unsafe {
         let _ = GetClipCursor(&mut r);

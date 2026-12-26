@@ -1,10 +1,14 @@
 //! Tout ce qui est propre à Windows : la barre des tâches, le bureau, l'installation, l'icône près de l'horloge.
+pub mod alttab;
 pub mod applis;
 pub mod arret;
 pub mod barre;
+pub mod bascule;
 pub mod bureau;
 pub mod carte;
+pub mod clavier;
 pub mod depot;
+pub mod derriere;
 pub mod dessus;
 pub mod economiseur;
 pub mod ecrans;
@@ -13,6 +17,7 @@ pub mod fond;
 pub mod images;
 pub mod menu;
 pub mod musique;
+pub mod ouvertes;
 pub mod peintre;
 pub mod reseau;
 pub mod touche;

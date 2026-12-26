@@ -1,4 +1,5 @@
 //! Essais sur un vrai Windows, avec sa vraie barre des tâches et son vrai bureau. Jamais dans une version donnée à quelqu'un.
+mod bascule;
 mod menu;
 mod musique;
 mod repos;
@@ -307,6 +308,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-ecrans" => screens(),
         "--essai-menu" => menu::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-repos" => repos::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-alttab" => bascule::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-usure" => menu::wear(),
         "--essai-departs" => menu::starts(),
         "--essai-lecteur" => menu::player(std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0), &std::env::args().nth(3).unwrap_or_default()),
@@ -503,6 +505,7 @@ fn screens() -> Result<()> {
     }
     menu::follows(&all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
     repos::two();
+    bascule::two(&shared, &desk, &all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
 
     // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
     shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));

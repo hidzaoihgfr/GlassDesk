@@ -12,6 +12,9 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Threading::WaitForSingleObject;
 
+/// Une forme de cette « image » n'ajoute rien : elle efface, et laisse voir ce qu'il y a derrière la fenêtre.
+pub const HOLE: TextureId = TextureId::User(1);
+
 /// Les couleurs d'egui sont déjà multipliées par leur transparence, et se mélangent telles quelles.
 const CODE: &str = r#"
 cbuffer C : register(b0) { float2 size; float2 unused; };
@@ -50,6 +53,8 @@ pub struct Canvas {
     indices: (Option<ID3D11Buffer>, usize),
     numbers: ID3D11Buffer,
     images: HashMap<TextureId, Image>,
+    /// Poser une forme, ou l'effacer.
+    blends: [Option<ID3D11BlendState>; 2],
 }
 
 impl Canvas {
@@ -87,7 +92,7 @@ impl Canvas {
             screen.Commit()?;
 
             let (vs, fs) = (compile(s!("vs"), s!("vs_5_0"))?, compile(s!("fs"), s!("ps_5_0"))?);
-            let (mut v, mut f, mut layout, mut numbers, mut blend, mut raster, mut linear) = (None, None, None, None, None, None, None);
+            let (mut v, mut f, mut layout, mut numbers, mut blend, mut erase, mut raster, mut linear) = (None, None, None, None, None, None, None, None);
             device.CreateVertexShader(&vs, None, Some(&mut v))?;
             device.CreatePixelShader(&fs, None, Some(&mut f))?;
             let one = |name: PCSTR, format, at| D3D11_INPUT_ELEMENT_DESC { SemanticName: name, SemanticIndex: 0, Format: format, InputSlot: 0, AlignedByteOffset: at, InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA, InstanceDataStepRate: 0 };
@@ -113,6 +118,8 @@ impl Canvas {
                 RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
             };
             device.CreateBlendState(&d, Some(&mut blend))?;
+            (d.RenderTarget[0].SrcBlend, d.RenderTarget[0].SrcBlendAlpha) = (D3D11_BLEND_ZERO, D3D11_BLEND_ZERO);
+            device.CreateBlendState(&d, Some(&mut erase))?;
             let d = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, ScissorEnable: true.into(), DepthClipEnable: true.into(), ..Default::default() };
             device.CreateRasterizerState(&d, Some(&mut raster))?;
             let d = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MipLODBias: -0.4, MaxLOD: f32::MAX, ..Default::default() };
@@ -127,7 +134,7 @@ impl Canvas {
             ctx.PSSetSamplers(0, Some(&[linear]));
             ctx.RSSetState(raster.as_ref());
             ctx.OMSetBlendState(blend.as_ref(), None, u32::MAX);
-            Ok(Canvas { device, ctx, swap, ready, view: None, size: (w.max(8), h.max(8)), _screen: (screen, target, visual), vertices: (None, 0), indices: (None, 0), numbers, images: HashMap::new() })
+            Ok(Canvas { device, ctx, swap, ready, view: None, size: (w.max(8), h.max(8)), _screen: (screen, target, visual), vertices: (None, 0), indices: (None, 0), numbers, images: HashMap::new(), blends: [blend, erase] })
         }
     }
 
@@ -249,18 +256,27 @@ impl Canvas {
             self.ctx.UpdateSubresource(&self.numbers, 0, None, numbers.as_ptr() as *const _, 0, 0);
             self.ctx.IASetVertexBuffers(0, 1, Some(&self.vertices.0), Some(&(std::mem::size_of::<epaint::Vertex>() as u32)), Some(&0));
             self.ctx.IASetIndexBuffer(self.indices.0.as_ref(), DXGI_FORMAT_R32_UINT, 0);
-            let (mut from, mut base) = (0u32, 0i32);
+            let (mut from, mut base, mut erasing) = (0u32, 0i32, false);
             for (s, m) in meshes {
                 let c = s.clip_rect;
                 let to = |v: f32, most: u32| ((v * scale).round() as i32).clamp(0, most as i32);
                 let r = RECT { left: to(c.min.x, w), top: to(c.min.y, h), right: to(c.max.x, w), bottom: to(c.max.y, h) };
-                if let (true, Some(t)) = (r.right > r.left && r.bottom > r.top, self.images.get(&m.texture_id)) {
+                // Un trou n'a pas d'image : le premier point de celle des lettres est tout blanc.
+                let hole = m.texture_id == HOLE;
+                let image = if hole { TextureId::default() } else { m.texture_id };
+                if hole != std::mem::replace(&mut erasing, hole) {
+                    self.ctx.OMSetBlendState(self.blends[hole as usize].as_ref(), None, u32::MAX);
+                }
+                if let (true, Some(t)) = (r.right > r.left && r.bottom > r.top, self.images.get(&image)) {
                     self.ctx.RSSetScissorRects(Some(&[r]));
                     self.ctx.PSSetShaderResources(0, Some(&[Some(t.view.clone())]));
                     self.ctx.DrawIndexed(m.indices.len() as u32, from, base);
                 }
                 from += m.indices.len() as u32;
                 base += m.vertices.len() as i32;
+            }
+            if erasing {
+                self.ctx.OMSetBlendState(self.blends[0].as_ref(), None, u32::MAX);
             }
             self.swap.Present(1, DXGI_PRESENT(0)).ok()?;
         }

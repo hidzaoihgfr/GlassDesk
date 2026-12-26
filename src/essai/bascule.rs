@@ -449,7 +449,9 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
             up(VK_LMENU);
         }
         let t = soon(2000, || b.is_front());
-        check(t.is_some() && !super::menu::theirs(), &format!("{} : on revient à la dernière fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
+        // Il lui faut un instant pour se refermer.
+        let shut = soon(2000, || !super::menu::theirs());
+        check(t.is_some() && shut.is_some(), &format!("{} : on revient à la dernière fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
         tidy();
     }
 

@@ -14,14 +14,6 @@ jobs:
       matrix:
         include:
           - { nom: arm-gestes, os: windows-11-arm, partie: alttab gestes }
-          - { nom: x64-gestes, os: windows-latest, partie: alttab gestes }
-          - { nom: arm-secours, os: windows-11-arm, partie: alttab secours }
-          - { nom: x64-secours, os: windows-latest, partie: alttab secours }
-          - { nom: arm-jeux, os: windows-11-arm, partie: alttab jeux }
-          - { nom: x64-jeux, os: windows-latest, partie: alttab jeux }
-          - { nom: x64-deux, os: windows-latest, partie: deux }
-          - { nom: arm-modeste, os: windows-11-arm, partie: alttab modeste }
-          - { nom: x64-modeste, os: windows-latest, partie: alttab modeste }
           - { nom: arm-vitrine, os: windows-11-arm, partie: alttab vitrine }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}

@@ -34,6 +34,17 @@ fn ready_files() {
     }
 }
 
+/// De quoi envoyer des notifications sous un nom, et un écran sans l'avertissement que ces machines affichent sur leur mémoire.
+fn ready() {
+    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
+    kill(&["wsl.exe"]);
+    tidy();
+    if let Ok(h) = unsafe { FindWindowW(w!("#32770"), w!("System Properties")) } {
+        let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+    ready_files();
+}
+
 fn uia() -> Result<IUIAutomation> {
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)? })
 }
@@ -160,15 +171,31 @@ fn mean(i: &image::RgbImage, r: RECT) -> [f32; 3] {
     }
     s.map(|v| v / f32::max(n, 1.0))
 }
+/// La clarté du liseré, tout en haut d'une plaque qui commence là : le nôtre brille, avec ou sans flou, celui de Windows se voit à peine.
+fn rim(i: &image::RgbImage, left: i32, top: i32) -> f32 {
+    let clear = |x: i32, y: i32| i.get_pixel_checked(x as u32, y as u32).map_or(0.0, |p| p.0.iter().map(|v| *v as f32).sum::<f32>() / 3.0);
+    (left + 50..left + 150).map(|x| f32::max(clear(x, top), clear(x, top + 1))).sum::<f32>() / 100.0
+}
+/// Les plaques, dans leurs fenêtres : la liste, une notification, et le calendrier replié.
+fn list_rim(i: &image::RgbImage, r: RECT) -> f32 {
+    rim(i, r.left + 12, r.top + 8)
+}
+fn toast_rim(i: &image::RgbImage, r: RECT) -> f32 {
+    rim(i, r.left + 16, r.top + 12)
+}
+fn card_rim(i: &image::RgbImage) -> f32 {
+    rim(i, i.width() as i32 - 348, i.height() as i32 - 160)
+}
+/// Le nôtre, plutôt que celui de Windows ?
+fn shines(ours: f32, theirs: f32) -> bool {
+    ours > 105.0 && ours > theirs + 30.0
+}
 fn dressed() -> bool {
     unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("GlassDeskPanneaux1"), None) }.is_ok_and(|h| !h.is_invalid())
 }
 
 fn glass() -> Result<()> {
-    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
-    kill(&["wsl.exe"]);
-    tidy();
-    ready_files();
+    ready();
     // Ceux de Windows, pour comparer.
     let ok = loud();
     check(ok, "« Ne pas déranger » est éteint");
@@ -191,14 +218,18 @@ fn glass() -> Result<()> {
     check(dressed(), &format!("GlassDesk y est entré, programme {host:?}"));
     let i = photo("113-panneau-en-verre");
     let (a, b, c) = (mean(&bare, list), mean(&theirs_panel, list), mean(&i, list));
-    check(apart(c, b) > 6.0, &format!("le panneau est en verre : bureau {a:.0?}, celui de Windows {b:.0?}, le nôtre {c:.0?}"));
+    let (x, y) = (list_rim(&theirs_panel, list), list_rim(&i, list));
+    check(shines(y, x), &format!("le panneau est en verre : bureau {a:.0?}, celui de Windows {b:.0?}, le nôtre {c:.0?}, liseré {x:.0} puis {y:.0}"));
+    let (x, y) = (card_rim(&theirs_panel), card_rim(&i));
+    check(shines(y, x), &format!("le calendrier aussi : liseré {x:.0} puis {y:.0}"));
     close_panel();
     for (n, (title, text, more)) in [("Emma", "On se retrouve à 20 h devant le cinéma ?", ""), ("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "<actions><action content='Répondre' arguments='a'/><action content='Plus tard' arguments='b'/></actions>"), ("Banque", "Votre code est 123 456. Ne le donnez à personne, même à quelqu'un qui dit appeler de la banque.", "")].into_iter().enumerate() {
         let t = show_toast(title, text, more);
         let i = photo(&format!("114-notification-{n}"));
         if n == 0 {
             let (a, b, c) = (mean(&bare, spot), mean(&theirs_toast, spot), mean(&i, spot));
-            check(t.is_some() && apart(c, b) > 6.0, &format!("une notification est en verre, en {t:?} : bureau {a:.0?}, celle de Windows {b:.0?}, la nôtre {c:.0?}"));
+            let (x, y) = (toast_rim(&theirs_toast, spot), toast_rim(&i, spot));
+            check(t.is_some() && shines(y, x), &format!("une notification est en verre, en {t:?} : bureau {a:.0?}, celle de Windows {b:.0?}, la nôtre {c:.0?}, liseré {x:.0} puis {y:.0}"));
         }
         until(12, || windows().is_empty());
     }
@@ -233,7 +264,7 @@ fn glass() -> Result<()> {
         let c = mean(&i, RECT { bottom: list.top + 60, ..list });
         let b = mean(&theirs_panel, RECT { bottom: list.top + 60, ..list });
         close_panel();
-        check(apart(c, b) < 5.0, &format!("{what} : celui de Windows revient, {b:.0?} et {c:.0?}"));
+        check(apart(c, b) < 5.0 && !shines(list_rim(&i, list), 0.0) && !shines(card_rim(&i), 0.0), &format!("{what} : celui de Windows revient, {b:.0?} et {c:.0?}, liseré {:.0}", list_rim(&i, list)));
     };
     shared.config.lock().toasts = false;
     desk.dress();
@@ -243,8 +274,8 @@ fn glass() -> Result<()> {
     desk.dress();
     pause(1500);
     open_panel();
-    let c = mean(&photo("118-rallume"), list);
-    check(apart(c, mean(&theirs_panel, list)) > 6.0, &format!("rallumé, le verre revient : {c:.0?}"));
+    let c = list_rim(&photo("118-rallume"), list);
+    check(shines(c, list_rim(&theirs_panel, list)), &format!("rallumé, le verre revient : liseré {c:.0}"));
     close_panel();
     desk.close();
     pause(1200);
@@ -320,10 +351,7 @@ fn closely(name: &str, act: impl Fn()) {
 
 /// Endormi, ou pas encore lancé : GlassDesk doit l'habiller à son réveil, sans qu'on voie celui de Windows.
 fn waking() -> Result<()> {
-    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
-    kill(&["wsl.exe"]);
-    tidy();
-    ready_files();
+    ready();
     let ok = loud();
     check(ok, "« Ne pas déranger » est éteint");
     std::thread::spawn(|| unsafe {
@@ -390,14 +418,14 @@ fn card(i: &image::RgbImage) -> [f32; 3] {
     let (w, h) = (i.width() as i32, i.height() as i32);
     mean(i, RECT { left: w - 340, top: h - 155, right: w - 20, bottom: h - 65 })
 }
-/// Ouvre le panneau, le prend en photo, et le referme si besoin.
-fn look(name: &str, close: bool) -> [f32; 3] {
+/// Ouvre le panneau, le prend en photo, et le referme si besoin. Renvoie son liseré et sa couleur.
+fn look(name: &str, close: bool) -> (f32, [f32; 3]) {
     open_panel();
-    let c = card(&photo(name));
+    let i = photo(name);
     if close {
         close_panel();
     }
-    c
+    (card_rim(&i), card(&i))
 }
 /// Mémoire de ce programme, en Mo.
 fn weight() -> i64 {
@@ -413,45 +441,15 @@ fn bright(on: bool) {
     pause(2500);
 }
 fn rescue() -> Result<()> {
-    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
-    kill(&["wsl.exe"]);
-    tidy();
+    ready();
     let ok = loud();
     check(ok, "« Ne pas déranger » est éteint");
     show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
     until(12, || windows().is_empty());
-    let theirs = look("140-celui-de-windows", true);
-    let ours = |c: [f32; 3]| apart(c, theirs) > 6.0;
+    let (theirs, plain) = look("140-celui-de-windows", true);
+    let ours = |c: f32| shines(c, theirs);
     let first = panneaux::host();
 
-    println!("--- arrêté net");
-    let alone = || std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn();
-    let mut p = alone()?;
-    pause(7000);
-    let a = look("141-un-autre-glassdesk", false);
-    let _ = p.kill();
-    let _ = p.wait();
-    pause(1500);
-    let b = card(&photo("142-arrete-net-panneau-ouvert"));
-    close_panel();
-    check(ours(a) && !ours(b), &format!("arrêté net, panneau ouvert : celui de Windows {theirs:.0?}, le nôtre {a:.0?}, puis {b:.0?}"));
-    let mut p = alone()?;
-    pause(7000);
-    let a = look("143-relance", true);
-    let t = until(50, asleep);
-    let _ = p.kill();
-    let _ = p.wait();
-    pause(1000);
-    let b = look("144-arrete-net-endormi", true);
-    check(ours(a) && !ours(b), &format!("arrêté net pendant qu'il dort ({t:?}) : le nôtre {a:.0?}, puis {b:.0?}"));
-
-    println!("--- beaucoup de notifications");
-    let shared = settings(Look::Island, true);
-    shared.config.lock().toasts = true;
-    let desk = Desk::start(shared.clone());
-    pause(4000);
-    let a = look("145-de-nouveau", true);
-    check(ours(a), &format!("un autre GlassDesk le reprend : {a:.0?}"));
     let all = ToastNotificationManager::History()?;
     let flood = |n: usize| {
         let mut seen = 0;
@@ -464,11 +462,45 @@ fn rescue() -> Result<()> {
         }
         seen
     };
+    // Combien ce programme grossit de lui-même, sans GlassDesk.
+    flood(4);
+    let m = weight();
+    flood(16);
+    let alone = weight() - m;
+
+    println!("--- arrêté net");
+    let other = || std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn();
+    let mut p = other()?;
+    pause(7000);
+    let a = look("141-un-autre-glassdesk", false).0;
+    let _ = p.kill();
+    let _ = p.wait();
+    pause(1500);
+    let b = card_rim(&photo("142-arrete-net-panneau-ouvert"));
+    close_panel();
+    check(ours(a) && !ours(b), &format!("arrêté net, panneau ouvert : liseré {theirs:.0} chez Windows, {a:.0} chez nous, puis {b:.0}"));
+    let mut p = other()?;
+    pause(7000);
+    let a = look("143-relance", true).0;
+    let t = until(50, asleep);
+    let _ = p.kill();
+    let _ = p.wait();
+    pause(1000);
+    let b = look("144-arrete-net-endormi", true).0;
+    check(ours(a) && !ours(b), &format!("arrêté net pendant qu'il dort ({t:?}) : le nôtre {a:.0?}, puis {b:.0?}"));
+
+    println!("--- beaucoup de notifications");
+    let shared = settings(Look::Island, true);
+    shared.config.lock().toasts = true;
+    let desk = Desk::start(shared.clone());
+    pause(4000);
+    let a = look("145-de-nouveau", true).0;
+    check(ours(a), &format!("un autre GlassDesk le reprend : {a:.0?}"));
     flood(4);
     let (m, before) = (weight(), Instant::now());
     let n = flood(16);
     let (after, t) = (weight(), before.elapsed());
-    check(n >= 14 && m > 0 && after < m + 20, &format!("{n} notifications montrées en {t:.0?} : {m} Mo, puis {after}"));
+    check(n >= 14 && m > 0 && after < m + alone.max(0) + 12, &format!("{n} notifications montrées en {t:.0?} : {m} Mo, puis {after}. Sans GlassDesk, il prend {alone} Mo de plus"));
 
     println!("--- cède sa place");
     let mut last = None;
@@ -480,31 +512,63 @@ fn rescue() -> Result<()> {
         last = Some(h);
     }
     open_panel();
-    let (gone, c) = (!dressed(), card(&photo("146-place-cedee")));
+    let c = card_rim(&photo("146-place-cedee"));
     close_panel();
-    info(&format!("place cédée : {gone}, {c:.0?}"));
+    info(&format!("place cédée, puis reprise : {}, liseré {c:.0}", dressed()));
     pause(1000);
-    let c = look("147-place-reprise", true);
+    let c = look("147-place-reprise", true).0;
     check(ours(c), &format!("la place cédée se reprend : {c:.0?}"));
 
     println!("--- Windows en clair");
     bright(true);
     let light = |c: [f32; 3]| c.iter().sum::<f32>() / 3.0;
-    let c = look("148-windows-en-clair", true);
+    let (r, c) = look("148-windows-en-clair", true);
     show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "<actions><action content='Répondre' arguments='a'/><action content='Plus tard' arguments='b'/></actions>");
     photo("149-notification-windows-en-clair");
     until(12, || windows().is_empty());
     shared.config.lock().toasts = false;
     desk.dress();
     pause(1500);
-    let w = look("150-celui-de-windows-en-clair", true);
-    check(light(c) < 130.0 && light(w) > 180.0, &format!("Windows en clair, le verre reste sombre : {c:.0?}, celui de Windows {w:.0?}"));
+    let (_, w) = look("150-celui-de-windows-en-clair", true);
+    check(ours(r) && light(c) < 130.0 && light(w) > 180.0, &format!("Windows en clair, le verre reste sombre : {c:.0?}, celui de Windows {w:.0?}"));
     bright(false);
-    let w = look("151-de-nouveau-en-sombre", true);
-    check(apart(w, theirs) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {theirs:.0?} et {w:.0?}"));
+    let (r, w) = look("151-de-nouveau-en-sombre", true);
+    check(!ours(r) && apart(w, plain) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {plain:.0?} et {w:.0?}"));
     desk.close();
     check(first.is_some() && panneaux::host() == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host()));
     Ok(())
+}
+
+/// Avec deux écrans, chacun sa barre : le panneau et les notifications sont en verre, où que Windows les montre.
+pub fn two() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
+    let ok = loud();
+    // Les photos commencent au coin du premier des écrans.
+    let (x, y) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+    let spot = || windows().into_iter().map(place).next().map(|r| RECT { left: r.left - x, top: r.top - y, right: r.right - x, bottom: r.bottom - y });
+    let t = show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
+    let (i, r) = (photo("152-deux-ecrans-notification"), spot());
+    let r = r.map(|r| toast_rim(&i, r));
+    check(ok && r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : une notification en verre, en {t:?}, liseré {r:.0?}"));
+    until(12, || windows().is_empty());
+    open_panel();
+    let (i, r) = (photo("153-deux-ecrans-panneau"), spot());
+    let r = r.map(|r| list_rim(&i, r));
+    check(r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : le panneau en verre, liseré {r:.0?}"));
+    close_panel();
+    // L'heure de l'autre barre : selon les versions, Windows y ouvre le panneau, ou rien.
+    let mut b = RECT::default();
+    if let Ok(h) = unsafe { FindWindowW(w!("Shell_SecondaryTrayWnd"), None) } {
+        let _ = unsafe { GetWindowRect(h, &mut b) };
+        click(b.right - 50, (b.top + b.bottom) / 2, false);
+        let t = until(3, || !windows().is_empty());
+        pause(1200);
+        let (i, r) = (photo("154-heure-du-deuxieme"), spot());
+        info(&format!("un clic sur l'heure du deuxième écran : {t:?}, {r:?}, liseré {:.0?}", r.map(|r| list_rim(&i, r))));
+        close_panel();
+    }
+    let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(NAME)));
 }
 
 fn list(what: &str) {

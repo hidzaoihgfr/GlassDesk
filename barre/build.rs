@@ -39,6 +39,7 @@ Windows.UI.Xaml.DependencyObject
 Windows.UI.Xaml.DependencyProperty
 Windows.UI.Xaml.DependencyPropertyChangedCallback
 Windows.Foundation.PropertyValue
+Windows.Foundation.IPropertyValue
 Windows.UI.Xaml.Media.GradientBrush
 Windows.UI.Xaml.Media.GradientStop
 Windows.UI.Xaml.Media.GradientStopCollection

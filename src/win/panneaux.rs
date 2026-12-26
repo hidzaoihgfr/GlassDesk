@@ -175,6 +175,7 @@ impl Tried {
                 }
             };
         }
+        (self.times, self.inside) = (0, None);
         if self.leash == 0 {
             self.leash = leash(pid);
         }

@@ -2,7 +2,7 @@
 //! barre, Windows annonce chaque morceau : quelques fonds deviennent du verre, et tout le reste, ce qui est écrit compris, n'est ni
 //! lu ni touché. Éteint, ou si GlassDesk s'arrête, chaque morceau redevient comme Windows l'avait fait.
 use crate::liens::*;
-use crate::verre::{deep_blur, rim, Glass};
+use crate::verre::{rim, Blur, Glass};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -53,6 +53,8 @@ enum Kind {
     Clear,
     /// Un bouton : ses coins et son liseré, comme le reste. Ses couleurs quand on le survole restent celles de Windows.
     Button,
+    /// Ce qui est posé sur une notification, une image tout en haut par exemple : le même arrondi qu'elle.
+    Round,
     /// Le calendrier : le jour d'aujourd'hui en blanc, au lieu de la couleur choisie dans Windows.
     Days,
     /// Ce qui entoure une notification qui arrive, ses textes compris : toujours sombre, même si Windows est en clair.
@@ -66,6 +68,8 @@ fn kind(name: &BSTR) -> Option<Kind> {
         Some(Kind::Glass)
     } else if is("ItemOpaquePlating") {
         Some(Kind::Tile)
+    } else if any(&["ToastGrid", "UrgentToastContentCollapsedGrid"]) {
+        Some(Kind::Round)
     } else if is("CalendarControl") {
         Some(Kind::Days)
     } else if any(&["RevealGrid", "RevealGrid2"]) {
@@ -89,6 +93,7 @@ struct Piece {
     pane: RefCell<Option<Pane>>,
     /// Le fond posé par GlassDesk, et de quoi savoir si Windows remet le sien.
     ink: RefCell<Option<Brush>>,
+    blur: RefCell<Option<Blur>>,
     spy: Cell<Option<i64>>,
     on: Cell<bool>,
 }
@@ -141,6 +146,9 @@ impl Piece {
         if let Ok(mut w) = self.was.try_borrow_mut() {
             w.iter_mut().filter(|(q, _)| *q == p).for_each(|(_, old)| *old = now.clone());
         }
+        if let Some(b) = self.blur.try_borrow().ok().as_ref().and_then(|b| b.as_ref()) {
+            b.forget();
+        }
         self.what.SetValue(&p, &ink)
     }
     /// Retient ce qu'il y avait là, la première fois.
@@ -166,6 +174,10 @@ impl Piece {
         if self.kind == Kind::Dark {
             return Ok(());
         }
+        if self.kind == Kind::Round {
+            self.keep(Grid::CornerRadiusProperty()?)?;
+            return self.what.cast::<Grid>()?.SetCornerRadius(corners(ROUND));
+        }
         if self.kind == Kind::Days {
             type C = CalendarView;
             let ring = [C::SelectedBorderBrushProperty()?, C::SelectedHoverBorderBrushProperty()?, C::SelectedPressedBorderBrushProperty()?];
@@ -180,7 +192,12 @@ impl Piece {
         }
         if self.kind != Kind::Button {
             self.paint(match self.kind {
-                Kind::Glass => deep_blur(self.source())?,
+                Kind::Glass => {
+                    let b = Blur::new(self.source())?;
+                    let ink = b.brush.cast()?;
+                    self.blur.replace(Some(b));
+                    ink
+                }
                 Kind::Tile => white(0.075)?.cast()?,
                 _ => white(0.0)?.cast()?,
             })?;
@@ -201,7 +218,7 @@ impl Piece {
         self.keep(corner)?;
         self.keep(line.clone())?;
         self.what.SetValue(&line, &edge)?;
-        let r = CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r };
+        let r = corners(r);
         if let Ok(b) = self.what.cast::<Border>() {
             b.SetCornerRadius(r)?;
         } else if let Ok(g) = self.what.cast::<Grid>() {
@@ -225,12 +242,17 @@ impl Piece {
             let _ = self.what.UnregisterPropertyChangedCallback(&p, s);
         }
         let _ink = self.ink.try_borrow_mut().ok().and_then(|mut i| i.take());
+        let blur = self.blur.try_borrow_mut().ok().and_then(|mut b| b.take());
         let pane = self.pane.try_borrow_mut().ok().and_then(|mut p| p.take());
         if let Some(p) = pane {
             p.end();
         }
         let was = self.was.try_borrow_mut().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
         for (p, old) in was {
+            // Pendant ce temps, Windows a pu passer du sombre au clair : son flou à lui doit le savoir.
+            if let (Some(b), Some(a), Ok(true)) = (&blur, old.as_ref().and_then(|v| v.cast::<AcrylicBrush>().ok()), self.ground().map(|g| g == p)) {
+                let _ = b.hand_over(&a);
+            }
             let _ = match old {
                 Some(v) => self.what.SetValue(&p, &v),
                 None => self.what.ClearValue(&p),
@@ -312,6 +334,9 @@ impl Pane {
         }
     }
 }
+fn corners(r: f64) -> CornerRadius {
+    CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r }
+}
 fn white(a: f32) -> Result<SolidColorBrush> {
     SolidColorBrush::CreateInstanceWithColor(Color { A: (a * 255.0) as u8, R: 255, G: 255, B: 255 })
 }
@@ -348,7 +373,7 @@ impl Watcher_Impl {
             return p.set(ON.load(Relaxed));
         }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), spy: Cell::new(None), on: Cell::new(false) });
+        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), blur: RefCell::default(), spy: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(ON.load(Relaxed));
     }

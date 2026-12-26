@@ -1,5 +1,6 @@
 //! Le verre : un fond flou, une teinte sombre, un liseré, et un halo là où passe la souris.
 use crate::liens::*;
+use std::sync::{Arc, Mutex};
 use windows_core::{Interface, Result, HSTRING};
 use windows_numerics::Vector2;
 
@@ -18,37 +19,87 @@ pub fn blur(tint: f64, plain: u8) -> Result<Brush> {
     b.cast()
 }
 
-/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire. `source` : ce
-/// qu'il floute. Windows retouche parfois ce flou au moment de s'en servir : il redevient aussitôt le nôtre.
-pub fn deep_blur(source: AcrylicBackgroundSource) -> Result<Brush> {
-    fn hold(b: &AcrylicBrush) -> Result<()> {
-        const TINT: f64 = 0.34;
-        let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
-        if b.TintColor()? != black(255) {
-            b.SetTintColor(black(255))?;
+/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire.
+pub struct Blur {
+    pub brush: AcrylicBrush,
+    theirs: Arc<Mutex<Theirs>>,
+}
+/// Ce que Windows voulait y mettre : sa couleur et sa force, celle de secours, et la clarté. Il retouche ce flou en montrant une
+/// notification, ou en passant du sombre au clair.
+#[derive(Default)]
+struct Theirs {
+    tint: Option<Color>,
+    force: Option<f64>,
+    plain: Option<Color>,
+    light: Option<f64>,
+}
+impl Blur {
+    /// `source` : ce qu'il floute.
+    pub fn new(source: AcrylicBackgroundSource) -> Result<Blur> {
+        let (brush, theirs) = (AcrylicBrush::new()?, Arc::<Mutex<Theirs>>::default());
+        brush.SetBackgroundSource(source)?;
+        hold(&brush)?;
+        for p in [AcrylicBrush::TintColorProperty()?, AcrylicBrush::TintOpacityProperty()?, XamlCompositionBrushBase::FallbackColorProperty()?, AcrylicBrush::TintLuminosityOpacityProperty()?] {
+            let theirs = theirs.clone();
+            let back = DependencyPropertyChangedCallback::new(move |on, _| {
+                if let Some(Ok(b)) = on.as_ref().map(|o| o.cast::<AcrylicBrush>()) {
+                    if let (Ok(new), Ok(mut t)) = (hold(&b), theirs.try_lock()) {
+                        *t = Theirs { tint: new.tint.or(t.tint), force: new.force.or(t.force), plain: new.plain.or(t.plain), light: new.light.or(t.light) };
+                    }
+                }
+                Ok(())
+            });
+            brush.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&p, &back)?;
         }
-        if b.TintOpacity()? != TINT {
-            b.SetTintOpacity(TINT)?;
-        }
-        if b.FallbackColor()? != black(236) {
-            b.SetFallbackColor(black(236))?;
-        }
-        // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
-        b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(0.0)?)
+        Ok(Blur { brush, theirs })
     }
-    let b = AcrylicBrush::new()?;
-    b.SetBackgroundSource(source)?;
-    hold(&b)?;
-    for p in [AcrylicBrush::TintColorProperty()?, AcrylicBrush::TintOpacityProperty()?, XamlCompositionBrushBase::FallbackColorProperty()?] {
-        let back = DependencyPropertyChangedCallback::new(|on, _| {
-            if let Some(Ok(b)) = on.as_ref().map(|o| o.cast::<AcrylicBrush>()) {
-                let _ = hold(&b);
-            }
-            Ok(())
-        });
-        b.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&p, &back)?;
+    /// Windows a changé de flou : ce qu'il voulait mettre dans l'ancien ne compte plus.
+    pub fn forget(&self) {
+        if let Ok(mut t) = self.theirs.try_lock() {
+            *t = Theirs::default();
+        }
     }
-    b.cast()
+    /// Donne à ce flou de Windows ce que Windows voulait y mettre pendant que le nôtre prenait sa place.
+    pub fn hand_over(&self, to: &AcrylicBrush) -> Result<()> {
+        let t = self.theirs.try_lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+        t.tint.map_or(Ok(()), |c| to.SetTintColor(c))?;
+        t.force.map_or(Ok(()), |f| to.SetTintOpacity(f))?;
+        t.plain.map_or(Ok(()), |c| to.SetFallbackColor(c))?;
+        t.light.map_or(Ok(()), |l| set_light(to, l))
+    }
+}
+fn light(b: &AcrylicBrush) -> Option<f64> {
+    let v = b.cast::<DependencyObject>().and_then(|d| d.GetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?));
+    v.and_then(|v| v.cast::<IPropertyValue>()).and_then(|v| v.GetDouble()).ok()
+}
+fn set_light(b: &AcrylicBrush, l: f64) -> Result<()> {
+    b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(l)?)
+}
+/// Ce flou redevient le nôtre. Renvoie ce qui avait changé.
+fn hold(b: &AcrylicBrush) -> Result<Theirs> {
+    // Assez sombre pour lire du blanc par-dessus un ciel clair.
+    const TINT: f64 = 0.55;
+    let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
+    let new = Theirs {
+        tint: Some(b.TintColor()?).filter(|c| *c != black(255)),
+        force: Some(b.TintOpacity()?).filter(|f| *f != TINT),
+        plain: Some(b.FallbackColor()?).filter(|c| *c != black(236)),
+        light: light(b).filter(|l| *l != 0.0),
+    };
+    if new.tint.is_some() {
+        b.SetTintColor(black(255))?;
+    }
+    if new.force.is_some() {
+        b.SetTintOpacity(TINT)?;
+    }
+    if new.plain.is_some() {
+        b.SetFallbackColor(black(236))?;
+    }
+    // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
+    if light(b) != Some(0.0) {
+        set_light(b, 0.0)?;
+    }
+    Ok(new)
 }
 /// Un liseré qui prend la lumière en haut à gauche, et la rend un peu en bas à droite. `force` : de 0 à 1.
 pub fn rim(force: f32) -> Result<Brush> {

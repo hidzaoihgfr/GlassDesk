@@ -79,6 +79,7 @@ pub fn run(part: &str) -> Result<()> {
     match part {
         "eveil" => waking(),
         "secours" => rescue(),
+        "rapide" => quick(),
         _ => glass(),
     }
 }
@@ -581,6 +582,108 @@ fn rescue() -> Result<()> {
     desk.close();
     check(first.is_some() && panneaux::host() == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host()));
     Ok(())
+}
+
+/// Provisoire : quel programme dessine le panneau du son et du Wi-Fi, et de quoi il est fait.
+fn quick() -> Result<()> {
+    println!("rapide | Windows {} {}", command("ver"), command("reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR").replace("\r\n", " "));
+    ready();
+    for dll in ["Windows.UI.Xaml.dll", "Microsoft.UI.Xaml.dll", "Microsoft.UI.Xaml.Controls.dll"] {
+        println!("rapide | chargent {dll} : {}", command(&format!("tasklist /m {dll} /fo csv /nh")).lines().map(|l| l.split(',').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "));
+    }
+    let all = || {
+        let mut v = visible();
+        let mut last = None;
+        for _ in 0..300 {
+            let Some(h) = unsafe { FindWindowExW(None, last, None, None) }.ok().filter(|h| !h.is_invalid()) else { break };
+            if unsafe { IsWindowVisible(h) }.as_bool() && !v.contains(&h) {
+                v.push(h);
+            }
+            last = Some(h);
+        }
+        v
+    };
+    let cloaked = |h: HWND| {
+        let mut c = 0u32;
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut c as *mut _ as *mut _, 4) };
+        c
+    };
+    let before: Vec<(HWND, u32)> = all().into_iter().map(|h| (h, cloaked(h))).collect();
+    std::thread::spawn(|| unsafe {
+        let _hooks = [(1u32, 0x7fffu32), (0x8000, 0x8003), (0x8017, 0x8018)].map(|(a, b)| SetWinEventHook(a, b, None, Some(any), 0, 0, WINEVENT_OUTOFCONTEXT));
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = DispatchMessageW(&m);
+        }
+    });
+    pause(300);
+    HEARD.lock().clear();
+    let from = Instant::now();
+    keys("win+a");
+    pause(2500);
+    photo("200-rapide-de-windows");
+    for (t, e, w) in HEARD.lock().iter().filter(|(t, ..)| *t >= from).take(60) {
+        println!("rapide | +{:.0?} {e:#06x} {w}", t.duration_since(from));
+    }
+    println!("rapide | devant : {}", describe(front()));
+    let mut found = None;
+    for h in all() {
+        let c = cloaked(h);
+        if c == 0 && !before.contains(&(h, 0)) {
+            println!("rapide | apparue : {} en {:?}", describe(h), place(h));
+            for (name, id, r, _) in buttons(h) {
+                println!("rapide |   « {name} » #{id} {},{} {}x{}", r.left, r.top, r.right - r.left, r.bottom - r.top);
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            if describe(h).to_lowercase().starts_with("shell") {
+                found = Some(pid);
+            }
+        }
+    }
+    let Some(pid) = found else {
+        println!("rapide | aucun programme trouvé");
+        return Ok(());
+    };
+    let l = crate::win::barre::library()?;
+    let _ = panneaux::share(&l);
+    let t = Instant::now();
+    let r = crate::win::barre::attach(pid, &l, "1,0");
+    println!("rapide | y entrer : {r:?} en {:?}, dedans {:?}", t.elapsed(), until(4, dressed));
+    pause(1200);
+    photo("201-rapide-en-verre");
+    dump("arbre");
+    keys("esc");
+    pause(1500);
+    keys("win+a");
+    pause(2000);
+    photo("202-rapide-rouvert");
+    // Une page intérieure : les sorties audio, le Wi-Fi…
+    for (n, key) in ["sound output", "Manage Wi-Fi", "Accessibility", "Cast", "Project"].iter().enumerate() {
+        let b = all().into_iter().filter(|h| describe(*h).to_lowercase().starts_with("shell") && cloaked(*h) == 0).flat_map(buttons).find(|b| b.0.contains(key));
+        let Some((name, id, _, e)) = b else { continue };
+        let p = unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() });
+        println!("rapide | page « {name} » #{id} : {p:?}");
+        pause(1800);
+        photo(&format!("20{}-page", 3 + n));
+        dump(&format!("page{n}"));
+        keys("esc");
+        pause(1200);
+        if !all().into_iter().any(|h| describe(h).to_lowercase().starts_with("shellhost") && cloaked(h) == 0) {
+            keys("win+a");
+            pause(1800);
+        }
+    }
+    keys("esc");
+    Ok(())
+}
+unsafe extern "system" fn any(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 {
+        let d = describe(h);
+        if d.to_lowercase().starts_with("shell") {
+            HEARD.lock().push((Instant::now(), event, d));
+        }
+    }
 }
 
 /// Avec deux écrans, chacun sa barre : le panneau et les notifications sont en verre, où que Windows les montre.

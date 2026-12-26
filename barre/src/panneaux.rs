@@ -15,7 +15,7 @@ use windows_core::{implement, w, IInspectable, Interface, Result, BSTR, PCWSTR};
 /// Est-on dans ce programme-là, ou dans l'explorateur ?
 pub fn is_here() -> bool {
     static HERE: OnceLock<bool> = OnceLock::new();
-    *HERE.get_or_init(|| std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ShellExperienceHost.exe"))))
+    *HERE.get_or_init(|| std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| ["ShellExperienceHost.exe", "ShellHost.exe"].iter().any(|h| n.eq_ignore_ascii_case(h)))))
 }
 
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire. Le même est écrit dans
@@ -65,7 +65,7 @@ fn kind(name: &BSTR) -> Option<Kind> {
     // Appelé pour chaque élément : les noms sont comparés sans être copiés.
     let is = |t: &str| name.len() == t.len() && name.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
     let any = |all: &[&str]| all.iter().any(|t| is(t));
-    if any(&["ToastBackgroundBorder", "ToastBackgroundBorder2", "NotificationCenterGrid", "CalendarCenterGrid"]) {
+    if any(&["ToastBackgroundBorder", "ToastBackgroundBorder2", "NotificationCenterGrid", "CalendarCenterGrid", "ControlCenterRegion", "MediaTransportControlsRegion"]) {
         Some(Kind::Glass)
     } else if is("ItemOpaquePlating") {
         Some(Kind::Tile)
@@ -395,6 +395,9 @@ struct Here {
     pieces: HashMap<u64, Rc<Piece>>,
     /// Les flous de Windows réglés sur place. Plusieurs plaques peuvent se partager le même.
     blurs: Vec<Blur>,
+    /// Provisoire : quelques morceaux au hasard, pour remonter jusqu'aux racines.
+    #[cfg(feature = "essai")]
+    samples: Vec<DependencyObject>,
 }
 // Jamais libéré à la fin du fil : à ce moment-là, l'affichage de Windows n'est déjà plus là pour reprendre ses objets.
 thread_local!(static HERE: RefCell<ManuallyDrop<Here>> = RefCell::default());
@@ -428,6 +431,16 @@ impl Watcher_Impl {
 }
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, _: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
+        #[cfg(feature = "essai")]
+        safely(|| {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if how != Remove && N.fetch_add(1, Relaxed) % 6 == 0 {
+                window();
+                if let Ok(d) = self.find(e) {
+                    HERE.with(|h| h.borrow_mut().samples.push(d));
+                }
+            }
+        });
         if !crate::LEFT.load(Relaxed) {
             safely(|| self.seen(e, how == Remove));
         }
@@ -574,8 +587,10 @@ fn dump() {
     use std::io::Write;
     // Les racines : tout en haut, au-dessus des morceaux connus.
     let mut tops: Vec<DependencyObject> = vec![];
-    for p in HERE.with(|h| h.borrow().pieces.values().cloned().collect::<Vec<_>>()) {
-        let mut at = p.what.clone();
+    let mut from: Vec<DependencyObject> = pieces().iter().map(|p| p.what.clone()).collect();
+    from.extend(HERE.with(|h| h.borrow().samples.clone()));
+    for d in from {
+        let mut at = d;
         while let Ok(up) = VisualTreeHelper::GetParent(&at) {
             at = up;
         }

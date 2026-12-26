@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: x64-verre, os: windows-latest, partie: verre, effets: oui }
-          - { nom: arm-verre, os: windows-11-arm, partie: verre, effets: oui }
+          - { nom: arm-rapide, os: windows-11-arm, partie: rapide, bavarde: oui, effets: oui }
+          - { nom: x64-rapide, os: windows-latest, partie: rapide, bavarde: oui, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

@@ -936,8 +936,9 @@ impl<'a> App<'a> {
                 if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
-                changed |= switch(ui, &mut toasts, "Notifications en verre", "Avec le panneau de l'heure, en bas à droite");
-                changed |= switch(ui, &mut quick, "Son et Wi-Fi en verre", "Le panneau qui s'ouvre à côté de l'heure");
+                // Côte à côte, au bout de chaque colonne.
+                changed |= switch(&mut c[0], &mut quick, "Son et Wi-Fi en verre", "Le panneau qui s'ouvre à côté de l'heure");
+                changed |= switch(&mut c[1], &mut toasts, "Notifications en verre", "Avec le panneau de l'heure, en bas à droite");
             });
             if changed {
                 let mut c = self.shared.config.lock();

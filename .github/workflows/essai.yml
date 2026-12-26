@@ -217,6 +217,19 @@ jobs:
           }
           Get-Content essai\reglages12\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $mal
+      # Encore un autre programme de Windows. Il n'est prêt qu'à sa première ouverture.
+      - name: Le son et le Wi-Fi
+        if: ${{ (matrix.partie == 'bouton' || matrix.partie == 'alttab') && !cancelled() }}
+        timeout-minutes: 7
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages13"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-rapide $(if ("${{ matrix.partie }}" -eq "bouton") { "verre" } else { "secours" })
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages13\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $c
       - name: L'écran de veille
         if: matrix.partie == 'repos'
         timeout-minutes: 5

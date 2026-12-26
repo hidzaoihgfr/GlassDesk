@@ -33,9 +33,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre9");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre10");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre11");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.

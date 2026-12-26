@@ -1,7 +1,7 @@
 # Nouveautés
 
 ## 0.5.1 | 2026-12-26
-- Le menu Démarrer en verre s'ouvre aussi par-dessus les jeux et les vidéos en plein écran.
+- Le menu Démarrer en verre s'ouvre aussi par-dessus les jeux et les vidéos en plein écran, avec la barre des tâches.
 - Vous préférez que rien ne soit touché pendant un jeu ? Éteignez « Aussi par-dessus les jeux », dans les options de la barre.
 
 ## 0.5.0 | 2026-12-25

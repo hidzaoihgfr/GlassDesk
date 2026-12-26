@@ -538,7 +538,9 @@ impl Face {
 
     /// `key` : avec la touche Windows, pas avec le bouton.
     fn open(&mut self, key: bool) {
-        let (before, game) = (unsafe { GetForegroundWindow() }, veille::is_full());
+        let before = unsafe { GetForegroundWindow() };
+        // La recherche de Windows couvre parfois l'écran, elle aussi : ce n'est pas un jeu.
+        let game = veille::is_full() && !is_shell(before);
         if let Phase::Closing(..) = self.phase {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
             self.menu.reset();

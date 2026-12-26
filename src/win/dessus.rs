@@ -69,8 +69,11 @@ fn is_covered(game: HWND) -> bool {
     false
 }
 
-/// Le menu vient de passer devant ce jeu : la barre aussi.
+/// Le menu vient de passer devant ce jeu : la barre aussi, si elle n'y est pas déjà.
 pub fn show(game: HWND) {
+    if is_covered(game) {
+        return;
+    }
     SEEN.store(0, Relaxed);
     GAME.store(game.0 as isize, Relaxed);
     let _ = TELL.send((game.0 as isize, false));

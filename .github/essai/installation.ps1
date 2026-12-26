@@ -52,7 +52,7 @@ Copy-Item $exe "$tele\GlassDesk.exe"
 verifier "icône dans le programme" ([Fen]::Icone("$tele\GlassDesk.exe"))
 # Des réglages déjà là sont repris.
 New-Item -ItemType Directory -Force "$env:APPDATA\GlassDesk" | Out-Null
-'{"look":"Island","choice":{"Scene":"route"},"news":"0.6.0"}' | Set-Content "$env:APPDATA\GlassDesk\reglages.json" -Encoding utf8NoBOM
+'{"look":"Island","choice":{"Scene":"route"},"news":"0.7.0"}' | Set-Content "$env:APPDATA\GlassDesk\reglages.json" -Encoding utf8NoBOM
 Start-Process "$tele\GlassDesk.exe"
 $h = attendre 30 { fenetre }
 verifier "copié à sa place" (Test-Path $place)

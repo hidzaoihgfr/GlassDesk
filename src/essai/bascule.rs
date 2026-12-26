@@ -448,6 +448,9 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     pause(2500);
     let _ = std::process::Command::new("explorer.exe").arg("C:\\Windows").spawn();
     pause(3500);
+    // Des titres que la police de Windows ne sait pas écrire.
+    let _hero = Paper::new("僕のヒーローアカデミア - YouTube", 0x604020, [300, 300, 900, 560]);
+    let _star = Paper::new("★ lofi 방탄소년단 │ 原神", 0x204060, [900, 120, 640, 800]);
     d.come();
     a.come();
     open();

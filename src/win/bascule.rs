@@ -4,6 +4,7 @@ use super::derriere::{behind, Camera};
 use super::peintre::{Canvas, HOLE};
 use super::{alttab, clavier, menu, ouvertes, veille};
 use crate::bascule::{Bascule, Opened, Step, AROUND};
+use crate::polices;
 use anyhow::Result;
 use eframe::egui::{self, epaint::RectShape, vec2, Color32, ColorImage, Event, Modifiers, PointerButton, Pos2, Rect, TextureOptions, ViewportId};
 use parking_lot::Mutex;
@@ -249,6 +250,8 @@ struct Panel {
     camera: Camera,
     left: Option<Instant>,
     icons: Sender<Vec<isize>>,
+    /// Les polices en place : d'autres ont pu s'ajouter, pour un titre.
+    fonts: u32,
     _guard: clavier::Guard,
 }
 
@@ -276,6 +279,7 @@ impl Panel {
             camera: Camera::new(),
             left: None,
             icons,
+            fonts: 0,
             _guard: clavier::Guard::start(w.glass, alttab::EAR),
         };
         p.build();
@@ -285,6 +289,7 @@ impl Panel {
     /// Prépare la carte graphique. À refaire quand elle a été perdue, après une mise à jour de son pilote par exemple.
     fn build(&mut self) {
         self.ctx = egui::Context::default();
+        self.fonts = polices::version();
         crate::ui::style(&self.ctx);
         self.b = Bascule::default();
         let new = Canvas::new(self.glass, (640, 360));
@@ -389,8 +394,16 @@ impl Panel {
         ((5.0 * self.scale).round() as i32).clamp(4, 14)
     }
 
+    /// A-t-il quitté l'écran depuis assez longtemps ?
+    fn is_past(&self) -> bool {
+        self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(250))
+    }
     /// Un premier Tab. Tout se prépare ; le panneau se montrera si Alt reste tenu.
     fn begin(&mut self, back: bool) {
+        if self.phase != Phase::Hidden {
+            // Il s'effaçait encore.
+            self.hide();
+        }
         self.events.clear();
         self.list(back);
         if self.b.windows.is_empty() {
@@ -398,7 +411,8 @@ impl Panel {
             return self.hide();
         }
         let _ = self.icons.send(self.b.windows.iter().map(|w| w.id).collect());
-        if self.phase == Phase::Hidden {
+        // À peine parti, il serait encore sur la photo : la précédente ira très bien.
+        if self.is_past() {
             self.camera.shoot(self.place, self.soft());
         }
         self.phase = Phase::Waiting(Instant::now());
@@ -419,8 +433,7 @@ impl Panel {
         // tenu : surtout ne pas le presser à la place de la personne.
         unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
         let ahead = if game { menu::try_front(self.glass) } else { menu::front_quietly(self.glass) };
-        // Encore à l'écran, le panneau se photographierait lui-même.
-        if self.b.back.is_none() || self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(300)) {
+        if self.b.back.is_none() || self.is_past() {
             let back = self.camera.take(r).unwrap_or_else(|| behind(r, self.soft()));
             self.b.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         }
@@ -467,9 +480,12 @@ impl Panel {
     }
     /// Échap : la fenêtre d'avant reprend sa place.
     fn quit(&mut self) {
-        let b = self.before;
-        if self.is_seen() && unsafe { GetForegroundWindow() == self.glass && IsWindow(Some(b)).as_bool() && !IsIconic(b).as_bool() } {
-            let _ = unsafe { SetForegroundWindow(b) };
+        if self.is_seen() && unsafe { GetForegroundWindow() } == self.glass {
+            let there = |h: &HWND| unsafe { IsWindowVisible(*h).as_bool() && !IsIconic(*h).as_bool() };
+            // Le menu Démarrer s'est refermé entre-temps : la dernière fenêtre utilisée, alors.
+            if let Some(h) = Some(self.before).into_iter().chain(self.b.windows.iter().map(|w| HWND(w.id as *mut _))).find(there) {
+                let _ = unsafe { SetForegroundWindow(h) };
+            }
         }
         self.close();
     }
@@ -600,6 +616,10 @@ impl Panel {
         }
     }
     fn draw_at(&mut self, shown: f32) {
+        if self.fonts != polices::version() {
+            self.fonts = polices::version();
+            self.ctx.set_fonts(polices::all());
+        }
         let (r, s) = (self.place, self.scale);
         let size = vec2((r.right - r.left) as f32, (r.bottom - r.top) as f32) / s;
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), time: Some(self.birth.elapsed().as_secs_f64()), focused: true, events: std::mem::take(&mut self.events), ..Default::default() };
@@ -685,6 +705,11 @@ fn keep_icons(asked: Receiver<Vec<isize>>) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
     while let Ok(all) = asked.recv() {
+        let had = polices::version();
+        all.iter().for_each(|id| polices::prepare(&ouvertes::name(HWND(*id as *mut _))));
+        if polices::version() != had {
+            post(NEWS);
+        }
         for id in all {
             if let Some(i) = ouvertes::icon(HWND(id as *mut _)) {
                 let new = ICONS.lock().insert(id, Arc::new(i)).is_none();

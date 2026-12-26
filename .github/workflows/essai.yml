@@ -3,7 +3,8 @@ name: Essai sous Windows
 # Compile GlassDesk, puis l'essaie sur le vrai bureau de deux Windows : l'un pour PC ordinaire, l'autre plus récent, pour PC ARM.
 on:
   push:
-    branches: [main]
+    # « suite » : la version d'après, vérifiée d'avance.
+    branches: [main, suite]
     paths-ignore: ["**.md", ".github/workflows/publier.yml"]
 permissions:
   contents: write
@@ -25,12 +26,16 @@ jobs:
           - { nom: x64, partie: secours, os: windows-latest }
           - { nom: x64, partie: jeux, os: windows-latest }
           - { nom: x64, partie: repos, os: windows-latest }
+          - { nom: x64, partie: alttab, os: windows-latest }
+          - { nom: x64, partie: alttab-secours, os: windows-latest }
           - { nom: arm, partie: bureau, os: windows-11-arm }
           - { nom: arm, partie: musique, os: windows-11-arm }
           - { nom: arm, partie: gestes, os: windows-11-arm }
           - { nom: arm, partie: secours, os: windows-11-arm }
           - { nom: arm, partie: jeux, os: windows-11-arm }
           - { nom: arm, partie: repos, os: windows-11-arm }
+          - { nom: arm, partie: alttab, os: windows-11-arm }
+          - { nom: arm, partie: alttab-secours, os: windows-11-arm }
     name: essai (${{ matrix.nom }}-${{ matrix.partie }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
@@ -46,7 +51,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ contains('musique gestes secours jeux repos', matrix.partie) && 'bureau' || matrix.partie }}
+          key: ${{ contains('musique gestes secours jeux repos alttab-secours', matrix.partie) && 'bureau' || matrix.partie }}
           cache-on-failure: true
       - name: La partie qui habille la barre
         shell: pwsh
@@ -176,6 +181,23 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      # Les mêmes fenêtres et les mêmes gestes que celui de Windows, puis tout ce qui peut mal tourner, et de vrais jeux.
+      - name: Alt + Tab
+        if: startsWith(matrix.partie, 'alttab')
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages11"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          $mal = 0
+          $parties = if ("${{ matrix.partie }}" -eq "alttab") { @("gestes") } else { @("secours", "jeux") }
+          foreach ($p in $parties) {
+            target\release\glassdesk.exe --essai-alttab $p
+            if ($LASTEXITCODE) { $mal++ }
+          }
+          Get-Content essai\reglages11\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $mal
       - name: L'écran de veille
         if: matrix.partie == 'repos'
         timeout-minutes: 5
@@ -278,7 +300,7 @@ jobs:
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
-        if: contains('bureau musique gestes secours jeux repos', matrix.partie) && !cancelled()
+        if: contains('bureau musique gestes secours jeux repos alttab-secours', matrix.partie) && !cancelled()
         shell: pwsh
         run: |
           Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
@@ -319,6 +341,7 @@ jobs:
   # Seulement si tout a réussi, sur les deux Windows.
   deposer:
     needs: essai
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

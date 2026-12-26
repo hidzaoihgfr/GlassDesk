@@ -143,17 +143,7 @@ fn icon() -> egui::IconData {
 
 /// Les polices et les couleurs de toutes les fenêtres.
 pub fn style(ctx: &egui::Context) {
-    // Police de Windows, si elle est là.
-    let mut fonts = egui::FontDefinitions::default();
-    for (name, file, family) in [("segoe", "segoeui.ttf", FontFamily::Proportional), ("segoe-gras", "seguisb.ttf", FontFamily::Name("gras".into()))] {
-        let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-        let list = fonts.families.entry(family).or_insert(base);
-        if let Ok(b) = std::fs::read(format!("C:\\Windows\\Fonts\\{file}")) {
-            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(b)));
-            list.insert(0, name.into());
-        }
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(crate::polices::all());
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;

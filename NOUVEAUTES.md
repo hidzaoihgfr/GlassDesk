@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 0.7.0 | 2026-12-26
+- Alt + Tab en verre : vos fenêtres en aperçus vivants, avec leur icône et leur nom, sur l'écran où est la souris.
+- Tab avance, Maj + Tab recule, les flèches et la souris marchent aussi. Échap annule.
+- Il s'ouvre aussi par-dessus les jeux.
+- Un interrupteur, avec la barre des tâches, rend celui de Windows, qui revient aussi tout seul au moindre souci.
+
 ## 0.6.0 | 2026-12-26
 - Un écran de veille en verre : l'heure en grand, en gouttes de verre, et la date, sur un fond noir et blanc qui bouge doucement.
 - Un nouveau bouton le lance, dans le menu Démarrer, à côté de ceux pour éteindre.

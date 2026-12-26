@@ -5,6 +5,7 @@ use super::peintre::Canvas;
 use super::{applis, arret, clavier, dessus, economiseur, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
+use crate::polices;
 use crate::menu::temps::Now;
 use crate::menu::{meteo, Act, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
 use anyhow::Result;
@@ -372,6 +373,8 @@ struct Face {
     passing: Option<(PointerButton, Instant)>,
     /// Les images des applications sont-elles déjà sur la carte graphique ?
     warm: Option<Instant>,
+    /// Les polices en place : d'autres ont pu s'ajouter, pour un titre de musique.
+    fonts: u32,
     work: Sender<Work>,
     sky: Sender<Sky>,
     #[cfg(feature = "essai")]
@@ -401,6 +404,7 @@ impl Face {
             camera: Camera::new(),
             passing: None,
             warm: None,
+            fonts: 0,
             work,
             sky,
             #[cfg(feature = "essai")]
@@ -414,6 +418,7 @@ impl Face {
     /// Prépare la carte graphique. À refaire quand elle a été perdue, après une mise à jour de son pilote par exemple.
     fn build(&mut self) {
         self.ctx = egui::Context::default();
+        self.fonts = polices::version();
         crate::ui::style(&self.ctx);
         self.menu = Menu::default();
         let new = Canvas::new(self.h, (640, 566));
@@ -750,6 +755,10 @@ impl Face {
     }
 
     fn draw_at(&mut self, shown: f32) {
+        if self.fonts != polices::version() {
+            self.fonts = polices::version();
+            self.ctx.set_fonts(polices::all());
+        }
         let Some(s) = self.spot else { return };
         #[cfg(feature = "essai")]
         let begun = Instant::now();
@@ -985,6 +994,12 @@ fn keep_apps(shared: Arc<Shared>, jobs: Receiver<Work>) {
         match wait.map_or_else(|| jobs.recv().map_err(|_| RecvTimeoutError::Disconnected), |w| jobs.recv_timeout(w)) {
             Err(RecvTimeoutError::Disconnected) => return,
             _ => while jobs.try_recv().is_ok() {},
+        }
+        // Un titre japonais, par exemple, demande une police de plus.
+        let (song, had) = (BOARD.stock.lock().song.as_ref().map(|s| format!("{} {}", s.title, s.artist)), polices::version());
+        song.iter().for_each(|s| polices::prepare(s));
+        if polices::version() != had {
+            post(NEWS, 0);
         }
         // D'abord ce qui change le plus souvent, avec la liste déjà connue.
         if last.is_some() {

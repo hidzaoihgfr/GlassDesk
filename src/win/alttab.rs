@@ -72,7 +72,10 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
     let ours = match (k, ON.load(Relaxed)) {
         (VK_TAB, on) if alt => {
             let back = held(VK_SHIFT) as usize;
+            // Alt + Maj, pressées seules, changent la langue du clavier : une touche de plus, et Windows n'y pense plus.
+            let alone = || if back == 1 { press(&[(NOTHING, false), (NOTHING, true)]) };
             if on {
+                alone();
                 LINE.tell(STEP, back, 0)
             } else {
                 // Avec Ctrl ou la touche Windows, c'est un autre raccourci : Windows s'en occupe.
@@ -84,6 +87,7 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
                 let ours = LINE.ask(ASK, back, 300);
                 if ours {
                     USED.store(true, Relaxed);
+                    alone();
                 } else {
                     ON.store(false, Relaxed);
                 }

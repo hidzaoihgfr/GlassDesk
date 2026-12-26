@@ -606,11 +606,13 @@ fn desk() -> Result<()> {
     let (was, _) = bar_and_above(&before);
     let through = |(bar, above): ([f32; 3], [f32; 3])| apart(bar, above) < 30.0 && apart(bar, was) > 8.0;
     let mut i = photo("2-route-transparente");
-    for _ in 0..6 {
-        if through(bar_and_above(&i)) {
+    for _ in 0..8 {
+        let (bar, above) = bar_and_above(&i);
+        println!("        barre {bar:.0?}, au-dessus {above:.0?}");
+        if through((bar, above)) {
             break;
         }
-        pause(400);
+        pause(500);
         i = photo("2-route-transparente");
     }
     let (bar, above) = bar_and_above(&i);

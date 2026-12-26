@@ -49,7 +49,6 @@ jobs:
       - name: Compiler
         shell: pwsh
         run: |
-          if ("${{ matrix.partie }}" -eq "noire") { $env:CARGO_PROFILE_RELEASE_STRIP = "none"; $env:CARGO_PROFILE_RELEASE_DEBUG = "line-tables-only" }
           cargo build --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
@@ -94,59 +93,69 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
-      # Une boîte noire : la machine dit sans cesse où elle en est, même si elle se fige ensuite.
+      # Une boîte noire : à côté de l'essai, un témoin dit sans cesse où en est la machine, même si elle se fige ensuite.
       - name: Boîte noire
         if: matrix.partie == 'noire'
-        timeout-minutes: 14
+        timeout-minutes: 16
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GLASSDESK_SANS_CAPTURE: oui
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1
-          "cdb : $($cdb.FullName)"
+          @'
+          $ici = $args[0]
+          Add-Type -Namespace T -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);'
           function Dire($texte) {
             $b = @{ state = "pending"; context = "${{ matrix.nom }}"; description = $texte.Substring(0, [Math]::Min(138, $texte.Length)) } | ConvertTo-Json
             try { Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body ([Text.Encoding]::UTF8.GetBytes($b)) -ContentType "application/json" -TimeoutSec 5 | Out-Null } catch { "non dit : $_" }
           }
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1
+          "cdb : $($cdb.FullName)"
           $libre = New-Object Diagnostics.PerformanceCounter("Memory", "Available MBytes")
           $charge = New-Object Diagnostics.PerformanceCounter("Processor", "% Processor Time", "_Total")
-          $mal = 0
-          foreach ($tour in 1..4) {
-            $sortie = "$pwd\sortie$tour.txt"
-            $p = Start-Process target\release\glassdesk.exe -ArgumentList "--essai-menu", "secours" -RedirectStandardOutput $sortie -RedirectStandardError "$pwd\erreurs$tour.txt" -PassThru -NoNewWindow
-            $null = $p.Handle
-            $t = [Diagnostics.Stopwatch]::StartNew(); $avant = ""; $dit = -100
-            while (-not $p.HasExited -and $t.Elapsed.TotalSeconds -lt 210) {
-              Start-Sleep 3
-              $fin = "$(Get-Content $sortie -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
-              if ($fin -ne $avant -or $t.Elapsed.TotalSeconds - $dit -gt 12) {
-                $e = Get-Process explorer -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
-                Dire ("{0}:{1:0}s libre {2:0} Mo, {3:0} %, expl {4:0} Mo | {5}" -f $tour, $t.Elapsed.TotalSeconds, $libre.NextValue(), $charge.NextValue(), ($e.WorkingSet64 / 1MB), $fin)
-                $avant = $fin; $dit = $t.Elapsed.TotalSeconds
+          $t = [Diagnostics.Stopwatch]::StartNew(); $avant = ""; $dit = -100
+          while (-not (Test-Path "$ici\fini.txt")) {
+            Start-Sleep -Milliseconds 2500
+            $n = @(Get-ChildItem "$ici\sortie*.txt" -ErrorAction SilentlyContinue).Count
+            if (-not $n) { continue }
+            $fin = "$(Get-Content "$ici\sortie$n.txt" -Tail 1 -ErrorAction SilentlyContinue)".Trim()
+            if ($fin -like "PHOTO*") { $fin = "photos" }
+            if ($fin -ne $avant -or $t.Elapsed.TotalSeconds - $dit -gt 12) {
+              $s = New-Object Text.StringBuilder 64; $null = [T.U]::GetClassName([T.U]::GetForegroundWindow(), $s, 60)
+              Dire ("{0}:{1:0}s {2:0} Mo, {3:0} %, {4} | {5}" -f $n, $t.Elapsed.TotalSeconds, $libre.NextValue(), $charge.NextValue(), $s, $fin)
+              $avant = $fin; $dit = $t.Elapsed.TotalSeconds
+            }
+            $p = Get-Process glassdesk -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+            if ($p -and ((Get-Date) - $p.StartTime).TotalSeconds -gt 210) {
+              Dire "tour $n BLOQUÉ : $fin"
+              Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, CPU, @{ n = "Mo"; e = { [int]($_.WorkingSet64 / 1MB) } }, Responding | Format-Table | Out-String -Width 200
+              foreach ($q in @(Get-Process -Id $p.Id) + @(Get-Process explorer)) {
+                "### $($q.Name) $($q.Id)"
+                if ($cdb) { & $cdb.FullName -pv -y "srv*C:\symboles*https://msdl.microsoft.com/download/symbols;$ici\target\release" -p $q.Id -c "~*k 28; qd" 2>&1 | Select-Object -First 1500 }
+                else { $q.Threads | ForEach-Object { "fil $($_.Id) $($_.ThreadState) $($_.WaitReason) $($_.TotalProcessorTime)" } }
               }
+              Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+              $r = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $r.Width, $r.Height
+              [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$ici\bloque.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
+              $x = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$ici\bloque.jpg")); for ($i = 0; $i -lt $x.Length; $i += 3000) { "PHOTObloque|" + $x.Substring($i, [Math]::Min(3000, $x.Length - $i)) }
+              Dire "tour $n BLOQUÉ, tout est relevé"
+              Stop-Process -Id $p.Id -Force
             }
-            Get-Content $sortie -Encoding UTF8 | Where-Object { $_ -notlike "PHOTO*" }
-            if ($p.HasExited) { "tour $tour : fini, code $($p.ExitCode)"; if ($p.ExitCode) { $mal++ }; Start-Sleep 4; continue }
-            $mal++
-            "tour $tour : BLOQUÉ"
-            Dire "tour $tour BLOQUÉ : $avant"
-            Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, CPU, @{ n = "Mo"; e = { [int]($_.WorkingSet64 / 1MB) } }, Responding | Format-Table | Out-String -Width 200
-            foreach ($q in @(Get-Process -Id $p.Id) + @(Get-Process explorer)) {
-              "### $($q.Name) $($q.Id)"
-              if ($cdb) { & $cdb.FullName -pv -y "srv*C:\symboles*https://msdl.microsoft.com/download/symbols;$pwd\target\release" -p $q.Id -c "~*k 28; qd" 2>&1 | Select-Object -First 1500 }
-              else { $q.Threads | ForEach-Object { "fil $($_.Id) $($_.ThreadState) $($_.WaitReason) $($_.TotalProcessorTime)" } }
-            }
-            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-            $r = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $r.Width, $r.Height
-            [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$pwd\bloque.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
-            $x = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\bloque.jpg")); for ($i = 0; $i -lt $x.Length; $i += 3000) { "PHOTObloque|" + $x.Substring($i, [Math]::Min(3000, $x.Length - $i)) }
-            Dire "tour $tour BLOQUÉ, tout est relevé"
-            Stop-Process -Id $p.Id -Force
-            break
           }
+          '@ | Set-Content temoin.ps1 -Encoding utf8BOM
+          $w = Start-Process pwsh -ArgumentList "-NoProfile", "-File", "$pwd\temoin.ps1", "$pwd" -RedirectStandardOutput "$pwd\temoin.txt" -PassThru -WindowStyle Hidden
+          $mal = 0
+          foreach ($tour in 1..5) {
+            target\release\glassdesk.exe --essai-menu secours | Tee-Object -FilePath "$pwd\sortie$tour.txt" | Where-Object { $_ -notlike "PHOTO*" }
+            "tour $tour : code $LASTEXITCODE"
+            if ($LASTEXITCODE) { $mal++ }
+            Start-Sleep 5
+          }
+          "fini" | Set-Content fini.txt; $null = $w.WaitForExit(20000)
+          Get-Content temoin.txt -Encoding UTF8
           exit $mal
       - name: La musique
         if: matrix.partie == 'musique'

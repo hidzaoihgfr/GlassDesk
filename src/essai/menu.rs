@@ -1337,6 +1337,9 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     theirs_too("GlassDesk planté");
 
     // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
+    if std::env::var_os("GLASSDESK_SANS_CAPTURE").is_some() {
+        return Ok(());
+    }
     println!("--- Windows + Maj + S");
     let desk = Desk::start(shared.clone());
     until(8, || WATCHING.load(Ordering::Relaxed));

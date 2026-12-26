@@ -118,7 +118,7 @@ fn glass() -> Result<()> {
     if ask("réveil", 1) {
         pause(900);
         photo("217-curseur-et-interrupteur");
-        // Fermé et rouvert, tout redevient normal, sauf l'interrupteur d'essai.
+        ask("rangé", 1);
     }
     // La lumière suit la souris.
     if let Some((r, _)) = piece("ControlCenterRegion") {
@@ -222,12 +222,17 @@ pub fn two() {
 pub fn next(library: &Path) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     ready();
+    // Un programme tout neuf, sans demande en attente.
+    let renew = || {
+        let first = host(QUICK.file);
+        kill(&["ShellHost.exe"]);
+        until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
+        pause(1500);
+    };
+    renew();
     let (theirs, _, _) = look("32-son-et-wifi-de-windows");
     close();
-    let first = host(QUICK.file);
-    kill(&["ShellHost.exe"]);
-    until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
-    pause(1500);
+    renew();
     for _ in 0..2 {
         let desk = Desk::start(settings(Look::Island, true));
         pause(2500);
@@ -325,11 +330,27 @@ fn rescue() -> Result<()> {
     check((r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("de nouveau en sombre, celui de Windows est intact : liseré {theirs:.0} et {r:.0}, fond {plain:.0?} et {d:.0?}"));
     desk.close();
 
+    // L'interrupteur éteint avant la première ouverture : la demande était déjà partie, mais c'est celui de Windows qui se montre.
+    let renew = || {
+        let first = host(QUICK.file);
+        kill(&["ShellHost.exe"]);
+        until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
+        pause(1500);
+    };
+    renew();
+    shared.config.lock().quick = true;
+    let desk = Desk::start(shared.clone());
+    pause(3500);
+    shared.config.lock().quick = false;
+    desk.dress();
+    pause(500);
+    let (r, _, d) = look("245-eteint-avant");
+    check(inside() && (r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("éteint avant la première ouverture, celui de Windows se montre : liseré {r:.0}, fond {d:.0?}"));
+    close();
+    desk.close();
+
     // Un GlassDesk frappe pendant que ce programme n'est pas prêt, puis s'en va. Windows garde la demande pour la première ouverture.
-    let first = host(QUICK.file);
-    kill(&["ShellHost.exe"]);
-    until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
-    pause(1500);
+    renew();
     let mut p = std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn()?;
     pause(3000);
     let _ = p.kill();

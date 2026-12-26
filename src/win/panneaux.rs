@@ -213,18 +213,19 @@ impl Tried {
         self.asked = 0;
         let doors = doors(CLASS, pid);
         if doors.is_empty() {
-            if on == 0 || self.times >= 3 {
-                return CALM;
-            }
             if let Some(t) = self.inside {
-                // Demandée à l'instant, ou gardée par Windows jusqu'à ce réveil : elle va s'annoncer.
+                // Demandée à l'instant, ou gardée par Windows jusqu'à ce réveil : elle va s'annoncer. Si le réglage a été éteint entre-temps,
+                // elle ne le sait pas encore : autant le lui dire vite.
                 if SINCE.get().map_or(t, |s| s.max(t)).elapsed() < Duration::from_secs(3) {
-                    return Duration::from_millis(100);
+                    return Duration::from_millis(if on == 0 { 15 } else { 100 });
                 }
                 // Tant que ce programme n'a rien montré, Windows garde la demande : une de plus n'avancerait à rien.
                 if !fresh {
                     return CALM;
                 }
+            }
+            if on == 0 || self.times >= 3 {
+                return CALM;
             }
             // Il a déjà fait la sourde oreille, deux secondes durant, et ne s'est pas réveillé depuis : le lui redemander ferait seulement
             // manquer son réveil.

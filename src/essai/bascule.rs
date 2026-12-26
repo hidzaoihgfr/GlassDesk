@@ -477,10 +477,11 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
             check(t.is_some() && !ours(), &format!("celui de Windows s'ouvre par-dessus, en {t:?} ms"));
             up(VK_LMENU);
         }
-        let t = soon(2000, || b.is_front());
+        // C'est Windows qui choisit : la dernière fenêtre, ou celle d'avant si son menu s'est refermé dès l'appui sur Alt.
+        let t = soon(2000, || [&a, &b, &c].iter().any(|w| w.is_front()));
         // Il lui faut un instant pour se refermer.
         let shut = soon(2000, || !super::menu::theirs());
-        check(t.is_some() && shut.is_some(), &format!("{} : on revient à la dernière fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
+        check(t.is_some() && shut.is_some(), &format!("{} : on revient à une fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
         tidy();
     }
 

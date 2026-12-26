@@ -180,6 +180,8 @@ pub struct Menu {
     /// Le clic droit : sur quelle application, et où.
     context: Option<(String, Pos2)>,
     asking: Option<Power>,
+    /// Là où l'un ou l'autre est dessiné.
+    above: Option<Rect>,
     icons: HashMap<String, TextureHandle>,
     cover: Option<(Arc<ColorImage>, TextureHandle)>,
     /// Ce qu'il y a derrière la fenêtre, déjà flou.
@@ -364,6 +366,10 @@ impl Menu {
         });
         self.popup(ui, window, r, stock, &mut acts);
         self.question(ui, window, r, &mut acts);
+        // Un clic ailleurs les referme. Pas celui qui vient de les ouvrir : sur un PC qui rame, l'appui et la relâche arrivent ensemble.
+        if !calm && ui.input(|i| i.pointer.any_pressed()) && !ui.ctx().pointer_latest_pos().is_some_and(|p| self.above.is_some_and(|b| b.contains(p))) {
+            (self.context, self.asking) = (None, None);
+        }
         acts
     }
 
@@ -905,9 +911,6 @@ impl Menu {
                 });
             }
         }
-        if ui.input(|i| i.pointer.any_pressed()) && !ui.ctx().pointer_latest_pos().is_some_and(|p| b.contains(p)) {
-            self.context = None;
-        }
     }
 
     /// Avant d'éteindre ou de redémarrer.
@@ -931,12 +934,10 @@ impl Menu {
                 }
             }
         }
-        if ui.input(|i| i.pointer.any_pressed()) && !ui.ctx().pointer_latest_pos().is_some_and(|q| b.contains(q)) {
-            self.asking = None;
-        }
     }
     /// Une plaque par-dessus les autres.
-    fn over(&self, ui: &Ui, window: Rect, b: Rect, round: f32) {
+    fn over(&mut self, ui: &Ui, window: Rect, b: Rect, round: f32) {
+        self.above = Some(b);
         self.plate(ui, window, b, round, 0.40);
         ui.painter().rect_filled(b, round, Color32::from_rgba_unmultiplied(20, 21, 25, 150));
         ui.painter().add(verre::rim(b, round, 1.35));
@@ -1002,6 +1003,14 @@ mod tests {
         }
         fn click(&mut self, at: (f32, f32)) -> Vec<Act> {
             self.press(at, PointerButton::Primary)
+        }
+        /// Sur un PC qui rame, tout arrive dans la même image.
+        fn burst(&mut self, at: (f32, f32), b: PointerButton) -> Vec<Act> {
+            let pos = pos2(AROUND + at.0, AROUND + at.1);
+            let button = |pressed| Event::PointerButton { pos, button: b, pressed, modifiers: Modifiers::NONE };
+            let mut v = self.frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+            v.extend(self.wait(2));
+            v
         }
         fn pins(&self) -> Vec<&str> {
             self.stock.pins.iter().map(String::as_str).collect()
@@ -1134,6 +1143,26 @@ mod tests {
         // La veille ne ferme rien : pas de question.
         assert_eq!(p.click(sleep), [Act::Power(Power::Sleep)]);
         assert_eq!(p.click(rest), [Act::Rest]);
+    }
+
+    /// Un clic compte toujours, même quand une image a pris trop de temps, ou quand le doigt s'attarde.
+    #[test]
+    fn hears_clicks_on_a_slow_computer() {
+        let mut p = Play::new();
+        let off = { let b = buttons(true).0; (b[0].x, b[0].y) };
+        let no = (640.0 - 306.0 + 78.0, 448.0);
+        assert!(p.burst(off, PointerButton::Primary).is_empty() && p.menu.asking == Some(Power::Off));
+        assert!(p.burst(no, PointerButton::Primary).is_empty() && p.menu.asking.is_none());
+        p.burst(pin(1), PointerButton::Secondary);
+        assert!(p.menu.context.is_some());
+        p.burst((560.0, 400.0), PointerButton::Primary);
+        assert!(p.menu.context.is_none());
+        assert_eq!(p.burst(pin(1), PointerButton::Primary), open("Brave"));
+        p.button(off, PointerButton::Primary, true);
+        p.time += 1.5;
+        p.button(off, PointerButton::Primary, false);
+        p.wait(2);
+        assert!(p.menu.asking == Some(Power::Off));
     }
 
     #[test]

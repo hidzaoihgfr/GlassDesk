@@ -145,6 +145,8 @@ fn icon() -> egui::IconData {
 pub fn style(ctx: &egui::Context) {
     ctx.set_fonts(crate::polices::all());
     ctx.set_theme(egui::Theme::Dark);
+    // Un bouton pressé longtemps compte quand même, comme partout dans Windows.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         (v.panel_fill, v.window_fill) = (BACK, BACK);

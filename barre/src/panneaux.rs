@@ -121,11 +121,16 @@ struct Piece {
     /// Le fond et l'arrondi voulus, et de quoi savoir quand Windows remet les siens, ou change la taille.
     ink: RefCell<Option<Brush>>,
     curve: Cell<Option<f64>>,
+    /// Où est son trait, et celui qu'on lui a mis.
+    edge: RefCell<Option<(DependencyProperty, Brush)>>,
     spies: RefCell<Vec<(DependencyObject, DependencyProperty, i64)>>,
     sized: Cell<Option<i64>>,
     on: Cell<bool>,
 }
 impl Piece {
+    fn new(key: u64, kind: Kind, part: u8, what: DependencyObject) -> Piece {
+        Piece { key, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), edge: RefCell::default(), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) }
+    }
     /// Où cet élément range son fond.
     fn ground(&self) -> Result<DependencyProperty> {
         if self.what.cast::<Border>().is_ok() {
@@ -233,12 +238,21 @@ impl Piece {
         if !self.spies.try_borrow().is_ok_and(|s| s.iter().any(|s| s.0 == on && s.1 == p)) {
             self.watch(&on, p.clone())?;
         }
-        if let Ok(b) = on.GetValue(&p).and_then(|v| v.cast::<SolidColorBrush>()) {
+        let ink = on.GetValue(&p).and_then(|v| v.cast::<SolidColorBrush>());
+        if let Ok(b) = &ink {
             if is_vivid(b.Color()?) {
-                return tint(b);
+                tint(b.clone())?;
             }
         }
-        Ok(())
+        self.seam(ink.is_ok_and(|b| is_tinted(&b)))
+    }
+    /// Allumé, un bouton en deux moitiés garde un trait entre elles : blanches toutes les deux, on n'en verrait plus qu'une.
+    fn seam(&self, lit: bool) -> Result<()> {
+        let Some((line, edge)) = self.edge.try_borrow().ok().and_then(|e| e.clone()) else { return Ok(()) };
+        let (_, c) = self.bent()?;
+        let halved = c != corners(0.0) && [c.TopLeft, c.TopRight, c.BottomRight, c.BottomLeft].contains(&0.0);
+        let dark = SolidColorBrush::CreateInstanceWithColor(Color { A: 46, R: 0, G: 0, B: 0 })?;
+        self.what.SetValue(&line, &if lit && halved { dark.cast()? } else { edge })
     }
     /// Son style à lui, que Windows vient d'oublier.
     fn straighten(&self) -> Result<()> {
@@ -310,7 +324,7 @@ impl Piece {
                 self.tend()?;
                 self.watch(&self.what, self.ground()?)?;
             }
-            Kind::Toggle | Kind::Tint => {
+            Kind::Tint => {
                 let _ = self.whiten();
             }
             Kind::Tile => self.paint(white(0.075)?.cast()?)?,
@@ -334,6 +348,12 @@ impl Piece {
         self.keep(line.clone())?;
         self.what.SetValue(&line, &edge)?;
         self.shape(r)?;
+        if self.kind == Kind::Toggle {
+            if let Ok(mut e) = self.edge.try_borrow_mut() {
+                *e = Some((line, edge));
+            }
+            let _ = self.whiten();
+        }
         if self.kind == Kind::Glass {
             let new = Pane::new(&self.what)?;
             if let Ok(mut p) = self.pane.try_borrow_mut() {
@@ -360,6 +380,7 @@ impl Piece {
             let _ = f.RemoveSizeChanged(s);
         }
         let _ink = self.ink.try_borrow_mut().ok().and_then(|mut i| i.take());
+        let _edge = self.edge.try_borrow_mut().ok().and_then(|mut e| e.take());
         let pane = self.pane.try_borrow_mut().ok().and_then(|mut p| p.take());
         if let Some(p) = pane {
             p.end();
@@ -494,7 +515,7 @@ impl Watcher_Impl {
             return p.set(on());
         }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { key: e.Handle, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
+        let p = Rc::new(Piece::new(e.Handle, kind, part, what));
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(on());
     }
@@ -584,9 +605,12 @@ fn tend(key: u64) {
         }
     });
 }
+fn is_tinted(b: &SolidColorBrush) -> bool {
+    HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|x| x.1.brush == *b)))
+}
 /// Passe cette couleur de Windows en blanc, si ce n'est pas déjà fait.
 fn tint(b: SolidColorBrush) -> Result<()> {
-    if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|x| x.1.brush == b))) {
+    if is_tinted(&b) {
         return Ok(());
     }
     let new = Ink::adopt(b)?;
@@ -717,7 +741,23 @@ fn dump() {
 #[cfg(feature = "essai")]
 fn rouse() {
     use std::io::Write;
+    thread_local!(static EXTRA: RefCell<Vec<(Panel, UIElement)>> = RefCell::default());
     let mut t = String::new();
+    // Au deuxième appel, ce qui a été ajouté s'en va.
+    let old = EXTRA.take();
+    if !old.is_empty() {
+        for (on, e) in old {
+            let mut at = 0;
+            if let Ok(all) = on.Children() {
+                if all.IndexOf(&e, &mut at).unwrap_or(false) {
+                    let _ = all.RemoveAt(at);
+                }
+            }
+        }
+        let gone: Vec<_> = HERE.with(|h| (0..4).filter_map(|n| h.borrow_mut().pieces.remove(&(u64::MAX - n))).collect());
+        gone.iter().for_each(|p| p.undress());
+        return;
+    }
     for p in pieces().iter().filter(|p| p.kind == Kind::Tint) {
         let (mut at, mut slider) = (p.what.clone(), None);
         // Ses parents aussi : l'un d'eux l'éteint.
@@ -735,13 +775,14 @@ fn rouse() {
         let s = ToggleSwitch::new()?;
         s.SetIsOn(true)?;
         let d: DependencyObject = s.cast()?;
-        let new = Piece { key: 0, kind: Kind::Switch, part: QUICK, what: d, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) };
+        let new = Piece::new(0, Kind::Switch, QUICK, d);
         let styled = new.straighten();
         let f: FrameworkElement = s.cast()?;
         f.SetHorizontalAlignment(HorizontalAlignment::Left)?;
         f.SetVerticalAlignment(VerticalAlignment::Bottom)?;
         f.SetMargin(Thickness { Left: 16.0, Top: 0.0, Right: 0.0, Bottom: 8.0 })?;
         p.what.cast::<Panel>()?.Children()?.Append(&s)?;
+        EXTRA.with(|e| Ok::<_, windows_core::Error>(e.borrow_mut().push((p.what.cast()?, s.cast()?))))?;
         Ok(format!("style : {styled:?}, présent {}", f.Style().is_ok()))
     };
     t += &format!("interrupteur d'essai : {:?}\r\n", show());
@@ -770,9 +811,10 @@ fn rouse() {
         f.SetVerticalAlignment(VerticalAlignment::Bottom)?;
         f.SetMargin(Thickness { Left: 96.0, Top: 0.0, Right: 0.0, Bottom: 6.0 })?;
         p.what.cast::<Panel>()?.Children()?.Append(&row)?;
+        EXTRA.with(|e| Ok::<_, windows_core::Error>(e.borrow_mut().push((p.what.cast()?, row.cast()?))))?;
         for (n, b) in all.into_iter().enumerate() {
             let key = u64::MAX - n as u64;
-            let new = Rc::new(Piece { key, kind: Kind::Toggle, part: QUICK, what: b.cast()?, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
+            let new = Rc::new(Piece::new(key, Kind::Toggle, QUICK, b.cast()?));
             HERE.with(|h| h.borrow_mut().pieces.insert(key, new.clone()));
             new.set(QUICK);
         }

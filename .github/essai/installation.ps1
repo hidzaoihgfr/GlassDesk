@@ -67,8 +67,10 @@ if ($h) {
   photo PHOTO15 ([Fen]::GetDesktopWindow())
   $id = (tourne)[0].Id
   $null = [Fen]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-  Start-Sleep 3
-  verifier "fenêtre fermée, GlassDesk toujours là" ((tourne).Count -eq 1 -and -not (fenetre))
+  # Sans carte graphique, ces machines rament : le temps qu'elle met est noté.
+  $t = [Diagnostics.Stopwatch]::StartNew(); $null = attendre 15 { -not (fenetre) }; $t.Stop()
+  Start-Sleep 2
+  verifier "fenêtre fermée, GlassDesk toujours là" ((tourne).Count -eq 1 -and -not (fenetre)) "en $([Math]::Round($t.Elapsed.TotalSeconds, 1)) s, $((tourne).Count) GlassDesk"
   verifier "icône près de l'horloge" ([Fen]::Classe("GlassDeskZone") -ne [IntPtr]::Zero)
   $p = (tourne)[0]; $avant = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $p.Refresh()
   "au repos : $([Math]::Round($p.PrivateMemorySize64 / 1MB)) Mo, $([Math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $avant) / 100, 2)) % d'un cœur"

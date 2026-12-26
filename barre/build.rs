@@ -44,6 +44,10 @@ Windows.UI.Xaml.Media.Brush
 Windows.UI.Xaml.Media.SolidColorBrush
 Windows.UI.Xaml.Media.AcrylicBrush
 Windows.UI.Xaml.Media.AcrylicBackgroundSource
+Windows.UI.Xaml.Media.Shadow
+Windows.UI.Xaml.Media.ThemeShadow
+Windows.UI.Xaml.ElementTheme
+Windows.UI.Xaml.Controls.ContentPresenter
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border

@@ -9,6 +9,7 @@
 mod groupe;
 mod ilot;
 mod musique;
+mod panneaux;
 mod plan;
 mod porte;
 mod verre;
@@ -608,11 +609,16 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
 
 /// Note dans un fichier tout ce que Windows annonce, pour les essais.
 #[cfg(feature = "essai")]
-fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
+pub(crate) fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
     use std::io::Write;
     static FILE: Mutex<Option<(std::fs::File, std::time::Instant)>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let (f, t) = f.get_or_insert_with(|| (std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"), std::time::Instant::now()));
+    if f.is_none() {
+        // Chez les panneaux, tout est enfermé : l'essai a préparé ce fichier pour eux.
+        let new = if panneaux::is_here() { std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-arbre-panneaux.txt") } else { std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt") };
+        *f = new.ok().map(|f| (f, std::time::Instant::now()));
+    }
+    let Some((f, t)) = f.as_mut() else { return };
     let _ = writeln!(f, "{} {:?} {} {:x} dans {:x} {} #{}", t.elapsed().as_millis(), std::thread::current().id(), if gone { "-" } else { "+" }, e.Handle, link.Parent, *e.Type, *e.Name);
 }
 
@@ -645,7 +651,7 @@ impl IObjectWithSite_Impl for Entry_Impl {
         std::thread::spawn(move || {
             let all = all;
             let (service, tools) = all.0;
-            let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
+            let w: IVisualTreeServiceCallback2 = if panneaux::is_here() { panneaux::Watcher { tools }.into() } else { Watcher { tools }.into() };
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
                 *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));

@@ -150,8 +150,11 @@ type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWST
 /// Demande à Windows de charger la bibliothèque dans l'explorateur, avec son premier réglage.
 pub fn load(library: &Path, d: Dress) -> Result<()> {
     let pid = explorer().context("la barre des tâches n'est pas encore là")?;
-    let path = wide(&library.to_string_lossy());
-    let first = wide(&format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options));
+    attach(pid, library, &format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options))
+}
+/// La charge dans ce programme de Windows, avec ce premier réglage.
+pub fn attach(pid: u32, library: &Path, first: &str) -> Result<()> {
+    let (path, first) = (wide(&library.to_string_lossy()), wide(first));
     unsafe {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
@@ -166,7 +169,7 @@ pub fn load(library: &Path, d: Dress) -> Result<()> {
             }
         }
         if last.is_err() {
-            bail!("l'explorateur a refusé : {:#010x} {}", last.0, last.message());
+            bail!("refusé : {:#010x} {}", last.0, last.message());
         }
     }
     Ok(())
@@ -194,7 +197,7 @@ const LIBRARY: &[u8] = include_bytes!("../../barre/barre.dll");
 const LIBRARY: &[u8] = &[];
 
 /// Écrit la bibliothèque sur le disque, sous un nom propre à son contenu : l'explorateur garde l'ancienne ouverte.
-fn library() -> Result<std::path::PathBuf> {
+pub fn library() -> Result<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     if LIBRARY.is_empty() {
         bail!("cette construction n'a pas la partie qui habille la barre");

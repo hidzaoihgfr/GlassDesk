@@ -1,0 +1,87 @@
+name: Menu
+
+# Les notifications, sur plusieurs machines à la fois. Provisoire : ce fichier ne va jamais dans main.
+on:
+  push:
+    branches: [notifs]
+concurrency:
+  group: notifs-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  essai:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nom: arm-sonde, os: windows-11-arm, partie: sonde, bavarde: oui }
+          - { nom: x64-sonde, os: windows-latest, partie: sonde, bavarde: oui }
+    name: ${{ matrix.nom }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Outils vidéo de Windows
+        if: startsWith(matrix.nom, 'x64')
+        shell: pwsh
+        run: Install-WindowsFeature Server-Media-Foundation | Out-Null
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bureau
+          cache-on-failure: true
+      - name: Compiler
+        shell: pwsh
+        run: |
+          if ("${{ matrix.bavarde }}") { cargo build --release -p barre --features essai } else { cargo build --release -p barre }
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\barre.dll barre\barre.dll
+          cargo build --release --features essai
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          # Thème sombre et transparence, comme chez la plupart des joueurs. Sur ARM, l'accueil de Windows cache encore le bureau.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          # Une de ces machines ouvre Linux toute seule, au milieu des essais : à sa place, un programme qui ne fait rien.
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          # Pareil pour un avertissement sur sa mémoire, qui prend le clavier quand il s'ouvre.
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SystemPropertiesPerformance.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 10
+          # Ouverte malgré tout, cette fenêtre Linux se referme d'elle-même en une minute, et décalerait les icônes au milieu des mesures.
+          Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | ForEach-Object { $p = $_; "linux : $($p.CommandLine) à $($p.CreationDate), lancé par $((Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)").Name)" }
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          while ((Get-Process wsl -ErrorAction SilentlyContinue) -and $t.Elapsed.TotalSeconds -lt 75) { Start-Sleep 1 }
+          # Le menu Démarrer s'ouvre parfois tout seul, et la console de la machine traîne devant.
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+      - name: Les notifications
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages9"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-notifs ${{ matrix.partie }}
+          $c = $LASTEXITCODE
+          Get-Content essai\reglages9\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $c
+      - name: Photos
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName; "photo $n"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }

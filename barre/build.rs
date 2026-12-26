@@ -38,6 +38,7 @@ Windows.UI.Color
 Windows.UI.Xaml.DependencyObject
 Windows.UI.Xaml.DependencyProperty
 Windows.UI.Xaml.DependencyPropertyChangedCallback
+Windows.UI.Xaml.SizeChangedEventHandler
 Windows.Foundation.PropertyValue
 Windows.Foundation.IPropertyValue
 Windows.UI.Xaml.Media.GradientBrush

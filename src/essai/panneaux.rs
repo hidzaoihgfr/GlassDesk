@@ -250,6 +250,14 @@ fn glass() -> Result<()> {
     photo("120-calendrier-entier");
     dump("calendrier");
     fold();
+    // Le bouton qui les efface toutes : le panneau rétrécit, le verre aussi.
+    for h in windows() {
+        if let Some((.., e)) = buttons(h).into_iter().find(|b| b.1 == "ClearAllButton" || b.1 == "ClearAll") {
+            let _ = unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() });
+        }
+    }
+    pause(1800);
+    photo("125-tout-efface");
     close_panel();
     // Pareil sur une notification, chassée d'un clic.
     let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(NAME)));

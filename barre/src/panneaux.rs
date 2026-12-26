@@ -6,6 +6,7 @@ use crate::verre::{rim, Blur, Glass};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -91,10 +92,10 @@ struct Piece {
     /// Chaque chose changée, et ce que c'était. `None` : Windows n'avait rien mis lui-même.
     was: RefCell<Vec<(DependencyProperty, Option<IInspectable>)>>,
     pane: RefCell<Option<Pane>>,
-    /// Le fond posé par GlassDesk, et de quoi savoir si Windows remet le sien.
+    /// Le fond posé par GlassDesk, et de quoi savoir quand Windows en change, ou change sa taille.
     ink: RefCell<Option<Brush>>,
-    blur: RefCell<Option<Blur>>,
     spy: Cell<Option<i64>>,
+    sized: Cell<Option<i64>>,
     on: Cell<bool>,
 }
 impl Piece {
@@ -108,12 +109,7 @@ impl Piece {
             Control::BackgroundProperty()
         }
     }
-    /// Ce que floute le verre de Windows à cet endroit : le nôtre doit flouter la même chose, sinon il resterait opaque.
-    fn source(&self) -> AcrylicBackgroundSource {
-        let theirs = self.ground().and_then(|p| self.what.GetValue(&p)).and_then(|v| v.cast::<AcrylicBrush>());
-        theirs.and_then(|a| a.BackgroundSource()).unwrap_or(AcrylicBackgroundSource::Backdrop)
-    }
-    /// Pose ce fond, et guette : Windows remet parfois le sien, au moment de montrer une notification.
+    /// Pose ce fond, et guette : Windows remet parfois le sien.
     fn paint(&self, ink: Brush) -> Result<()> {
         let p = self.ground()?;
         self.keep(p.clone())?;
@@ -121,23 +117,37 @@ impl Piece {
             *i = Some(ink.clone());
         }
         self.what.SetValue(&p, &ink)?;
+        self.watch(&p)
+    }
+    /// Prévient `tend` quand ce fond change.
+    fn watch(&self, p: &DependencyProperty) -> Result<()> {
         let key = self.key;
         let back = DependencyPropertyChangedCallback::new(move |_, _| {
-            safely(|| {
-                let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
-                if let Some(p) = p {
-                    let _ = p.repaint();
-                }
-            });
+            tend(key);
             Ok(())
         });
-        self.spy.set(Some(self.what.RegisterPropertyChangedCallback(&p, &back)?));
+        self.spy.set(Some(self.what.RegisterPropertyChangedCallback(p, &back)?));
         Ok(())
     }
-    /// Windows vient de changer ce fond : c'est celui-là qu'il faudra lui rendre, et le nôtre revient aussitôt.
-    fn repaint(&self) -> Result<()> {
-        let Some(ink) = self.ink.try_borrow().ok().and_then(|i| i.clone()).filter(|_| self.on.get()) else { return Ok(()) };
+    /// Windows vient peut-être de changer ce fond.
+    fn tend(&self) -> Result<()> {
+        if !self.on.get() {
+            return Ok(());
+        }
         let p = self.ground()?;
+        if self.kind == Kind::Glass {
+            // Un flou de Windows, quelle que soit la façon dont il l'a mis là : il est réglé sur place. Autre chose : le nôtre.
+            if let Ok(b) = self.what.GetValue(&p).and_then(|v| v.cast::<AcrylicBrush>()) {
+                return adopt(b);
+            }
+            let b = AcrylicBrush::new()?;
+            b.SetBackgroundSource(AcrylicBackgroundSource::Backdrop)?;
+            adopt(b.clone())?;
+            self.keep(p.clone())?;
+            return self.what.SetValue(&p, &b);
+        }
+        // C'est ce fond-là qu'il faudra lui rendre, et le nôtre revient aussitôt.
+        let Some(ink) = self.ink.try_borrow().ok().and_then(|i| i.clone()) else { return Ok(()) };
         let now = self.what.ReadLocalValue(&p)?;
         if now.cast::<Brush>().is_ok_and(|b| b == ink) {
             return Ok(());
@@ -145,9 +155,6 @@ impl Piece {
         let now = (now != DependencyProperty::UnsetValue()?).then_some(now);
         if let Ok(mut w) = self.was.try_borrow_mut() {
             w.iter_mut().filter(|(q, _)| *q == p).for_each(|(_, old)| *old = now.clone());
-        }
-        if let Some(b) = self.blur.try_borrow().ok().as_ref().and_then(|b| b.as_ref()) {
-            b.forget();
         }
         self.what.SetValue(&p, &ink)
     }
@@ -190,17 +197,20 @@ impl Piece {
             self.keep(p.clone())?;
             return self.what.SetValue(&p, &SolidColorBrush::CreateInstanceWithColor(Color { A: 255, R: 12, G: 12, B: 12 })?);
         }
-        if self.kind != Kind::Button {
-            self.paint(match self.kind {
-                Kind::Glass => {
-                    let b = Blur::new(self.source())?;
-                    let ink = b.brush.cast()?;
-                    self.blur.replace(Some(b));
-                    ink
-                }
-                Kind::Tile => white(0.075)?.cast()?,
-                _ => white(0.0)?.cast()?,
-            })?;
+        match self.kind {
+            Kind::Glass => {
+                self.tend()?;
+                self.watch(&self.ground()?)?;
+                let key = self.key;
+                let sized = SizeChangedEventHandler::new(move |_, _| {
+                    tend(key);
+                    Ok(())
+                });
+                self.sized.set(Some(self.what.cast::<FrameworkElement>()?.SizeChanged(&sized)?));
+            }
+            Kind::Tile => self.paint(white(0.075)?.cast()?)?,
+            Kind::Clear => self.paint(white(0.0)?.cast()?)?,
+            _ => {}
         }
         let (r, edge) = match self.kind {
             Kind::Glass => (ROUND, white(0.0)?.cast()?),
@@ -241,18 +251,16 @@ impl Piece {
         if let (Some(s), Ok(p)) = (self.spy.take(), self.ground()) {
             let _ = self.what.UnregisterPropertyChangedCallback(&p, s);
         }
+        if let (Some(s), Ok(f)) = (self.sized.take(), self.what.cast::<FrameworkElement>()) {
+            let _ = f.RemoveSizeChanged(s);
+        }
         let _ink = self.ink.try_borrow_mut().ok().and_then(|mut i| i.take());
-        let blur = self.blur.try_borrow_mut().ok().and_then(|mut b| b.take());
         let pane = self.pane.try_borrow_mut().ok().and_then(|mut p| p.take());
         if let Some(p) = pane {
             p.end();
         }
         let was = self.was.try_borrow_mut().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default();
         for (p, old) in was {
-            // Pendant ce temps, Windows a pu passer du sombre au clair : son flou à lui doit le savoir.
-            if let (Some(b), Some(a), Ok(true)) = (&blur, old.as_ref().and_then(|v| v.cast::<AcrylicBrush>().ok()), self.ground().map(|g| g == p)) {
-                let _ = b.hand_over(&a);
-            }
             let _ = match old {
                 Some(v) => self.what.SetValue(&p, &v),
                 None => self.what.ClearValue(&p),
@@ -346,8 +354,11 @@ fn white(a: f32) -> Result<SolidColorBrush> {
 struct Here {
     window: HWND,
     pieces: HashMap<u64, Rc<Piece>>,
+    /// Les flous de Windows réglés sur place. Plusieurs plaques peuvent se partager le même.
+    blurs: Vec<Blur>,
 }
-thread_local!(static HERE: RefCell<Here> = RefCell::default());
+// Jamais libéré à la fin du fil : à ce moment-là, l'affichage de Windows n'est déjà plus là pour reprendre ses objets.
+thread_local!(static HERE: RefCell<ManuallyDrop<Here>> = RefCell::default());
 
 #[implement(IVisualTreeServiceCallback2)]
 pub struct Watcher {
@@ -371,7 +382,7 @@ impl Watcher_Impl {
             return p.set(ON.load(Relaxed));
         }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), blur: RefCell::default(), spy: Cell::new(None), on: Cell::new(false) });
+        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), spy: Cell::new(None), sized: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(ON.load(Relaxed));
     }
@@ -437,10 +448,44 @@ fn window() -> HWND {
     });
     w
 }
+fn pieces() -> Vec<Rc<Piece>> {
+    HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().cloned().collect()).unwrap_or_default())
+}
+/// Windows vient de toucher à ce morceau.
+fn tend(key: u64) {
+    safely(|| {
+        let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
+        if let Some(p) = p {
+            let _ = p.tend();
+        }
+    });
+}
+/// Règle ce flou de Windows comme du verre, s'il ne l'est pas déjà. Ceux dont plus aucune plaque ne se sert redeviennent comme avant.
+fn adopt(b: AcrylicBrush) -> Result<()> {
+    if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.blurs.iter().any(|x| x.brush == b))) {
+        return Ok(());
+    }
+    let new = Blur::adopt(b.clone())?;
+    let mut used: Vec<AcrylicBrush> = pieces().iter().filter(|p| p.kind == Kind::Glass).filter_map(|p| p.what.GetValue(&p.ground().ok()?).ok()?.cast().ok()).collect();
+    used.push(b);
+    let old = HERE.with(|h| {
+        let Ok(mut h) = h.try_borrow_mut() else { return vec![] };
+        h.blurs.push(new);
+        let (keep, old) = std::mem::take(&mut h.blurs).into_iter().partition(|x| used.contains(&x.brush));
+        h.blurs = keep;
+        old
+    });
+    old.iter().for_each(Blur::give_back);
+    Ok(())
+}
 /// Habille tous les morceaux de ce fil, ou les rend à Windows.
 fn apply() {
-    let all: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().cloned().collect()).unwrap_or_default());
-    all.iter().for_each(|p| p.set(ON.load(Relaxed)));
+    let on = ON.load(Relaxed);
+    pieces().iter().for_each(|p| p.set(on));
+    if !on {
+        let old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.blurs)).unwrap_or_default());
+        old.iter().for_each(Blur::give_back);
+    }
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -469,7 +514,7 @@ fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             apply();
             crate::LEFT.store(true, Relaxed);
             crate::unlink();
-            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
+            let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| ManuallyDrop::into_inner(std::mem::take(&mut *h))).ok());
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         #[cfg(feature = "essai")]

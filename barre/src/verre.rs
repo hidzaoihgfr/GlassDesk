@@ -19,72 +19,83 @@ pub fn blur(tint: f64, plain: u8) -> Result<Brush> {
     b.cast()
 }
 
-/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire.
+/// Un flou de Windows, réglé comme du verre : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire. Ce que
+/// Windows y avait mis est retenu, pour le lui rendre.
 pub struct Blur {
     pub brush: AcrylicBrush,
     theirs: Arc<Mutex<Theirs>>,
+    spies: Vec<(DependencyProperty, i64)>,
 }
-/// Ce que Windows voulait y mettre : sa couleur et sa force, celle de secours, et la clarté. Il retouche ce flou en montrant une
-/// notification, ou en passant du sombre au clair.
+/// Ce que Windows y veut, quand ce n'est pas comme nous : sa couleur et sa force, celle de secours, et la clarté. Il y touche en
+/// passant du sombre au clair, par exemple.
 #[derive(Default)]
 struct Theirs {
     tint: Option<Color>,
     force: Option<f64>,
     plain: Option<Color>,
-    light: Option<f64>,
+    /// `Some(None)` : Windows n'avait rien choisi.
+    light: Option<Option<f64>>,
+}
+impl Theirs {
+    fn or(self, old: Theirs) -> Theirs {
+        Theirs { tint: self.tint.or(old.tint), force: self.force.or(old.force), plain: self.plain.or(old.plain), light: self.light.or(old.light) }
+    }
 }
 impl Blur {
-    /// `source` : ce qu'il floute.
-    pub fn new(source: AcrylicBackgroundSource) -> Result<Blur> {
-        let (brush, theirs) = (AcrylicBrush::new()?, Arc::<Mutex<Theirs>>::default());
-        brush.SetBackgroundSource(source)?;
-        hold(&brush)?;
+    pub fn adopt(brush: AcrylicBrush) -> Result<Blur> {
+        let theirs = Arc::new(Mutex::new(hold(&brush)?));
+        let mut b = Blur { brush, theirs, spies: vec![] };
         for p in [AcrylicBrush::TintColorProperty()?, AcrylicBrush::TintOpacityProperty()?, XamlCompositionBrushBase::FallbackColorProperty()?, AcrylicBrush::TintLuminosityOpacityProperty()?] {
-            let theirs = theirs.clone();
+            let theirs = b.theirs.clone();
             let back = DependencyPropertyChangedCallback::new(move |on, _| {
                 if let Some(Ok(b)) = on.as_ref().map(|o| o.cast::<AcrylicBrush>()) {
                     if let (Ok(new), Ok(mut t)) = (hold(&b), theirs.try_lock()) {
-                        *t = Theirs { tint: new.tint.or(t.tint), force: new.force.or(t.force), plain: new.plain.or(t.plain), light: new.light.or(t.light) };
+                        *t = new.or(std::mem::take(&mut *t));
                     }
                 }
                 Ok(())
             });
-            brush.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&p, &back)?;
+            let spy = b.brush.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&p, &back)?;
+            b.spies.push((p, spy));
         }
-        Ok(Blur { brush, theirs })
+        Ok(b)
     }
-    /// Windows a changé de flou : ce qu'il voulait mettre dans l'ancien ne compte plus.
-    pub fn forget(&self) {
-        if let Ok(mut t) = self.theirs.try_lock() {
-            *t = Theirs::default();
+    /// Redevient celui de Windows, avec ses dernières valeurs à lui.
+    pub fn give_back(&self) {
+        if let Ok(d) = self.brush.cast::<DependencyObject>() {
+            for (p, spy) in &self.spies {
+                let _ = d.UnregisterPropertyChangedCallback(p, *spy);
+            }
         }
-    }
-    /// Donne à ce flou de Windows ce que Windows voulait y mettre pendant que le nôtre prenait sa place.
-    pub fn hand_over(&self, to: &AcrylicBrush) -> Result<()> {
         let t = self.theirs.try_lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
-        t.tint.map_or(Ok(()), |c| to.SetTintColor(c))?;
-        t.force.map_or(Ok(()), |f| to.SetTintOpacity(f))?;
-        t.plain.map_or(Ok(()), |c| to.SetFallbackColor(c))?;
-        t.light.map_or(Ok(()), |l| set_light(to, l))
+        let _ = t.tint.map(|c| self.brush.SetTintColor(c));
+        let _ = t.force.map(|f| self.brush.SetTintOpacity(f));
+        let _ = t.plain.map(|c| self.brush.SetFallbackColor(c));
+        let _ = t.light.map(|l| set_light(&self.brush, l));
     }
 }
 fn light(b: &AcrylicBrush) -> Option<f64> {
     let v = b.cast::<DependencyObject>().and_then(|d| d.GetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?));
     v.and_then(|v| v.cast::<IPropertyValue>()).and_then(|v| v.GetDouble()).ok()
 }
-fn set_light(b: &AcrylicBrush, l: f64) -> Result<()> {
-    b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(l)?)
+fn set_light(b: &AcrylicBrush, l: Option<f64>) -> Result<()> {
+    let (d, p) = (b.cast::<DependencyObject>()?, AcrylicBrush::TintLuminosityOpacityProperty()?);
+    match l {
+        Some(l) => d.SetValue(&p, &PropertyValue::CreateDouble(l)?),
+        None => d.ClearValue(&p),
+    }
 }
-/// Ce flou redevient le nôtre. Renvoie ce qui avait changé.
+/// Ce flou devient du verre. Renvoie ce qui n'était pas comme nous.
 fn hold(b: &AcrylicBrush) -> Result<Theirs> {
-    // Assez sombre pour lire du blanc par-dessus un ciel clair.
-    const TINT: f64 = 0.55;
+    // La teinte de Windows décolore sans assombrir. C'est la clarté qui assombrit : assez pour lire du blanc par-dessus un ciel clair.
+    const TINT: f64 = 0.12;
+    const DARK: f64 = 0.55;
     let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
     let new = Theirs {
         tint: Some(b.TintColor()?).filter(|c| *c != black(255)),
         force: Some(b.TintOpacity()?).filter(|f| *f != TINT),
         plain: Some(b.FallbackColor()?).filter(|c| *c != black(236)),
-        light: light(b).filter(|l| *l != 0.0),
+        light: Some(light(b)).filter(|l| *l != Some(DARK)),
     };
     if new.tint.is_some() {
         b.SetTintColor(black(255))?;
@@ -95,9 +106,8 @@ fn hold(b: &AcrylicBrush) -> Result<Theirs> {
     if new.plain.is_some() {
         b.SetFallbackColor(black(236))?;
     }
-    // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
-    if light(b) != Some(0.0) {
-        set_light(b, 0.0)?;
+    if new.light.is_some() {
+        set_light(b, Some(DARK))?;
     }
     Ok(new)
 }

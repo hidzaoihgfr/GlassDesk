@@ -210,6 +210,9 @@ pub fn library() -> Result<std::path::PathBuf> {
     if LIBRARY.is_empty() {
         bail!("cette construction n'a pas la partie qui habille la barre");
     }
+    // La barre et les notifications la demandent au même moment : une seule l'écrit, l'autre attend qu'elle soit entière.
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
     let d = crate::config::store();
     let name = format!("barre-{}.dll", &hex::encode(Sha256::digest(LIBRARY))[..10]);
     let to = d.join(&name);

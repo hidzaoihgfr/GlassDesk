@@ -410,7 +410,7 @@ fn next(library: &Path) -> Result<()> {
     pause(1500);
     check(t.is_some(), &format!("la suivante est en place en {t:?}"));
     photo("31-suivante");
-    Ok(())
+    rapide::next(library)
 }
 
 /// Les Windows récents rangent la droite de la barre parmi les applications. `library` la déplace ainsi avant de l'habiller.

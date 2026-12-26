@@ -21,7 +21,10 @@ pub fn is_here() -> bool {
 
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire. Le même est écrit dans
 /// `src/win/panneaux.rs`.
+#[cfg(not(feature = "suivante"))]
 const CLASS: PCWSTR = w!("GlassDeskPanneaux2");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskPanneaux3");
 /// Ce qui est allumé, puis de quoi surveiller GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Ce GlassDesk vient de se fermer.
@@ -513,8 +516,15 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
 
 /// Le premier réglage, reçu au chargement : ce qui est allumé, et de quoi surveiller GlassDesk.
 pub fn begin(first: &[isize]) {
+    let owner = first.get(1).copied().unwrap_or(0);
+    // Une demande restée en attente, d'un GlassDesk déjà parti : elle ne dit plus rien, un autre a pu le remplacer.
+    if owner != 0 && unsafe { WaitForSingleObject(HANDLE(owner as *mut _), 0) } == WAIT_OBJECT_0 {
+        WATCHED.store(true, SeqCst);
+        let _ = unsafe { CloseHandle(HANDLE(owner as *mut _)) };
+        return;
+    }
     ON.store(first.first().map_or(0, |o| *o as u8), Relaxed);
-    watch(first.get(1).copied().unwrap_or(0));
+    watch(owner);
 }
 /// Tous les fils d'affichage l'apprennent, chacun par sa fenêtre.
 fn tell_all(msg: u32, w: usize, l: isize) {

@@ -3,7 +3,7 @@ use super::menu::*;
 use super::musique::Fake;
 use super::panneaux::{ask, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
 use super::*;
-use crate::win::panneaux::{host, QUICK};
+use crate::win::panneaux::{self, host, QUICK};
 use windows::core::Interface;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
@@ -207,6 +207,43 @@ pub fn two() {
     let r = piece("ControlCenterRegion").map(|p| rim(&i, p.0.left - x, p.0.top - y));
     check(inside() && r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : le son et le Wi-Fi en verre, en {t:?}, liseré {r:.0?}"));
     close();
+}
+
+/// La version d'après prend la place ici aussi, même quand plusieurs GlassDesk ont frappé avant la première ouverture : Windows a gardé
+/// chaque demande.
+pub fn next(library: &Path) -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    ready();
+    let (theirs, _, _) = look("32-son-et-wifi-de-windows");
+    close();
+    let first = host(QUICK.file);
+    kill(&["ShellHost.exe"]);
+    until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
+    pause(1500);
+    for _ in 0..2 {
+        let desk = Desk::start(settings(Look::Island, true));
+        pause(2500);
+        desk.close();
+        pause(500);
+    }
+    let pid = host(QUICK.file).context("ShellHost")?;
+    let (a, _, _) = look("33-deux-demandes");
+    close();
+    let came = inside();
+    panneaux::give_way(pid);
+    let t = until(5, || !inside());
+    pause(900);
+    let (b, _, _) = look("34-partie");
+    close();
+    check(came && shines(a, theirs) && t.is_some() && !shines(b, theirs), &format!("son et Wi-Fi : entrée ({a:.0}), la bibliothèque part en {t:?}, celui de Windows revient ({b:.0}, avant {theirs:.0})"));
+    panneaux::share(library)?;
+    let ok = barre::attach(pid, library, "2,0")?;
+    let t = until(5, || panneaux::is_next_loaded(pid));
+    pause(500);
+    let (c, _, _) = look("35-la-suivante");
+    close();
+    check(ok && shines(c, theirs) && host(QUICK.file) == Some(pid), &format!("la version d'après y prend la place en {t:?}, liseré {c:.0}"));
+    Ok(())
 }
 
 fn rescue() -> Result<()> {

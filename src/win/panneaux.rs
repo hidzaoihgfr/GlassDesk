@@ -36,11 +36,13 @@ pub struct Host {
     name: &'static str,
     /// Ce qui doit y être en verre : 1 pour les notifications et le panneau de l'heure, 2 pour celui du son et du Wi-Fi.
     wants: fn(&Config) -> u8,
+    /// Combien de fois de suite il peut ne pas répondre. Ensuite, GlassDesk attend qu'il montre quelque chose.
+    patience: u32,
 }
 /// Il dort presque toujours. Avant la version 24H2 de Windows 11, il dessine aussi le son et le Wi-Fi.
-pub static TOASTS: Host = Host { file: "ShellExperienceHost.exe", windows: "Windows.UI.Core.CoreWindow", name: "notifications", wants: |c| if c.toasts || older() { c.toasts as u8 | (c.quick as u8) << 1 } else { 0 } };
+pub static TOASTS: Host = Host { file: "ShellExperienceHost.exe", windows: "Windows.UI.Core.CoreWindow", name: "notifications", wants: |c| if c.toasts || older() { c.toasts as u8 | (c.quick as u8) << 1 } else { 0 }, patience: 1 };
 /// Celui-ci est toujours éveillé, mais ne prépare son panneau qu'à la première ouverture.
-pub static QUICK: Host = Host { file: "ShellHost.exe", windows: "ControlCenterWindow", name: "son et Wi-Fi", wants: |c| (c.quick as u8) << 1 };
+pub static QUICK: Host = Host { file: "ShellHost.exe", windows: "ControlCenterWindow", name: "son et Wi-Fi", wants: |c| (c.quick as u8) << 1, patience: 15 };
 
 /// Un Windows 11 d'avant la version 24H2 ?
 fn older() -> bool {
@@ -102,6 +104,17 @@ pub fn share(path: &Path) -> Result<()> {
     }
 }
 
+/// Demande à la bibliothèque de quitter ce programme, comme le fera la version d'après.
+#[cfg(feature = "essai")]
+pub fn give_way(pid: u32) {
+    for d in doors(CLASS, pid) {
+        let _ = unsafe { PostMessageW(Some(HWND(d as *mut _)), LEAVE, WPARAM(0), LPARAM(0)) };
+    }
+}
+#[cfg(feature = "essai")]
+pub fn is_next_loaded(pid: u32) -> bool {
+    !doors(w!("GlassDeskPanneaux3"), pid).is_empty()
+}
 /// Là où ce programme reçoit nos réglages. Vide : cette version de la bibliothèque n'y est pas.
 fn doors(class: PCWSTR, pid: u32) -> Vec<isize> {
     let (mut v, mut seen, mut last) = (vec![], 0, None);
@@ -168,10 +181,10 @@ struct Tried {
     pid: u32,
     times: u32,
     leash: isize,
-    /// La bibliothèque vient d'entrer, et va s'annoncer.
+    /// La demande d'entrée a été acceptée. La bibliothèque va s'annoncer.
     inside: Option<Instant>,
-    /// La dernière fois, il n'a pas répondu.
-    deaf: bool,
+    /// Combien de fois de suite il n'a pas répondu.
+    deaf: u32,
     /// Combien de fois la bibliothèque d'avant a été priée de partir.
     asked: u32,
     /// La dernière chose dite, et à qui.
@@ -203,19 +216,26 @@ impl Tried {
             if on == 0 || self.times >= 3 {
                 return CALM;
             }
-            if self.inside.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-                return Duration::from_millis(100);
+            if let Some(t) = self.inside {
+                // Demandée à l'instant, ou gardée par Windows jusqu'à ce réveil : elle va s'annoncer.
+                if SINCE.get().map_or(t, |s| s.max(t)).elapsed() < Duration::from_secs(3) {
+                    return Duration::from_millis(100);
+                }
+                // Tant que ce programme n'a rien montré, Windows garde la demande : une de plus n'avancerait à rien.
+                if !fresh {
+                    return CALM;
+                }
             }
-            // Il a déjà fait la sourde oreille, trois secondes durant, et ne s'est pas réveillé depuis : le lui redemander ferait seulement
+            // Il a déjà fait la sourde oreille, deux secondes durant, et ne s'est pas réveillé depuis : le lui redemander ferait seulement
             // manquer son réveil.
-            if self.deaf && !fresh {
+            if self.deaf >= who.patience && !fresh {
                 return CALM;
             }
             if self.leash == 0 {
                 self.leash = leash(pid);
             }
             let r = barre::library().and_then(|l| share(&l).and_then(|_| barre::attach(pid, &l, &format!("{on},{}", self.leash))));
-            self.deaf = matches!(r, Ok(false));
+            self.deaf = if matches!(r, Ok(false)) { self.deaf + 1 } else { 0 };
             return match r {
                 Ok(false) => soon,
                 Ok(true) => {

@@ -18,12 +18,37 @@ pub fn blur(tint: f64, plain: u8) -> Result<Brush> {
     b.cast()
 }
 
-/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire.
-pub fn deep_blur() -> Result<Brush> {
-    let b = blur(0.34, 236)?;
-    // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
-    b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(0.0)?)?;
-    Ok(b)
+/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire. `source` : ce
+/// qu'il floute. Windows retouche parfois ce flou au moment de s'en servir : il redevient aussitôt le nôtre.
+pub fn deep_blur(source: AcrylicBackgroundSource) -> Result<Brush> {
+    fn hold(b: &AcrylicBrush) -> Result<()> {
+        const TINT: f64 = 0.34;
+        let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
+        if b.TintColor()? != black(255) {
+            b.SetTintColor(black(255))?;
+        }
+        if b.TintOpacity()? != TINT {
+            b.SetTintOpacity(TINT)?;
+        }
+        if b.FallbackColor()? != black(236) {
+            b.SetFallbackColor(black(236))?;
+        }
+        // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
+        b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(0.0)?)
+    }
+    let b = AcrylicBrush::new()?;
+    b.SetBackgroundSource(source)?;
+    hold(&b)?;
+    for p in [AcrylicBrush::TintColorProperty()?, AcrylicBrush::TintOpacityProperty()?, XamlCompositionBrushBase::FallbackColorProperty()?] {
+        let back = DependencyPropertyChangedCallback::new(|on, _| {
+            if let Some(Ok(b)) = on.as_ref().map(|o| o.cast::<AcrylicBrush>()) {
+                let _ = hold(&b);
+            }
+            Ok(())
+        });
+        b.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&p, &back)?;
+    }
+    b.cast()
 }
 /// Un liseré qui prend la lumière en haut à gauche, et la rend un peu en bas à droite. `force` : de 0 à 1.
 pub fn rim(force: f32) -> Result<Brush> {

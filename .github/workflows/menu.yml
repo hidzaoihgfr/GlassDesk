@@ -17,8 +17,10 @@ jobs:
         include:
           - { nom: arm-verre, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
           - { nom: arm-eveil, os: windows-11-arm, partie: eveil, effets: oui }
+          - { nom: arm-secours, os: windows-11-arm, partie: secours, effets: oui }
           - { nom: x64-verre, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
           - { nom: x64-eveil, os: windows-latest, partie: eveil, effets: oui }
+          - { nom: x64-secours, os: windows-latest, partie: secours, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

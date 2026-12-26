@@ -53,6 +53,8 @@ enum Kind {
     Clear,
     /// Un bouton : ses coins et son liseré, comme le reste. Ses couleurs quand on le survole restent celles de Windows.
     Button,
+    /// Le calendrier : le jour d'aujourd'hui en blanc, au lieu de la couleur choisie dans Windows.
+    Days,
     /// Ce qui entoure une notification qui arrive, ses textes compris : toujours sombre, même si Windows est en clair.
     Dark,
 }
@@ -64,6 +66,8 @@ fn kind(name: &BSTR) -> Option<Kind> {
         Some(Kind::Glass)
     } else if is("ItemOpaquePlating") {
         Some(Kind::Tile)
+    } else if is("CalendarControl") {
+        Some(Kind::Days)
     } else if any(&["RevealGrid", "RevealGrid2"]) {
         Some(Kind::Dark)
     } else if any(&["VerbButton", "ClearAll", "DoNotDisturbButton", "SeeMoreLessButton", "ExpandCollapseButton", "DecreaseTimeButton", "IncreaseTimeButton", "StartButton", "StopButton"]) {
@@ -98,6 +102,11 @@ impl Piece {
         } else {
             Control::BackgroundProperty()
         }
+    }
+    /// Ce que floute le verre de Windows à cet endroit : le nôtre doit flouter la même chose, sinon il resterait opaque.
+    fn source(&self) -> AcrylicBackgroundSource {
+        let theirs = self.ground().and_then(|p| self.what.GetValue(&p)).and_then(|v| v.cast::<AcrylicBrush>());
+        theirs.and_then(|a| a.BackgroundSource()).unwrap_or(AcrylicBackgroundSource::Backdrop)
     }
     /// Pose ce fond, et guette : Windows remet parfois le sien, au moment de montrer une notification.
     fn paint(&self, ink: Brush) -> Result<()> {
@@ -157,9 +166,21 @@ impl Piece {
         if self.kind == Kind::Dark {
             return Ok(());
         }
+        if self.kind == Kind::Days {
+            type C = CalendarView;
+            let ring = [C::SelectedBorderBrushProperty()?, C::SelectedHoverBorderBrushProperty()?, C::SelectedPressedBorderBrushProperty()?];
+            let round = [(C::TodayBackgroundProperty()?, 0.92), (C::TodayHoverBackgroundProperty()?, 1.0), (C::TodayPressedBackgroundProperty()?, 0.75)];
+            for (p, a) in round.into_iter().chain(ring.map(|p| (p, 0.6))) {
+                self.keep(p.clone())?;
+                self.what.SetValue(&p, &white(a)?)?;
+            }
+            let p = C::TodayForegroundProperty()?;
+            self.keep(p.clone())?;
+            return self.what.SetValue(&p, &SolidColorBrush::CreateInstanceWithColor(Color { A: 255, R: 12, G: 12, B: 12 })?);
+        }
         if self.kind != Kind::Button {
             self.paint(match self.kind {
-                Kind::Glass => deep_blur()?,
+                Kind::Glass => deep_blur(self.source())?,
                 Kind::Tile => white(0.075)?.cast()?,
                 _ => white(0.0)?.cast()?,
             })?;
@@ -453,6 +474,16 @@ fn dump() {
         }
     }
     let mut t = format!("=== fil {:?}, {} racines\r\n", std::thread::current().id(), tops.len());
+    // Ce que Windows avait mis.
+    for p in HERE.with(|h| h.borrow().pieces.values().cloned().collect::<Vec<_>>()) {
+        let name = p.what.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default();
+        for (q, old) in p.was.borrow().iter() {
+            if let Some(b) = old.as_ref().and_then(|o| o.cast::<Brush>().ok()) {
+                let which = if p.ground().is_ok_and(|g| g == *q) { "fond" } else { "autre" };
+                t += &format!("avant {name} {which} {}\r\n", paint(Ok(b)));
+            }
+        }
+    }
     for d in &tops {
         if let Ok(u) = d.cast::<UIElement>() {
             tree(d, &u, 0, &mut t);

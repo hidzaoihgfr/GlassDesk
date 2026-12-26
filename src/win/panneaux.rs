@@ -104,8 +104,8 @@ thread_local! {
     /// La dernière fois.
     static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
-/// Une fenêtre se montre. Ce programme dort presque toujours, et personne ne peut y entrer pendant ce temps : c'est à son réveil,
-/// quand il va montrer une notification ou le panneau, que GlassDesk l'habille.
+/// Une fenêtre se prépare, passe devant ou se montre. Ce programme dort presque toujours, et personne ne peut y entrer pendant ce
+/// temps : c'est à son réveil, juste avant qu'il montre une notification ou le panneau, que GlassDesk l'habille.
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
     if object == OBJID_WINDOW.0 && is_theirs(h) {
         WOKEN.set(true);
@@ -226,7 +226,9 @@ impl Keeper {
             // De quoi recevoir des messages, avant que quiconque en envoie.
             let _ = unsafe { PeekMessageW(&mut MSG::default(), None, WM_USER, WM_USER, PM_NOREMOVE) };
             let _ = name.send(unsafe { GetCurrentThreadId() });
-            let hook = unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+            // Rares, et les premiers à annoncer un réveil.
+            let hooks = [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)]
+                .map(|(a, b)| unsafe { SetWinEventHook(a, b, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) });
             let mut t = Tried::default();
             loop {
                 let on = shared.config.lock().toasts;
@@ -234,7 +236,9 @@ impl Keeper {
                     break;
                 }
             }
-            let _ = unsafe { UnhookWinEvent(hook) };
+            for h in hooks {
+                let _ = unsafe { UnhookWinEvent(h) };
+            }
             if !doors().is_empty() {
                 t.step(false);
             }

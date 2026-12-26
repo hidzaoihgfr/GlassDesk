@@ -977,6 +977,13 @@ impl<'a> App<'a> {
                 self.starts = system::starts();
             }
         }
+        let mut rest = self.shared.config.lock().rest;
+        if switch(ui, &mut rest, "Écran de veille automatique", "Après 5 minutes sans toucher au PC. Jamais pendant un jeu ni une vidéo") {
+            let mut c = self.shared.config.lock();
+            c.rest = rest;
+            c.save();
+        }
+        ui.label(soft("L'écran de veille se lance aussi depuis le menu Démarrer, à côté du bouton pour éteindre."));
         ui.label(soft("Le fond s'arrête tout seul pendant un jeu, ou quand vos fenêtres le cachent."));
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.horizontal(|ui| {

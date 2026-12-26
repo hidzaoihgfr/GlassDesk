@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 0.6.0 | 2026-12-26
+- Un écran de veille en verre : l'heure en grand, en gouttes de verre, et la date, sur un fond noir et blanc qui bouge doucement.
+- Un nouveau bouton le lance, dans le menu Démarrer, à côté de ceux pour éteindre.
+- Il couvre tous vos écrans, s'en va en douceur au moindre geste, et laisse l'écran s'éteindre comme d'habitude.
+- Dans les réglages, il peut aussi se lancer tout seul après 5 minutes.
+
 ## 0.5.1 | 2026-12-26
 - Le menu Démarrer en verre s'ouvre aussi par-dessus les jeux et les vidéos en plein écran, avec la barre des tâches.
 - Vous préférez que rien ne soit touché pendant un jeu ? Éteignez « Aussi par-dessus les jeux », dans les options de la barre.

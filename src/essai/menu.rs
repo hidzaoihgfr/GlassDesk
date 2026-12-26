@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW,
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{AppVisibility, IAppVisibility};
 
-fn soon(ms: u64, mut ok: impl FnMut() -> bool) -> Option<u128> {
+pub(super) fn soon(ms: u64, mut ok: impl FnMut() -> bool) -> Option<u128> {
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(ms) {
         if ok() {
@@ -21,7 +21,7 @@ fn soon(ms: u64, mut ok: impl FnMut() -> bool) -> Option<u128> {
     }
     None
 }
-fn info(t: &str) {
+pub(super) fn info(t: &str) {
     println!("        {t}");
 }
 
@@ -36,7 +36,7 @@ fn program(pid: u32) -> String {
         if ok { win::text(&b[..n as usize]).rsplit('\\').next().unwrap_or("?").to_string() } else { "?".into() }
     }
 }
-fn describe(h: HWND) -> String {
+pub(super) fn describe(h: HWND) -> String {
     if h.is_invalid() {
         return "rien".into();
     }
@@ -48,11 +48,11 @@ fn describe(h: HWND) -> String {
     }
     format!("{} / {} / {}", program(pid), win::text(&c), win::text(&t))
 }
-fn front() -> HWND {
+pub(super) fn front() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 /// Les fenêtres vraiment affichées.
-fn shown() -> Vec<String> {
+pub(super) fn shown() -> Vec<String> {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
         let mut hidden = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4);
@@ -68,36 +68,37 @@ fn shown() -> Vec<String> {
     v.into_iter().map(describe).collect()
 }
 /// Le menu de Windows est-il ouvert ?
-fn theirs() -> bool {
+pub(super) fn theirs() -> bool {
     let says = unsafe { CoCreateInstance::<_, IAppVisibility>(&AppVisibility, None, CLSCTX_ALL).and_then(|a| a.IsLauncherVisible()) }.is_ok_and(|b| b.as_bool());
     says || shown().iter().any(|s| s.starts_with("StartMenuExperienceHost.exe") || s.starts_with("SearchHost.exe"))
 }
-fn window() -> HWND {
+pub(super) fn window() -> HWND {
     unsafe { FindWindowW(w!("GlassDeskMenu"), None) }.unwrap_or_default()
 }
 /// Le nôtre est-il affiché, et devant ?
-fn ours() -> bool {
+pub(super) fn ours() -> bool {
     let h = window();
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(h, &mut r);
-        !h.is_invalid() && IsWindowVisible(h).as_bool() && r.left > -30000 && front() == h
+        // Toute petite, elle n'est pas encore à sa place.
+        !h.is_invalid() && IsWindowVisible(h).as_bool() && r.right - r.left > 100 && front() == h
     }
 }
 fn state() -> String {
     SEEN.lock().0.clone()
 }
 /// Attend que le menu en soit là. Ces machines n'affichent que quelques images par seconde.
-fn is(what: &str) -> bool {
+pub(super) fn is(what: &str) -> bool {
     soon(3500, || state().contains(what)).is_some()
 }
 /// Le temps que l'écran montre la dernière image, puis une photo.
-fn picture(name: &str) {
+pub(super) fn picture(name: &str) {
     pause(520);
     photo(name);
 }
 /// Le milieu du bouton Démarrer, là où il est en ce moment.
-fn start_button() -> Option<(i32, i32)> {
+pub(super) fn start_button() -> Option<(i32, i32)> {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::*;
     unsafe {
@@ -111,7 +112,7 @@ fn start_button() -> Option<(i32, i32)> {
 
 // ---------------- Les gestes ----------------
 
-fn send(i: INPUT) {
+pub(super) fn send(i: INPUT) {
     unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
 }
 fn key(vk: VIRTUAL_KEY, up: bool) {
@@ -123,7 +124,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) {
     send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: f, ..Default::default() } } });
 }
 /// « win », « win+maj+s », « esc »…
-fn keys(s: &str) {
+pub(super) fn keys(s: &str) {
     let all: Vec<VIRTUAL_KEY> = s.split('+').map(|k| match k {
         "win" => VK_LWIN,
         "maj" => VK_SHIFT,
@@ -145,7 +146,7 @@ fn keys(s: &str) {
         pause(18);
     });
 }
-fn write(t: &str) {
+pub(super) fn write(t: &str) {
     for c in t.bytes() {
         let k = if c == b' ' { VK_SPACE } else { VIRTUAL_KEY(c.to_ascii_uppercase() as u16) };
         key(k, false);
@@ -154,22 +155,22 @@ fn write(t: &str) {
         pause(9);
     }
 }
-fn mouse_to(x: i32, y: i32) {
+pub(super) fn mouse_to(x: i32, y: i32) {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let to = |v: i32, m: i32| (v * 65536 + 32768) / m;
     send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: to(x, w), dy: to(y, h), dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ..Default::default() } } });
 }
-fn button(f: MOUSE_EVENT_FLAGS, data: i32) {
+pub(super) fn button(f: MOUSE_EVENT_FLAGS, data: i32) {
     send(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, mouseData: data as u32, ..Default::default() } } });
 }
-fn go(x: i32, y: i32) {
+pub(super) fn go(x: i32, y: i32) {
     for k in [18, 7, 2, 0] {
         mouse_to(x + k, y);
         pause(20);
     }
     pause(110);
 }
-fn click(x: i32, y: i32, right: bool) {
+pub(super) fn click(x: i32, y: i32, right: bool) {
     go(x, y);
     button(if right { MOUSEEVENTF_RIGHTDOWN } else { MOUSEEVENTF_LEFTDOWN }, 0);
     pause(50);
@@ -177,7 +178,7 @@ fn click(x: i32, y: i32, right: bool) {
     pause(60);
 }
 /// Un endroit du panneau, en points, tel qu'il est à l'écran.
-fn at(x: f32, y: f32) -> (i32, i32) {
+pub(super) fn at(x: f32, y: f32) -> (i32, i32) {
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(window(), &mut r);
@@ -187,7 +188,7 @@ fn at(x: f32, y: f32) -> (i32, i32) {
     let top = r.bottom as f32 - (GAP + SIZE.y) * k;
     (r.left + ((AROUND + x) * k) as i32, (top + y * k) as i32)
 }
-fn press(x: f32, y: f32, right: bool) {
+pub(super) fn press(x: f32, y: f32, right: bool) {
     let (x, y) = at(x, y);
     click(x, y, right);
 }
@@ -197,7 +198,7 @@ fn pin(i: usize) -> (f32, f32) {
 }
 
 /// Ferme ce qui traîne : le menu de Windows, puis le nôtre.
-fn tidy() {
+pub(super) fn tidy() {
     for _ in 0..3 {
         if !theirs() && !ours() {
             break;
@@ -206,11 +207,11 @@ fn tidy() {
         pause(420);
     }
 }
-fn open() -> bool {
+pub(super) fn open() -> bool {
     keys("win");
     soon(1500, ours).is_some() && is("montré=100")
 }
-fn kill(names: &[&str]) {
+pub(super) fn kill(names: &[&str]) {
     let mut c = std::process::Command::new("taskkill");
     for n in names {
         c.args(["/F", "/IM", n]);
@@ -218,7 +219,7 @@ fn kill(names: &[&str]) {
     let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
-fn settings(look: Look, menu: bool) -> Arc<Shared> {
+pub(super) fn settings(look: Look, menu: bool) -> Arc<Shared> {
     let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
     let mut c = shared.config.lock();
     (c.look, c.menu) = (look, menu);
@@ -410,7 +411,7 @@ fn full() -> isize {
     fake(WS_EX_TOPMOST, WS_POPUP, w, h)
 }
 /// Une fenêtre ordinaire, qui ne couvre pas la barre.
-fn plain_window() -> isize {
+pub(super) fn plain_window() -> isize {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let r = fake(WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW, w - 40, h - 90);
     pause(600);
@@ -438,14 +439,14 @@ fn fake(ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, w: i32, h: i32) -> isize {
 }
 
 /// Un jeu : il dessine sans arrêt avec la carte graphique, sans bord, enferme et cache la souris, et la relâche quand il perd la main.
-struct Game {
+pub(super) struct Game {
     window: isize,
     /// Les images montrées, les touches et les clics reçus, et s'il est devant.
     images: Arc<AtomicU32>,
     heard: Arc<parking_lot::Mutex<Vec<String>>>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub(super) enum Kind {
     /// Sans bord, comme Roblox et la plupart des jeux d'aujourd'hui.
     Borderless,
     /// Pareil, et toujours au-dessus des autres fenêtres.
@@ -454,12 +455,12 @@ enum Kind {
     Exclusive,
 }
 impl Game {
-    fn start(kind: Kind) -> Result<Game> {
+    pub fn start(kind: Kind) -> Result<Game> {
         let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         Game::on(kind, [0, 0, w, h])
     }
     /// Sur un autre écran.
-    fn on(kind: Kind, [x, y, w, h]: [i32; 4]) -> Result<Game> {
+    pub fn on(kind: Kind, [x, y, w, h]: [i32; 4]) -> Result<Game> {
         use windows::Win32::Graphics::Direct3D::*;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::{Common::*, *};
@@ -558,15 +559,15 @@ impl Game {
         }
         Ok(Game { window, images, heard })
     }
-    fn is_front(&self) -> bool {
+    pub fn is_front(&self) -> bool {
         front().0 as isize == self.window
     }
     /// Ce qu'il a reçu depuis la dernière fois.
-    fn news(&self) -> Vec<String> {
+    pub fn news(&self) -> Vec<String> {
         std::mem::take(&mut *self.heard.lock())
     }
     /// La même chose, une fois ceci arrivé. Ces machines sont lentes.
-    fn news_with(&self, what: &str) -> Vec<String> {
+    pub fn news_with(&self, what: &str) -> Vec<String> {
         soon(1500, || self.heard.lock().iter().any(|t| t == what));
         pause(150);
         self.news()
@@ -584,7 +585,7 @@ impl Drop for Game {
     }
 }
 /// La barre des tâches se voit-elle, au bas de l'écran ?
-fn bar_is_seen() -> bool {
+pub(super) fn bar_is_seen() -> bool {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let at = unsafe { GetAncestor(WindowFromPoint(POINT { x: w - 200, y: h - 20 }), GA_ROOT) };
     describe(at).contains("Shell_TrayWnd")
@@ -790,7 +791,7 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     check(g.is_front() && low.is_some(), &format!("GlassDesk fermé à ce moment-là, la barre repart aussi en {low:?} ms"));
     Ok(())
 }
-fn finish(h: isize) {
+pub(super) fn finish(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
@@ -1074,11 +1075,11 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     open();
     picture("68-musique-et-meteo");
     // Les boutons sont juste à gauche du trait, lui-même à gauche de l'arrêt.
-    let end = 640.0 - 37.0 - if stock().sleep { 84.0 } else { 42.0 } - 32.0;
+    let (off, tracks) = crate::menu::buttons(stock().sleep);
     let y = 566.0 - 36.0;
-    press(end - 27.0 - 31.0, y, false);
+    press(tracks[1].x, y, false);
     f.got("pause");
-    press(end - 27.0, y, false);
+    press(tracks[2].x, y, false);
     f.got("suivant");
     let t = until(4, || stock().song.as_ref().is_some_and(|s| !s.playing));
     check(ours() && t.is_some(), "en pause, et le menu reste ouvert");
@@ -1096,13 +1097,13 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
 
     println!("--- éteindre et redémarrer");
     open();
-    press(640.0 - 37.0, y, false);
+    press(off[0].x, y, false);
     let asked = is("question=Some(Off)");
     picture("70-eteindre");
     // « Annuler », puis on recommence et on confirme.
     press(640.0 - 306.0 + 78.0, 566.0 - 72.0 - 12.0 - 34.0, false);
     check(asked && is("question=None") && ours(), "éteindre demande confirmation, et « Annuler » ne fait rien");
-    press(640.0 - 37.0 - 42.0, y, false);
+    press(off[1].x, y, false);
     let asked = is("question=Some(Restart)");
     press(640.0 - 306.0 + 206.0, 566.0 - 72.0 - 12.0 - 34.0, false);
     let t = soon(3000, || !ours());

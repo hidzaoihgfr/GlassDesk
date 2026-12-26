@@ -1,7 +1,7 @@
 //! Le menu Démarrer en verre, côté Windows : sa fenêtre, toujours prête, ce qui la remplit, et ce qu'il fait.
 //! Une seule règle : tout ce que Windows dit à la fenêtre est noté, puis lu l'un après l'autre par le même fil.
 use super::peintre::Canvas;
-use super::{applis, arret, dessus, reseau, touche, veille, zone};
+use super::{applis, arret, dessus, economiseur, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
 use crate::menu::temps::Now;
@@ -322,7 +322,7 @@ impl Camera {
     }
 }
 
-fn moment() -> Now {
+pub(super) fn moment() -> Now {
     let t = unsafe { GetLocalTime() };
     Now { year: t.wYear as i32, month: t.wMonth as u32, day: t.wDay as u32, weekday: t.wDayOfWeek as u32, hour: t.wHour as u32, minute: t.wMinute as u32, unix: unix() }
 }
@@ -339,7 +339,7 @@ fn try_front(h: HWND) -> bool {
 }
 /// Passe devant toutes les autres fenêtres, et reçoit les touches. Windows s'en méfie : chaque essai insiste un peu plus.
 /// `key` : la touche Windows vient d'être pressée. `game` : un jeu est devant. Renvoie l'essai qui a marché, ou zéro.
-fn front(h: HWND, key: bool, game: bool) -> usize {
+pub(super) fn front(h: HWND, key: bool, game: bool) -> usize {
     // Un mouvement de souris nul suffit presque toujours.
     unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
     if try_front(h) {
@@ -363,16 +363,22 @@ fn front(h: HWND, key: bool, game: bool) -> usize {
     if game {
         return 0;
     }
-    // En dernier, comme si les deux fenêtres n'avaient qu'un seul clavier.
+    if front_quietly(h) { 4 } else { 0 }
+}
+/// Passe devant sans rien presser, comme si les deux fenêtres n'avaient qu'un seul clavier.
+pub(super) fn front_quietly(h: HWND) -> bool {
     unsafe {
+        if try_front(h) {
+            return true;
+        }
         let there = GetForegroundWindow();
         let (mine, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(there, None));
         if other == 0 || other == mine || IsHungAppWindow(there).as_bool() || !AttachThreadInput(mine, other, true).as_bool() {
-            return 0;
+            return false;
         }
         let ok = try_front(h);
         let _ = AttachThreadInput(mine, other, false);
-        if ok { 4 } else { 0 }
+        ok
     }
 }
 /// Les fenêtres de Windows lui-même : on ne leur rend pas la main, on la laisse à la suivante.
@@ -876,6 +882,10 @@ impl Face {
                 if n == 4 {
                     self.close(false, true);
                 }
+            }
+            Act::Rest => {
+                self.close(true, false);
+                economiseur::start(false);
             }
             Act::Power(p) => {
                 self.close(true, false);

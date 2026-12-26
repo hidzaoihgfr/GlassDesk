@@ -6,6 +6,7 @@ pub mod bureau;
 pub mod carte;
 pub mod depot;
 pub mod dessus;
+pub mod economiseur;
 pub mod ecrans;
 pub mod fenetres;
 pub mod fond;

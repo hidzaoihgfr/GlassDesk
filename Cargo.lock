@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "glassdesk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -789,6 +789,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "skrifa",
  "windows",
  "windows-core",
  "winit",

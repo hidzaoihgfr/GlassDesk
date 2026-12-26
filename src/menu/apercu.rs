@@ -102,6 +102,7 @@ impl eframe::App for Preview {
                 }
             }
             "meteo" if f == 2 => add(Event::PointerMoved(at(190.0, 530.0))),
+            "repos" if f == 2 => add(Event::PointerMoved(at(491.0, 530.0))),
             "roule" if f == 2 || f > 3 && f < 8 => add(if f == 2 { Event::PointerMoved(at(300.0, 300.0)) } else { Event::MouseWheel { unit: egui::MouseWheelUnit::Line, source: egui::MouseWheelSource::Wheel, delta: vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE } }),
             "long" if f == 2 => add(Event::PointerMoved(at(470.0, 160.0))),
             "" | "clair" | "plein" | "plein2" | "sans-musique" | "sans-ville" | "ciels" if f == 2 => add(Event::PointerMoved(at(284.0, 252.0))),

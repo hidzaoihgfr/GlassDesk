@@ -3,6 +3,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod app;
+mod chiffres;
 mod config;
 #[cfg(all(windows, feature = "essai"))]
 mod essai;

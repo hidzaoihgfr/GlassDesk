@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, depot, ecrans, fond, menu, musique, touche, veille, wide};
+    use crate::win::{barre, depot, economiseur, ecrans, fond, menu, musique, touche, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -38,6 +38,7 @@ mod real {
             let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), held: AtomicBool::new(false), shared };
             d.show();
             d.serve();
+            economiseur::watch(d.shared.clone());
             Arc::new(d)
         }
         /// Montre les fonds choisis dans les réglages.
@@ -69,6 +70,7 @@ mod real {
         }
         /// Rend le bureau à Windows, comme il était.
         pub fn close(&self) {
+            economiseur::stop();
             drop(self.start.lock().take());
             drop(self.music.lock().take());
             drop(self.bar.lock().take());

@@ -29,7 +29,9 @@ jobs:
       - name: Outils vidéo de Windows
         if: startsWith(matrix.nom, 'x64')
         shell: pwsh
-        run: Install-WindowsFeature Server-Media-Foundation | Out-Null
+        run: |
+          'Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded | Out-File "$PSScriptRoot\video.txt"; New-Item "$PSScriptRoot\video.fini"' | Set-Content "$env:RUNNER_TEMP\video.ps1"
+          Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -File `"$env:RUNNER_TEMP\video.ps1`"" -WindowStyle Hidden
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -43,6 +45,11 @@ jobs:
           Copy-Item target\release\barre.dll barre\barre.dll
           cargo build --release --features essai
           if ($LASTEXITCODE) { exit 1 }
+      - name: Outils vidéo prêts
+        if: startsWith(matrix.nom, 'x64')
+        timeout-minutes: 8
+        shell: pwsh
+        run: while (-not (Test-Path "$env:RUNNER_TEMP\video.fini")) { Start-Sleep 1 }
       - name: Un bureau ordinaire
         shell: pwsh
         run: |

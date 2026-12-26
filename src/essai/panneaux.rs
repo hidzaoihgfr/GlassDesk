@@ -387,18 +387,9 @@ fn waking() -> Result<()> {
     info(&format!("notification de Windows en {t:?}"));
     until(12, || windows().is_empty());
 
-    // Y entrer pendant qu'il dort.
+    // GlassDesk s'ouvre pendant qu'il dort : personne ne peut y entrer, il faut attendre son réveil.
     let t = until(50, asleep);
     info(&format!("endormi en {t:?}"));
-    let l = crate::win::barre::library()?;
-    panneaux::share(&l)?;
-    if let Some(p) = panneaux::host() {
-        let t = Instant::now();
-        let r = crate::win::barre::attach(p, &l, "0,0");
-        info(&format!("y entrer pendant qu'il dort : {r:?} en {:?}", t.elapsed()));
-    }
-
-    // GlassDesk attend son réveil.
     let shared = settings(Look::Island, true);
     shared.config.lock().toasts = true;
     let desk = Desk::start(shared.clone());

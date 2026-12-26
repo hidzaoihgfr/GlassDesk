@@ -52,7 +52,7 @@ Copy-Item $exe "$tele\GlassDesk.exe"
 verifier "icône dans le programme" ([Fen]::Icone("$tele\GlassDesk.exe"))
 # Des réglages déjà là sont repris.
 New-Item -ItemType Directory -Force "$env:APPDATA\GlassDesk" | Out-Null
-'{"look":"Island","choice":{"Scene":"route"},"news":"0.8.0"}' | Set-Content "$env:APPDATA\GlassDesk\reglages.json" -Encoding utf8NoBOM
+'{"look":"Island","choice":{"Scene":"route"},"news":"0.9.0"}' | Set-Content "$env:APPDATA\GlassDesk\reglages.json" -Encoding utf8NoBOM
 Start-Process "$tele\GlassDesk.exe"
 $h = attendre 30 { fenetre }
 verifier "copié à sa place" (Test-Path $place)
@@ -67,8 +67,10 @@ if ($h) {
   photo PHOTO15 ([Fen]::GetDesktopWindow())
   $id = (tourne)[0].Id
   $null = [Fen]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-  Start-Sleep 3
-  verifier "fenêtre fermée, GlassDesk toujours là" ((tourne).Count -eq 1 -and -not (fenetre))
+  # Sans carte graphique, ces machines rament : le temps qu'elle met est noté.
+  $t = [Diagnostics.Stopwatch]::StartNew(); $null = attendre 15 { -not (fenetre) }; $t.Stop()
+  Start-Sleep 2
+  verifier "fenêtre fermée, GlassDesk toujours là" ((tourne).Count -eq 1 -and -not (fenetre)) "en $([Math]::Round($t.Elapsed.TotalSeconds, 1)) s, $((tourne).Count) GlassDesk"
   verifier "icône près de l'horloge" ([Fen]::Classe("GlassDeskZone") -ne [IntPtr]::Zero)
   $p = (tourne)[0]; $avant = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $p.Refresh()
   "au repos : $([Math]::Round($p.PrivateMemorySize64 / 1MB)) Mo, $([Math]::Round(($p.TotalProcessorTime.TotalMilliseconds - $avant) / 100, 2)) % d'un cœur"

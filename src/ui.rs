@@ -145,6 +145,8 @@ fn icon() -> egui::IconData {
 pub fn style(ctx: &egui::Context) {
     ctx.set_fonts(crate::polices::all());
     ctx.set_theme(egui::Theme::Dark);
+    // Un bouton pressé longtemps compte quand même, comme partout dans Windows.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
         (v.panel_fill, v.window_fill) = (BACK, BACK);
@@ -876,9 +878,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut toasts, mut over) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut toasts, mut quick, mut over) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.over)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.quick, c.over)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -936,11 +938,13 @@ impl<'a> App<'a> {
                 if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
-                changed |= switch(ui, &mut toasts, "Notifications en verre", "Avec le panneau de l'heure, en bas à droite");
+                // Côte à côte, au bout de chaque colonne.
+                changed |= switch(&mut c[0], &mut quick, "Son et Wi-Fi en verre", "Le panneau qui s'ouvre à côté de l'heure");
+                changed |= switch(&mut c[1], &mut toasts, "Notifications en verre", "Avec le panneau de l'heure, en bas à droite");
             });
             if changed {
                 let mut c = self.shared.config.lock();
-                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.over) = (look, veil, side, grow, music, menu, tab, toasts, over);
+                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.quick, c.over) = (look, veil, side, grow, music, menu, tab, toasts, quick, over);
                 c.save();
                 drop(c);
                 self.desk.dress();

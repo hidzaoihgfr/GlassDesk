@@ -3,6 +3,7 @@ mod bascule;
 mod menu;
 mod musique;
 mod panneaux;
+mod rapide;
 mod repos;
 
 use crate::app::{Bar, Shared, Status};
@@ -311,6 +312,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-repos" => repos::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-alttab" => bascule::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-notifs" => panneaux::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-rapide" => rapide::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-usure" => menu::wear(),
         "--essai-departs" => menu::starts(),
         "--essai-lecteur" => menu::player(std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0), &std::env::args().nth(3).unwrap_or_default()),
@@ -408,7 +410,7 @@ fn next(library: &Path) -> Result<()> {
     pause(1500);
     check(t.is_some(), &format!("la suivante est en place en {t:?}"));
     photo("31-suivante");
-    Ok(())
+    rapide::next(library)
 }
 
 /// Les Windows récents rangent la droite de la barre parmi les applications. `library` la déplace ainsi avant de l'habiller.
@@ -509,6 +511,7 @@ fn screens() -> Result<()> {
     repos::two();
     bascule::two(&shared, &desk, &all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
     panneaux::two();
+    rapide::two();
 
     // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
     shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));

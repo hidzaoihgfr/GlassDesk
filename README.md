@@ -6,6 +6,7 @@ Le bureau de Windows 11, en verre :
 - **Le menu Démarrer** devient un panneau de verre : recherche, applications épinglées et dernières utilisées, musique, heure et météo.
 - **Alt + Tab** montre vos fenêtres en aperçus vivants, dans le même verre que le menu Démarrer.
 - **Les notifications** arrivent sur une plaque de verre, et le panneau qui s'ouvre en cliquant sur l'heure aussi. GlassDesk ne lit jamais ce qu'elles disent.
+- **Le son et le Wi-Fi** : le panneau qui s'ouvre à côté de l'heure passe au même verre, avec ses pages et sa carte de musique.
 - **L'écran de veille** montre l'heure en gouttes de verre, sur un fond noir et blanc qui bouge doucement.
 - **Le fond d'écran** s'anime : des scènes prêtes, des vidéos à installer en un clic, ou les vôtres.
 

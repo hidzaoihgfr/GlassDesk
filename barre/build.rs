@@ -22,6 +22,8 @@ Windows.Win32.System.LibraryLoader.GET_MODULE_HANDLE_EX_FLAG_PIN
 Windows.Win32.System.Threading.OpenProcess
 Windows.Win32.System.Threading.PROCESS_SYNCHRONIZE
 Windows.Win32.System.Threading.RegisterWaitForSingleObject
+Windows.Win32.System.Threading.WaitForSingleObject
+Windows.Win32.Foundation.WAIT_OBJECT_0
 Windows.Win32.System.Threading.WT_EXECUTEONLYONCE
 Windows.Win32.System.Threading.INFINITE
 Windows.Win32.UI.WindowsAndMessaging.CreateWindowExW
@@ -57,6 +59,16 @@ Windows.UI.Xaml.Media.ThemeShadow
 Windows.UI.Xaml.ElementTheme
 Windows.UI.Xaml.Controls.ContentPresenter
 Windows.UI.Xaml.Controls.CalendarView
+Windows.UI.Xaml.Application
+Windows.UI.Xaml.ResourceDictionary
+Windows.UI.Xaml.Style
+Windows.UI.Xaml.Controls.Primitives.RangeBase
+Windows.UI.Xaml.Controls.ToggleSwitch
+Windows.UI.Xaml.Controls.StackPanel
+Windows.UI.Xaml.Controls.Orientation
+Windows.UI.Xaml.Controls.Primitives.ToggleButton
+Windows.UI.Xaml.Controls.Primitives.ButtonBase
+Windows.UI.Xaml.Controls.ContentControl
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border

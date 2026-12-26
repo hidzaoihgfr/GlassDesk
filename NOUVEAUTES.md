@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 0.9.0 | 2026-12-26
+- Le panneau du son et du Wi-Fi en verre, avec ses pages et sa carte de musique.
+- Ses boutons allumés et le curseur du volume sont blancs, au lieu de la couleur choisie dans Windows.
+- Un interrupteur, à côté de celui des notifications, rend celui de Windows, qui revient aussi dès que GlassDesk se ferme.
+- Dans le menu Démarrer, un clic n'est plus perdu quand le PC rame.
+
 ## 0.8.0 | 2026-12-26
 - Les notifications en verre, quand elles arrivent en bas à droite.
 - Le panneau qui s'ouvre en cliquant sur l'heure aussi : la liste des notifications et le calendrier. La lumière y suit la souris.

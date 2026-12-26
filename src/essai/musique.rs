@@ -148,7 +148,7 @@ impl Fake {
 }
 
 /// Temps de processeur déjà utilisé par un programme, en secondes.
-fn busy(pid: u32) -> f32 {
+pub(super) fn busy(pid: u32) -> f32 {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     let mut t = [FILETIME::default(); 4];
     unsafe {
@@ -547,8 +547,14 @@ pub fn run() -> Result<()> {
     let back = until(40, || barre::explorer().is_some_and(|p| Some(p) != shell) && *shared.bar.lock() == Bar::Dressed && !barre::rooms().is_empty());
     let t = until(12, || changed(&bare, &screen(), w!("Shell_TrayWnd")).0.len() == 4);
     pause(1200);
-    let s = look(&bare, "50-explorateur-relance");
-    check(back.is_some() && t.is_some() && near(s.ink, [40, 90, 210]), &format!("après un redémarrage de l'explorateur, la musique revient : {back:?} puis {t:?}"));
+    let mut s = look(&bare, "50-explorateur-relance");
+    // La pochette arrive parfois après le titre. GlassDesk la relit toutes les deux secondes, quelques fois.
+    let from = Instant::now();
+    while !near(s.ink, [40, 90, 210]) && from.elapsed() < Duration::from_secs(7) {
+        pause(900);
+        s = look(&bare, "50-explorateur-relance");
+    }
+    check(back.is_some() && t.is_some() && near(s.ink, [40, 90, 210]), &format!("après un redémarrage de l'explorateur, la musique revient : {back:?} puis {t:?}, sa pochette {:.1?} plus tard : {:?}", from.elapsed(), s.ink));
     fake.media.SetPlaybackStatus(MediaPlaybackStatus::Closed)?;
     fake.media.SetIsEnabled(false)?;
     let t = until(6, || changed(&bare, &screen(), w!("Shell_TrayWnd")).0.len() == 3);

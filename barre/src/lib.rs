@@ -33,9 +33,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre9");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre10");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre11");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -299,13 +299,12 @@ pub(crate) fn free_texts(e: &VisualElement) {
 
 /// Windows cesse d'annoncer ce qu'il dessine.
 pub(crate) fn unlink() {
-    if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let all = Shared((service, watcher));
-        std::thread::spawn(move || {
-            let all = all;
-            let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
-        });
-    }
+    let all = std::mem::take(&mut *LINKS.lock().unwrap_or_else(|e| e.into_inner()));
+    std::thread::spawn(move || {
+        for Shared((service, watcher)) in all {
+            let _ = unsafe { service.UnadviseVisualTreeChange(&watcher) };
+        }
+    });
 }
 
 /// Regarde de nouveau où est le bouton Démarrer, dans ce temps-là. `again` : une fois de plus, de moins en moins souvent, et pas
@@ -663,8 +662,10 @@ struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
 /// Elle a cédé sa place : ce que l'explorateur dessine encore ne la regarde plus.
 static LEFT: AtomicBool = AtomicBool::new(false);
-/// Le lien avec la barre, à rompre pour céder la place.
-static LINK: Mutex<Option<Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>>> = Mutex::new(None);
+/// Les liens avec ce que Windows dessine, à rompre pour céder la place : un par demande d'entrée. Plusieurs GlassDesk ont pu frapper
+/// avant que ce programme ouvre.
+static LINKS: Mutex<Vec<Link>> = Mutex::new(vec![]);
+type Link = Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>;
 
 #[implement(IObjectWithSite)]
 struct Entry;
@@ -691,7 +692,7 @@ impl IObjectWithSite_Impl for Entry_Impl {
             let w: IVisualTreeServiceCallback2 = if panneaux::is_here() { panneaux::Watcher { tools }.into() } else { Watcher { tools }.into() };
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
-                *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));
+                LINKS.lock().unwrap_or_else(|e| e.into_inner()).push(Shared((service, w)));
             }
         });
         Ok(())

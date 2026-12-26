@@ -16,7 +16,8 @@ struct Known {
     leaves: bool,
 }
 /// La première est celle livrée ici.
-const KNOWN: [Known; 9] = [
+const KNOWN: [Known; 10] = [
+    Known { class: w!("GlassDeskBarre10"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre9"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre8"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre7"), most: 3, leaves: true },
@@ -143,7 +144,7 @@ pub fn give_way() -> bool {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre10")).is_empty()
+    !doors(w!("GlassDeskBarre11")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
@@ -163,6 +164,8 @@ pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
         let nobody = HRESULT::from_win32(ERROR_NOT_FOUND.0);
+        #[cfg(feature = "essai")]
+        let from = Instant::now();
         let mut last = nobody;
         for i in 1..=60 {
             let name = wide(&format!("VisualDiagConnection{i}"));
@@ -174,6 +177,8 @@ pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
             }
         }
         if last == nobody {
+            #[cfg(feature = "essai")]
+            println!("        {pid} ne répond pas, en {:.1?}", from.elapsed());
             return Ok(false);
         }
         if last.is_err() {

@@ -615,7 +615,10 @@ fn swell() -> Result<()> {
         open_panel();
         close_panel();
         println!("mémoire | tour {round}, GlassDesk entré {} : {}", dressed(), kb());
-        turn("GlassDesk", 3);
+        turn("GlassDesk", 1);
+        dump("trace");
+        turn("GlassDesk", 2);
+        dump("trace");
         desk.close();
         pause(800);
         leave();

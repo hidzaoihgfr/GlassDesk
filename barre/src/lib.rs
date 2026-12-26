@@ -23,8 +23,9 @@ use porte::Door;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR};
 
@@ -263,6 +264,36 @@ pub(crate) fn with_door(key: u64, f: impl FnOnce(&Door)) {
     let d = p.and_then(|p| p.door.try_borrow().ok().and_then(|d| d.clone()));
     if let Some(d) = d {
         f(&d);
+    }
+}
+
+/// Les textes d'une annonce : à nous (1), à Windows (2), ou on ne sait pas encore (0).
+pub(crate) static TEXTS: AtomicU8 = AtomicU8::new(0);
+/// À appeler à la fin de chaque annonce. Windows donne ses textes (type, nom, provenance) à celui qui l'écoute, qui doit les libérer :
+/// « we are giving ownership of these strings to the callback », dit le code public de XAML, `LiveVisualTree.cpp`. Oubliés, ils
+/// s'entassent. Par prudence, les premières annonces servent à vérifier que Windows ne les libère pas lui-même : il redonnerait alors
+/// vite les mêmes adresses.
+pub(crate) fn free_texts(e: &VisualElement) {
+    static FIRST: Mutex<Vec<usize>> = Mutex::new(vec![]);
+    match TEXTS.load(Ordering::Relaxed) {
+        1 => {
+            for t in [&e.Type, &e.Name, &e.SrcInfo.FileName, &e.SrcInfo.Hash] {
+                drop(ManuallyDrop::into_inner(unsafe { std::ptr::read(t) }));
+            }
+        }
+        2 => {}
+        _ if e.Type.is_empty() => {}
+        _ => {
+            let Ok(mut all) = FIRST.try_lock() else { return };
+            let at = e.Type.as_ptr() as usize;
+            if all.contains(&at) {
+                TEXTS.store(2, Ordering::Relaxed);
+            } else if all.len() < 256 {
+                all.push(at);
+            } else {
+                TEXTS.store(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -603,6 +634,7 @@ impl Watcher_Impl {
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, link: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
         self.seen(link, e, how == Remove);
+        free_texts(e);
         Ok(())
     }
 }

@@ -92,9 +92,10 @@ struct Piece {
     /// Chaque chose changée, et ce que c'était. `None` : Windows n'avait rien mis lui-même.
     was: RefCell<Vec<(DependencyProperty, Option<IInspectable>)>>,
     pane: RefCell<Option<Pane>>,
-    /// Le fond posé par GlassDesk, et de quoi savoir quand Windows en change, ou change sa taille.
+    /// Le fond et l'arrondi voulus, et de quoi savoir quand Windows remet les siens, ou change la taille.
     ink: RefCell<Option<Brush>>,
-    spy: Cell<Option<i64>>,
+    curve: Cell<Option<f64>>,
+    spies: RefCell<Vec<(DependencyProperty, i64)>>,
     sized: Cell<Option<i64>>,
     on: Cell<bool>,
 }
@@ -117,23 +118,53 @@ impl Piece {
             *i = Some(ink.clone());
         }
         self.what.SetValue(&p, &ink)?;
-        self.watch(&p)
+        self.watch(p)
     }
-    /// Prévient `tend` quand ce fond change.
-    fn watch(&self, p: &DependencyProperty) -> Result<()> {
+    /// Prévient `tend` quand ceci change.
+    fn watch(&self, p: DependencyProperty) -> Result<()> {
         let key = self.key;
         let back = DependencyPropertyChangedCallback::new(move |_, _| {
             tend(key);
             Ok(())
         });
-        self.spy.set(Some(self.what.RegisterPropertyChangedCallback(p, &back)?));
+        let spy = self.what.RegisterPropertyChangedCallback(&p, &back)?;
+        if let Ok(mut s) = self.spies.try_borrow_mut() {
+            s.push((p, spy));
+        }
         Ok(())
     }
-    /// Windows vient peut-être de changer ce fond.
+    /// Où cet élément range l'arrondi de ses coins, et ce que c'est en ce moment.
+    fn bent(&self) -> Result<(DependencyProperty, CornerRadius)> {
+        if let Ok(b) = self.what.cast::<Border>() {
+            Ok((Border::CornerRadiusProperty()?, b.CornerRadius()?))
+        } else if let Ok(g) = self.what.cast::<Grid>() {
+            Ok((Grid::CornerRadiusProperty()?, g.CornerRadius()?))
+        } else {
+            Ok((Control::CornerRadiusProperty()?, self.what.cast::<Control>()?.CornerRadius()?))
+        }
+    }
+    /// Arrondit ses coins. Windows refait parfois les siens, en rangeant une notification parmi les autres.
+    fn bend(&self) -> Result<()> {
+        let Some(r) = self.curve.get().map(corners) else { return Ok(()) };
+        let (p, now) = self.bent()?;
+        if now == r {
+            return Ok(());
+        }
+        self.note(p)?;
+        if let Ok(b) = self.what.cast::<Border>() {
+            b.SetCornerRadius(r)
+        } else if let Ok(g) = self.what.cast::<Grid>() {
+            g.SetCornerRadius(r)
+        } else {
+            self.what.cast::<Control>()?.SetCornerRadius(r)
+        }
+    }
+    /// Windows vient peut-être de toucher à ce morceau.
     fn tend(&self) -> Result<()> {
         if !self.on.get() {
             return Ok(());
         }
+        self.bend()?;
         let p = self.ground()?;
         if self.kind == Kind::Glass {
             // Un flou de Windows, quelle que soit la façon dont il l'a mis là : il est réglé sur place. Autre chose : le nôtre.
@@ -152,11 +183,20 @@ impl Piece {
         if now.cast::<Brush>().is_ok_and(|b| b == ink) {
             return Ok(());
         }
+        self.note(p.clone())?;
+        self.what.SetValue(&p, &ink)
+    }
+    /// Retient ce que Windows y met maintenant : c'est cela qu'il faudra lui rendre.
+    fn note(&self, p: DependencyProperty) -> Result<()> {
+        let now = self.what.ReadLocalValue(&p)?;
         let now = (now != DependencyProperty::UnsetValue()?).then_some(now);
         if let Ok(mut w) = self.was.try_borrow_mut() {
-            w.iter_mut().filter(|(q, _)| *q == p).for_each(|(_, old)| *old = now.clone());
+            match w.iter_mut().find(|(q, _)| *q == p) {
+                Some(old) => old.1 = now,
+                None => w.push((p, now)),
+            }
         }
-        self.what.SetValue(&p, &ink)
+        Ok(())
     }
     /// Retient ce qu'il y avait là, la première fois.
     fn keep(&self, p: DependencyProperty) -> Result<()> {
@@ -182,8 +222,7 @@ impl Piece {
             return Ok(());
         }
         if self.kind == Kind::Round {
-            self.keep(Grid::CornerRadiusProperty()?)?;
-            return self.what.cast::<Grid>()?.SetCornerRadius(corners(ROUND));
+            return self.shape(ROUND);
         }
         if self.kind == Kind::Days {
             type C = CalendarView;
@@ -200,7 +239,7 @@ impl Piece {
         match self.kind {
             Kind::Glass => {
                 self.tend()?;
-                self.watch(&self.ground()?)?;
+                self.watch(self.ground()?)?;
                 let key = self.key;
                 let sized = SizeChangedEventHandler::new(move |_, _| {
                     tend(key);
@@ -218,24 +257,16 @@ impl Piece {
             Kind::Button => (BUTTON, rim(0.60)?),
             _ => return Ok(()),
         };
-        let (corner, line) = if self.what.cast::<Border>().is_ok() {
-            (Border::CornerRadiusProperty()?, Border::BorderBrushProperty()?)
+        let line = if self.what.cast::<Border>().is_ok() {
+            Border::BorderBrushProperty()?
         } else if self.what.cast::<Grid>().is_ok() {
-            (Grid::CornerRadiusProperty()?, Grid::BorderBrushProperty()?)
+            Grid::BorderBrushProperty()?
         } else {
-            (Control::CornerRadiusProperty()?, Control::BorderBrushProperty()?)
+            Control::BorderBrushProperty()?
         };
-        self.keep(corner)?;
         self.keep(line.clone())?;
         self.what.SetValue(&line, &edge)?;
-        let r = corners(r);
-        if let Ok(b) = self.what.cast::<Border>() {
-            b.SetCornerRadius(r)?;
-        } else if let Ok(g) = self.what.cast::<Grid>() {
-            g.SetCornerRadius(r)?;
-        } else {
-            self.what.cast::<Control>()?.SetCornerRadius(r)?;
-        }
+        self.shape(r)?;
         if self.kind == Kind::Glass {
             let new = Pane::new(&self.what)?;
             if let Ok(mut p) = self.pane.try_borrow_mut() {
@@ -244,13 +275,20 @@ impl Piece {
         }
         Ok(())
     }
+    fn shape(&self, r: f64) -> Result<()> {
+        self.curve.set(Some(r));
+        self.bend()?;
+        self.watch(self.bent()?.0)
+    }
     fn undress(&self) {
         if !self.on.replace(false) {
             return;
         }
-        if let (Some(s), Ok(p)) = (self.spy.take(), self.ground()) {
-            let _ = self.what.UnregisterPropertyChangedCallback(&p, s);
+        let spies = self.spies.try_borrow_mut().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        for (p, spy) in spies {
+            let _ = self.what.UnregisterPropertyChangedCallback(&p, spy);
         }
+        self.curve.set(None);
         if let (Some(s), Ok(f)) = (self.sized.take(), self.what.cast::<FrameworkElement>()) {
             let _ = f.RemoveSizeChanged(s);
         }
@@ -383,7 +421,7 @@ impl Watcher_Impl {
             return p.set(ON.load(Relaxed));
         }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), spy: Cell::new(None), sized: Cell::new(None), on: Cell::new(false) });
+        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(ON.load(Relaxed));
     }
@@ -393,6 +431,9 @@ impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
         if !crate::LEFT.load(Relaxed) {
             safely(|| self.seen(e, how == Remove));
         }
+        #[cfg(feature = "essai")]
+        traces::sample(e);
+        crate::free_texts(e);
         Ok(())
     }
 }
@@ -526,6 +567,63 @@ fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     }
 }
 
+// ---------------- Provisoire : qui libère les textes de chaque annonce ? ----------------
+#[cfg(feature = "essai")]
+mod traces {
+    use super::*;
+    use std::sync::Mutex;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessHeap() -> *mut c_void;
+        fn HeapValidate(heap: *mut c_void, flags: u32, mem: *const c_void) -> i32;
+        fn IsBadReadPtr(at: *const c_void, n: usize) -> i32;
+    }
+    /// D'où il vient, où il est, et ce qu'il disait.
+    static ALL: Mutex<Vec<(&'static str, usize, Vec<u16>)>> = Mutex::new(vec![]);
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn add(all: &mut Vec<(&'static str, usize, Vec<u16>)>, what: &'static str, b: &BSTR) {
+        if b.len() > 0 {
+            all.push((what, b.as_ptr() as usize, b.to_vec()));
+        }
+    }
+    pub fn sample(e: &VisualElement) {
+        let n = SEEN.fetch_add(1, Relaxed);
+        let Ok(mut all) = ALL.lock() else { return };
+        // Les premières, que nous ne libérons jamais, et des témoins : des textes à nous, libérés aussitôt ou gardés.
+        if crate::TEXTS.load(Relaxed) == 0 && n < 400 {
+            add(&mut all, "type", &e.Type);
+            add(&mut all, "nom", &e.Name);
+            add(&mut all, "fichier", &e.SrcInfo.FileName);
+            add(&mut all, "empreinte", &e.SrcInfo.Hash);
+            let own = BSTR::from_wide(&e.Type);
+            all.push(("témoin libéré", own.as_ptr() as usize, own.to_vec()));
+            drop(own);
+            let kept = std::mem::ManuallyDrop::new(BSTR::from_wide(&e.Type));
+            all.push(("témoin gardé", kept.as_ptr() as usize, kept.to_vec()));
+        }
+    }
+    pub fn report(out: &mut String) {
+        let Ok(all) = ALL.lock() else { return };
+        *out += &format!("annonces : {}, textes à nous : {}\r\n", SEEN.load(Relaxed), crate::TEXTS.load(Relaxed));
+        for what in ["type", "nom", "fichier", "empreinte", "témoin libéré", "témoin gardé"] {
+            let (mut n, mut same, mut valid) = (0, 0, 0);
+            for (_, at, text) in all.iter().filter(|a| a.0 == what) {
+                n += 1;
+                unsafe {
+                    let bytes = text.len() * 2;
+                    if IsBadReadPtr((*at - 8) as *const _, bytes + 10) == 0 {
+                        let now = std::slice::from_raw_parts(*at as *const u16, text.len());
+                        let len = *((*at - 4) as *const u32) as usize;
+                        same += (now == &text[..] && len == bytes) as usize;
+                        valid += (HeapValidate(GetProcessHeap(), 0, (*at - 8) as *const _) != 0) as usize;
+                    }
+                }
+            }
+            *out += &format!("traces de {what} : {n} suivies, {same} intactes, {valid} encore réservées\r\n");
+        }
+    }
+}
+
 // ---------------- Essais : de quoi ces panneaux sont faits ----------------
 
 #[cfg(feature = "essai")]
@@ -544,7 +642,8 @@ fn dump() {
             tops.push(at);
         }
     }
-    let mut t = format!("=== fil {:?}, {} racines\r\n", std::thread::current().id(), tops.len());
+    let mut t = format!("=== fil {:?}, {} racines, {} morceaux, {} flous\r\n", std::thread::current().id(), tops.len(), pieces().len(), HERE.with(|h| h.borrow().blurs.len()));
+    traces::report(&mut t);
     // Ce que Windows avait mis.
     for p in HERE.with(|h| h.borrow().pieces.values().cloned().collect::<Vec<_>>()) {
         let name = p.what.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default();

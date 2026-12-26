@@ -26,6 +26,14 @@ fn toast(title: &str, text: &str, more: &str) -> Result<()> {
     Ok(())
 }
 
+/// Des fichiers où ce programme, enfermé, a le droit d'écrire.
+fn ready_files() {
+    for f in [TREE, EVENTS] {
+        let _ = std::fs::write(f, "");
+        command(&format!("icacls {f} /grant *S-1-15-2-1:(M) *S-1-15-2-2:(M) *S-1-1-0:(M)"));
+    }
+}
+
 fn uia() -> Result<IUIAutomation> {
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)? })
 }
@@ -72,7 +80,156 @@ pub fn run(part: &str) -> Result<()> {
         println!("attache | {r:?} en {:?}", t.elapsed());
         return Ok(());
     }
-    probe()
+    match part {
+        "sonde" => probe(),
+        _ => glass(),
+    }
+}
+
+// ---------------- Le verre ----------------
+
+/// La fenêtre du panneau, et celle des notifications qui arrivent. Leur nom dépend de la langue : c'est leur taille qui les distingue.
+fn place(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(h, &mut r) };
+    r
+}
+fn open_panel() -> Option<Duration> {
+    if !windows().is_empty() {
+        keys("esc");
+        until(3, || windows().is_empty());
+    }
+    keys("win+n");
+    let t = until(6, || !windows().is_empty());
+    pause(1500);
+    t
+}
+fn close_panel() {
+    keys("esc");
+    until(4, || windows().is_empty());
+    pause(500);
+}
+/// « Ne pas déranger » est allumé sur ces machines : aucune notification ne se montrerait.
+fn loud() -> bool {
+    open_panel();
+    let mut ok = false;
+    for h in windows() {
+        for (name, id, _, e) in buttons(h) {
+            if !id.contains("DoNotDisturb") && !name.to_lowercase().contains("do not disturb") {
+                continue;
+            }
+            let Ok(t) = unsafe { e.GetCurrentPattern(UIA_TogglePatternId) }.and_then(|p| p.cast::<IUIAutomationTogglePattern>()) else { continue };
+            unsafe {
+                if t.CurrentToggleState() == Ok(ToggleState_On) {
+                    let _ = t.Toggle();
+                    pause(700);
+                }
+                ok |= t.CurrentToggleState() == Ok(ToggleState_Off);
+            }
+        }
+    }
+    close_panel();
+    ok
+}
+/// Une notification, et ce que l'écran montre à sa place une fois qu'elle est là.
+fn show_toast(title: &str, text: &str, more: &str) -> Option<Duration> {
+    if let Err(e) = toast(title, text, more) {
+        info(&format!("envoi : {e:#}"));
+    }
+    let t = until(6, || !windows().is_empty());
+    pause(1100);
+    t
+}
+/// La couleur moyenne d'un endroit de l'écran, et son écart avec ce qu'il y avait avant.
+fn mean(i: &image::RgbImage, r: RECT) -> [f32; 3] {
+    let (mut s, mut n) = ([0.0f32; 3], 0.0);
+    for y in (r.top.max(0)..r.bottom.min(i.height() as i32)).step_by(3) {
+        for x in (r.left.max(0)..r.right.min(i.width() as i32)).step_by(3) {
+            i.get_pixel(x as u32, y as u32).0.iter().zip(&mut s).for_each(|(v, s)| *s += *v as f32);
+            n += 1.0;
+        }
+    }
+    s.map(|v| v / f32::max(n, 1.0))
+}
+fn dressed() -> bool {
+    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("GlassDeskPanneaux1"), None) }.is_ok_and(|h| !h.is_invalid())
+}
+
+fn glass() -> Result<()> {
+    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
+    kill(&["wsl.exe"]);
+    tidy();
+    ready_files();
+    // Ceux de Windows, pour comparer.
+    let ok = loud();
+    check(ok, "« Ne pas déranger » est éteint");
+    let bare = photo("110-bureau");
+    open_panel();
+    let list = windows().into_iter().map(place).next().unwrap_or_default();
+    let theirs_panel = photo("111-panneau-de-windows");
+    close_panel();
+    let t = show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
+    let theirs_toast = photo("112-notification-de-windows");
+    let spot = windows().into_iter().map(place).next().unwrap_or_default();
+    info(&format!("panneau {list:?}, notification {spot:?} en {t:?}"));
+    until(12, || windows().is_empty());
+
+    let shared = settings(Look::Island, true);
+    shared.config.lock().toasts = true;
+    let desk = Desk::start(shared.clone());
+    let t = until(20, dressed);
+    let host = panneaux::host();
+    check(t.is_some(), &format!("GlassDesk y est entré en {t:?}, programme {host:?}"));
+    open_panel();
+    let i = photo("113-panneau-en-verre");
+    let (a, b, c) = (mean(&bare, list), mean(&theirs_panel, list), mean(&i, list));
+    check(apart(c, b) > 6.0, &format!("le panneau est en verre : bureau {a:.0?}, celui de Windows {b:.0?}, le nôtre {c:.0?}"));
+    close_panel();
+    for (n, (title, text, more)) in [("Emma", "On se retrouve à 20 h devant le cinéma ?", ""), ("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "<actions><action content='Répondre' arguments='a'/><action content='Plus tard' arguments='b'/></actions>"), ("Banque", "Votre code est 123 456. Ne le donnez à personne, même à quelqu'un qui dit appeler de la banque.", "")].into_iter().enumerate() {
+        let t = show_toast(title, text, more);
+        let i = photo(&format!("114-notification-{n}"));
+        if n == 0 {
+            let (a, b, c) = (mean(&bare, spot), mean(&theirs_toast, spot), mean(&i, spot));
+            check(t.is_some() && apart(c, b) > 6.0, &format!("une notification est en verre, en {t:?} : bureau {a:.0?}, celle de Windows {b:.0?}, la nôtre {c:.0?}"));
+        }
+        until(12, || windows().is_empty());
+    }
+    open_panel();
+    photo("115-panneau-rempli");
+    dump("rempli");
+    // La souris passe dessus : la lumière la suit.
+    mouse_to(list.left + 120, list.top + 150);
+    pause(300);
+    mouse_to(list.left + 160, list.top + 170);
+    pause(900);
+    photo("116-sous-la-souris");
+    close_panel();
+
+    // L'interrupteur, puis GlassDesk fermé : ceux de Windows reviennent.
+    let same = |name: &str, what: &str| {
+        open_panel();
+        let i = photo(name);
+        let c = mean(&i, RECT { bottom: list.top + 60, ..list });
+        let b = mean(&theirs_panel, RECT { bottom: list.top + 60, ..list });
+        close_panel();
+        check(apart(c, b) < 5.0, &format!("{what} : celui de Windows revient, {b:.0?} et {c:.0?}"));
+    };
+    shared.config.lock().toasts = false;
+    desk.dress();
+    pause(1500);
+    same("117-interrupteur-eteint", "interrupteur éteint");
+    shared.config.lock().toasts = true;
+    desk.dress();
+    pause(1500);
+    open_panel();
+    let c = mean(&photo("118-rallume"), list);
+    check(apart(c, mean(&theirs_panel, list)) > 6.0, &format!("rallumé, le verre revient : {c:.0?}"));
+    close_panel();
+    desk.close();
+    pause(1200);
+    same("119-glassdesk-ferme", "GlassDesk fermé");
+    check(panneaux::host() == host, &format!("le programme de Windows n'est jamais tombé : {host:?}, puis {:?}", panneaux::host()));
+    Ok(())
 }
 
 fn list(what: &str) {
@@ -145,10 +302,7 @@ fn probe() -> Result<()> {
     pause(7000);
 
     // Y entrer : d'abord avec les droits de tout le monde, puis avec les nôtres.
-    for f in [TREE, EVENTS] {
-        let _ = std::fs::write(f, "");
-        println!("sonde | {}", command(&format!("icacls {f} /grant *S-1-15-2-1:(M) *S-1-15-2-2:(M) *S-1-1-0:(M)")).replace("\r\n", " "));
-    }
+    ready_files();
     let l = crate::win::barre::library()?;
     println!("sonde | partagée : {:?}", panneaux::share(&l));
     println!("sonde | {}", command(&format!("icacls \"{}\"", l.display())).replace("\r\n", " "));

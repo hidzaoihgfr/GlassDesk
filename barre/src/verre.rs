@@ -117,12 +117,12 @@ impl Glass {
         self.halo.SetOpacity(glow)
     }
 
-    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Sa lumière suit la souris. Tout se passe dans le
-    /// compositeur : il n'y a rien à faire à chaque image.
-    pub fn follow(&self, on: &UIElement) -> Result<()> {
+    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Sa lumière suit la souris au-dessus de `over`. Tout
+    /// se passe dans le compositeur : il n'y a rien à faire à chaque image.
+    pub fn follow(&self, on: &UIElement, over: &UIElement) -> Result<()> {
         let c = self.root.Compositor()?;
         let host: CompositionObject = ElementCompositionPreview::GetElementVisual(on)?.cast()?;
-        let mouse: CompositionObject = ElementCompositionPreview::GetPointerPositionPropertySet(on)?.cast()?;
+        let mouse: CompositionObject = ElementCompositionPreview::GetPointerPositionPropertySet(over)?.cast()?;
         let tie = |what: CompositionObject, name: &str, how: &str| -> Result<()> {
             let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(how))?;
             let a: CompositionAnimation = e.cast()?;
@@ -139,12 +139,9 @@ impl Glass {
         }
         Ok(())
     }
-    /// Allume ou éteint la lumière de la souris, en douceur.
-    pub fn light_up(&self, on: bool) -> Result<()> {
-        let a = self.root.Compositor()?.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(1.0, if on { 1.0 } else { 0.0 })?;
-        a.SetDuration(TimeSpan { Duration: 2_500_000 })?;
-        self.halo.StartAnimation(&HSTRING::from("Opacity"), &a)
+    /// La lumière de la souris, à allumer ou à éteindre.
+    pub fn halo(&self) -> ShapeVisual {
+        self.halo.clone()
     }
 
     /// Voile sombre, de 0 à 1.
@@ -152,4 +149,12 @@ impl Glass {
         let _ = self.tint.SetColor(color(0.34 + 0.60 * veil, 12));
         let _ = self.tint_low.SetColor(color(0.46 + 0.50 * veil, 6));
     }
+}
+
+/// Allume ou éteint la lumière de la souris, en douceur.
+pub fn light_up(halo: &ShapeVisual, on: bool) -> Result<()> {
+    let a = halo.Compositor()?.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(1.0, if on { 1.0 } else { 0.0 })?;
+    a.SetDuration(TimeSpan { Duration: 2_500_000 })?;
+    halo.StartAnimation(&HSTRING::from("Opacity"), &a)
 }

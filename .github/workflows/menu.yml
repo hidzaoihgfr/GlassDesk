@@ -15,9 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-sonde, os: windows-11-arm, partie: sonde, bavarde: oui }
-          - { nom: x64-sonde, os: windows-latest, partie: sonde, bavarde: oui }
-          - { nom: x64-sonde2, os: windows-latest, partie: sonde, bavarde: oui }
+          - { nom: arm-verre, os: windows-11-arm, partie: verre, bavarde: oui }
+          - { nom: arm-flou, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
+          - { nom: x64-verre, os: windows-latest, partie: verre, bavarde: oui }
+          - { nom: x64-flou, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -53,6 +54,8 @@ jobs:
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
           Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          # Sans carte graphique, Windows remplace le flou par une couleur unie, sauf si on insiste.
+          if ("${{ matrix.effets }}") { New-Item "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" -Force -ErrorAction SilentlyContinue | Out-Null; Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\Dwm" ForceEffectMode 2 -Type DWord; Stop-Process -Name dwm -Force -ErrorAction SilentlyContinue; Start-Sleep 5 }
           Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
           Start-Sleep 4

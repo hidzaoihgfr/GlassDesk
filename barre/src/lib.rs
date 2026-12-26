@@ -266,6 +266,17 @@ pub(crate) fn with_door(key: u64, f: impl FnOnce(&Door)) {
     }
 }
 
+/// Windows cesse d'annoncer ce qu'il dessine.
+pub(crate) fn unlink() {
+    if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let all = Shared((service, watcher));
+        std::thread::spawn(move || {
+            let all = all;
+            let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
+        });
+    }
+}
+
 /// Regarde de nouveau où est le bouton Démarrer, dans ce temps-là. `again` : une fois de plus, de moins en moins souvent, et pas
 /// sans fin. Renvoie combien de fois de suite.
 pub(crate) fn seek(ms: u32, again: bool) -> u32 {
@@ -407,13 +418,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             apply_here();
             // Libérés hors de l'emprunt : cela peut rappeler cette bibliothèque.
             let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
-            if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let all = Shared((service, watcher));
-                std::thread::spawn(move || {
-                    let all = all;
-                    let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
-                });
-            }
+            unlink();
             let _ = DestroyWindow(hwnd);
             LRESULT(1)
         }
@@ -638,11 +643,13 @@ impl IObjectWithSite_Impl for Entry_Impl {
     fn SetSite(&self, site: Ref<IUnknown>) -> Result<()> {
         let Some(site) = site.as_ref() else { return Ok(()) };
         let (service, tools): (IVisualTreeService3, IXamlDiagnostics) = (site.cast()?, site.cast()?);
-        // Le premier réglage arrive avec le chargement : la barre n'est jamais montrée à moitié habillée.
+        // Le premier réglage arrive avec le chargement : rien n'est jamais montré à moitié habillé.
         if let Ok(b) = unsafe { tools.GetInitializationData() } {
-            let n: Vec<u32> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [look, veil, owner, options] = n[..] {
-                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner };
+            let n: Vec<isize> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if panneaux::is_here() {
+                panneaux::begin(&n);
+            } else if let [look, veil, owner, options] = n[..] {
+                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner: owner as u32 };
             }
         }
         LEFT.store(false, Ordering::Relaxed);

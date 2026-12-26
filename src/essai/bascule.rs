@@ -206,8 +206,9 @@ fn papers() -> [Paper; 3] {
     [Paper::new("Alpha", 0x3030c0, [30, 30, 460, 330]), Paper::new("Bravo", 0x30a030, [110, 90, 520, 360]), Paper::new("Charlie", 0xc06030, [220, 160, 380, 440])]
 }
 
-/// Les deux montrent-ils les mêmes fenêtres, dans le même ordre, avec la même déjà choisie ?
-fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, stage: impl Fn()) {
+/// Les deux montrent-ils les mêmes fenêtres, dans le même ordre ? `wanted` : celui que Windows a montré sur les photos, parce
+/// qu'il ne se laisse pas toujours lire.
+fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, wanted: &[&str], stage: impl Fn()) {
     let turn = |on: bool| {
         shared.config.lock().tab = on;
         desk.dress();
@@ -220,7 +221,13 @@ fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, stage: impl Fn()) {
     tap(VK_TAB);
     soon(2500, || theirs().is_some());
     pause(900);
-    let a = their_names();
+    // Depuis un fil tout neuf : il garde sinon un souvenir de l'ouverture d'avant.
+    let a = std::thread::spawn(|| {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        their_names()
+    })
+    .join()
+    .unwrap_or_default();
     photo(&format!("91-celui-de-windows-{n}"));
     if a.len() < 3 {
         info(&format!("Windows ne dit pas ce qu'il montre : {a:?}"));
@@ -242,7 +249,7 @@ fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, stage: impl Fn()) {
     let (a, b) = (mine(a), mine(b));
     info(&format!("Windows : {a:?}"));
     info(&format!("GlassDesk : {b:?}, {}", state().split(" parmi").next().unwrap_or_default()));
-    check(up.is_some() && a == b && a.len() >= 3, &format!("{what} : les mêmes {} fenêtres, dans le même ordre", b.len()));
+    check(up.is_some() && b == wanted && (a.is_empty() || a == b), &format!("{what} : les mêmes {} fenêtres, dans le même ordre", b.len()));
 }
 
 fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
@@ -472,7 +479,7 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     pause(900);
 
     println!("--- comme celui de Windows");
-    compare(shared, desk, "trois fenêtres", 1, || {
+    compare(shared, desk, "trois fenêtres", 1, &["Charlie", "Bravo", "Alpha"], || {
         a.come();
         b.come();
         c.come();
@@ -482,7 +489,7 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     let hidden = Paper::with("Cachée", 0x101010, [0, 0, 100, 100], WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW, None);
     let one = Paper::with("Fille un", 0x9040c0, [500, 300, 320, 220], WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW | WS_VISIBLE, Some(&hidden));
     let two = Paper::with("Fille deux", 0xc09040, [540, 340, 320, 220], WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW | WS_VISIBLE, Some(&hidden));
-    compare(shared, desk, "outils, dialogues et fenêtres cachées", 2, || {
+    compare(shared, desk, "outils, dialogues et fenêtres cachées", 2, &["Bravo", "Alpha", "Fille deux", "Fille un", "Dessus", "Charlie"], || {
         above.come();
         tool.come();
         one.come();

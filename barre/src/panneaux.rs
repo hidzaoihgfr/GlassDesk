@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::OnceLock;
 use windows_core::{implement, w, IInspectable, Interface, Result, BSTR, PCWSTR};
 
@@ -36,7 +36,7 @@ fn safely(what: impl FnOnce()) {
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
-/// Le GlassDesk surveillé.
+/// Le GlassDesk surveillé. 0 : aucun.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 
 /// L'arrondi du verre, celui des notifications rangées dessus, et celui des boutons.
@@ -421,10 +421,13 @@ fn tell_all(msg: u32, w: usize, l: isize) {
 /// Prévient quand ce GlassDesk se ferme. Ce programme vit enfermé, et ne peut pas le chercher lui-même : GlassDesk donne de quoi.
 fn watch(owner: isize) {
     unsafe extern "system" fn gone(at: *mut c_void, _: bool) {
-        tell_all(GONE, 0, at as isize);
+        // Un GlassDesk plus récent a pu prendre le relais. Sinon, plus personne : Windows redonnera peut-être ce même numéro au suivant.
+        if OWNER.compare_exchange(at as isize, 0, SeqCst, SeqCst).is_ok() {
+            tell_all(GONE, 0, 0);
+        }
         let _ = CloseHandle(HANDLE(at));
     }
-    if owner == 0 || OWNER.swap(owner, Relaxed) == owner {
+    if owner == 0 || OWNER.swap(owner, SeqCst) == owner {
         return;
     }
     let mut wait = HANDLE::default();
@@ -504,8 +507,7 @@ fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             watch(lp.0);
             apply();
         }
-        // Un GlassDesk plus récent a pu prendre le relais.
-        GONE if OWNER.load(Relaxed) == lp.0 => {
+        GONE if OWNER.load(SeqCst) == 0 => {
             ON.store(false, Relaxed);
             apply();
         }

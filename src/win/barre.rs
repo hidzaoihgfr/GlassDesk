@@ -184,7 +184,7 @@ pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
 }
 
 /// La barre est-elle dessinée ? Trop tôt, l'explorateur refuserait la bibliothèque, et pour de bon.
-fn is_drawn() -> bool {
+pub fn is_drawn() -> bool {
     unsafe {
         let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) else { return false };
         IsWindowVisible(h).as_bool() && FindWindowExW(Some(h), None, w!("Windows.UI.Composition.DesktopWindowContentBridge"), None).is_ok_and(|b| !b.is_invalid())

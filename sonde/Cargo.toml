@@ -8,6 +8,10 @@ publish = false
 name = "bascule"
 path = "src/bascule.rs"
 
+[[bin]]
+name = "habitudes"
+path = "src/habitudes.rs"
+
 [dependencies]
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

@@ -15,8 +15,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-rapide, os: windows-11-arm, quoi: rapide, partie: verre, effets: oui }
-          - { nom: x64-rapide, os: windows-latest, quoi: rapide, partie: verre, effets: oui }
+          - { nom: arm-exact-1, os: windows-11-arm, quoi: rapide, partie: exact }
+          - { nom: arm-exact-2, os: windows-11-arm, quoi: rapide, partie: exact }
+          - { nom: arm-exact-3, os: windows-11-arm, quoi: rapide, partie: exact }
+          - { nom: arm-exact-4, os: windows-11-arm, quoi: rapide, partie: exact }
+          - { nom: arm-sans-1, os: windows-11-arm, quoi: rapide, partie: exact-sans }
+          - { nom: arm-sans-2, os: windows-11-arm, quoi: rapide, partie: exact-sans }
+          - { nom: arm-sans-3, os: windows-11-arm, quoi: rapide, partie: exact-sans }
+          - { nom: x64-exact-1, os: windows-latest, quoi: rapide, partie: exact }
+          - { nom: x64-exact-2, os: windows-latest, quoi: rapide, partie: exact }
+          - { nom: x64-sans-1, os: windows-latest, quoi: rapide, partie: exact-sans }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

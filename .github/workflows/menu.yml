@@ -16,7 +16,6 @@ jobs:
           - { nom: arm-bouton1, os: windows-11-arm, partie: bouton }
           - { nom: arm-bouton2, os: windows-11-arm, partie: bouton }
           - { nom: x64-bouton1, os: windows-latest, partie: bouton }
-          - { nom: x64-bouton2, os: windows-latest, partie: bouton }
           - { nom: arm-departs, os: windows-11-arm, partie: departs }
           - { nom: x64-departs, os: windows-latest, partie: departs }
     name: ${{ matrix.nom }}

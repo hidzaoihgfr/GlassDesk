@@ -18,8 +18,10 @@ pub struct Door {
     all: Canvas,
     /// Le bouton de Windows, dessous.
     button: RefCell<Option<FrameworkElement>>,
-    /// Sa place : bord gauche et largeur.
+    /// Sa place : bord gauche et largeur. Celle du calque. Et ce qu'il couvrait quand le bouton s'est mis à glisser.
     at: Cell<(f64, f64)>,
+    shown: Cell<(f64, f64)>,
+    from: Cell<Option<((f64, f64), Instant)>>,
     /// La dernière recherche sans succès : la barre se redessine sans cesse, inutile de tout parcourir à chaque fois.
     missed: Cell<Option<Instant>>,
     layout: i64,
@@ -29,6 +31,13 @@ thread_local! {
     /// Le bouton droit de la souris est enfoncé.
     static RIGHT: Cell<bool> = const { Cell::new(false) };
     static DOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Le temps que Windows met à faire glisser ses icônes, en millièmes de seconde.
+const SLIDE: u32 = 450;
+
+fn is_apart(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() > 0.4 || (a.1 - b.1).abs() > 0.4
 }
 
 impl Door {
@@ -79,10 +88,10 @@ impl Door {
         Grid::SetRowSpan(&f, 16)?;
         on.Children()?.Append(&e)?;
         let layout = frame.LayoutUpdated(&EventHandler::<IInspectable>::new(move |_, _| {
-            crate::with_door(key, |d| d.measure());
+            crate::with_door(key, |d| d.measure(false));
             Ok(())
         }))?;
-        Ok(Door { on, frame, all, button: RefCell::new(None), at: Cell::new((0.0, 0.0)), missed: Cell::new(None), layout })
+        Ok(Door { on, frame, all, button: RefCell::new(None), at: Cell::new((0.0, 0.0)), shown: Cell::new((0.0, 0.0)), from: Cell::new(None), missed: Cell::new(None), layout })
     }
 
     /// Où est ce bouton, s'il se voit : bord gauche et largeur. Windows garde parfois d'anciens boutons loin de l'écran.
@@ -115,14 +124,36 @@ impl Door {
         new
     }
 
-    /// Reste posé sur le bouton, où que Windows le mette.
-    pub fn measure(&self) {
-        let (x, w) = self.find().and_then(|b| self.spot(&b)).unwrap_or((0.0, 0.0));
-        let old = self.at.get();
-        if (old.0 - x).abs() > 0.4 || (old.1 - w).abs() > 0.4 {
-            self.at.set((x, w));
-            let _ = self.all.SetMargin(Thickness { Left: x, Top: 0.0, Right: 0.0, Bottom: 0.0 });
-            let _ = self.all.SetWidth(w);
+    /// Reste posé sur le bouton, où que Windows le mette. `again` : c'est la minuterie qui le demande.
+    pub fn measure(&self, again: bool) {
+        let Some(to) = self.find().and_then(|b| self.spot(&b)) else {
+            // Perdu pendant que la barre se réorganise. Elle ne dira peut-être pas qu'elle a fini : on regarde de nouveau. En attendant,
+            // le calque reste où il est ; il ne s'en va qu'une fois le bouton vraiment parti.
+            if crate::seek(130, again) > 6 {
+                self.at.set((0.0, 0.0));
+                self.cover((0.0, 0.0));
+            }
+            return;
+        };
+        let old = self.at.replace(to);
+        if old.1 > 0.0 && is_apart(old, to) {
+            self.from.set(Some((self.shown.get(), Instant::now())));
+        }
+        // Les icônes glissent vers leur nouvelle place : tant qu'elles bougent, il couvre tout le chemin.
+        match self.from.get().map(|(f, t)| (f, t.elapsed().as_millis() as u32)).filter(|(_, ms)| *ms < SLIDE) {
+            Some(((x, w), ms)) => {
+                let left = x.min(to.0);
+                self.cover((left, (x + w).max(to.0 + to.1) - left));
+                crate::seek(SLIDE - ms + 20, false);
+            }
+            None => self.cover(to),
+        }
+    }
+    fn cover(&self, at: (f64, f64)) {
+        if is_apart(self.shown.get(), at) {
+            self.shown.set(at);
+            let _ = self.all.SetMargin(Thickness { Left: at.0, Top: 0.0, Right: 0.0, Bottom: 0.0 });
+            let _ = self.all.SetWidth(at.1);
             #[cfg(feature = "essai")]
             let _ = std::fs::write("C:\\Users\\Public\\glassdesk-bouton.txt", self.describe());
         }

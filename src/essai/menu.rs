@@ -874,6 +874,11 @@ pub fn run(part: &str) -> Result<()> {
         desk.close();
         return Ok(());
     }
+    if part == "bouton" {
+        moving(&shared, &desk);
+        desk.close();
+        return Ok(());
+    }
     if part != "secours" {
         gestures(&shared, start);
     }
@@ -881,6 +886,47 @@ pub fn run(part: &str) -> Result<()> {
         rescue(&shared, desk)?;
     }
     Ok(())
+}
+
+/// Une application qui s'ouvre ou se ferme décale toute la barre. Le bouton Démarrer, déplacé, est-il encore à nous ?
+fn moving(shared: &Shared, desk: &Desk) {
+    let looks = [Look::Island, Look::Clear, Look::Plain];
+    let (mut wrong, mut moves, mut extra, n) = (vec![], 0, None, 60);
+    for i in 0..n {
+        if i % 20 == 0 {
+            shared.config.lock().look = looks[i / 20 % 3];
+            desk.dress();
+            pause(1500);
+        }
+        let from = start_button();
+        extra = match extra.take() {
+            Some(h) => {
+                finish(h);
+                None
+            }
+            None => Some(fake(WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW, 420, 300)),
+        };
+        let wait = [90, 200, 350, 600, 1000][i % 5];
+        pause(wait);
+        let Some((x, y)) = start_button() else { continue };
+        moves += (from != Some((x, y))) as u32;
+        // Droit dessus, sans passer par le reste de la barre : la survoler la ferait se redessiner.
+        mouse_to(x, y);
+        pause(30);
+        button(MOUSEEVENTF_LEFTDOWN, 0);
+        pause(40);
+        button(MOUSEEVENTF_LEFTUP, 0);
+        let mine = soon(1500, ours).is_some();
+        if !mine || theirs() {
+            wrong.push((i, wait, x));
+            photo(&format!("79-bouton-manque-{i}"));
+        }
+        mouse_to(520, 300);
+        tidy();
+        pause(250);
+    }
+    extra.into_iter().for_each(finish);
+    check(wrong.is_empty() && moves > n as u32 / 2, &format!("la barre a bougé {moves} fois sur {n} : le bouton a manqué {} fois {wrong:?}", wrong.len()));
 }
 
 /// Ouvrir, chercher, ranger, et tout ce que Windows doit continuer à faire.

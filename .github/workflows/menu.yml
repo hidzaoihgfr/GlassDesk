@@ -13,8 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-gestes, os: windows-11-arm, partie: alttab gestes }
-          - { nom: arm-gestes2, os: windows-11-arm, partie: alttab gestes }
+          - { nom: arm-bouton1, os: windows-11-arm, partie: bouton }
+          - { nom: arm-bouton2, os: windows-11-arm, partie: bouton }
+          - { nom: x64-bouton1, os: windows-latest, partie: bouton }
+          - { nom: x64-bouton2, os: windows-latest, partie: bouton }
+          - { nom: arm-departs, os: windows-11-arm, partie: departs }
+          - { nom: x64-departs, os: windows-latest, partie: departs }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -65,14 +69,14 @@ jobs:
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
       - name: Le menu Démarrer
-        if: contains('gestes secours jeux repos sommeil', matrix.partie) || startsWith(matrix.partie, 'alttab')
+        if: contains('gestes secours jeux repos sommeil bouton departs', matrix.partie) || startsWith(matrix.partie, 'alttab')
         timeout-minutes: 9
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          if ("${{ matrix.partie }}" -like "alttab*") { target\release\glassdesk.exe --essai-${{ matrix.partie }} } elseif ("${{ matrix.partie }}" -in "repos", "sommeil") { target\release\glassdesk.exe --essai-repos ${{ matrix.partie }} } else { target\release\glassdesk.exe --essai-menu ${{ matrix.partie }} }
+          if ("${{ matrix.partie }}" -like "alttab*") { target\release\glassdesk.exe --essai-${{ matrix.partie }} } elseif ("${{ matrix.partie }}" -eq "departs") { 1..4 | ForEach-Object { target\release\glassdesk.exe --essai-departs } } elseif ("${{ matrix.partie }}" -in "repos", "sommeil") { target\release\glassdesk.exe --essai-repos ${{ matrix.partie }} } else { target\release\glassdesk.exe --essai-menu ${{ matrix.partie }} }
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c

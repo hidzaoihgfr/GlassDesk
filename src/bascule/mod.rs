@@ -152,9 +152,14 @@ pub struct Bascule {
 impl Bascule {
     /// S'ouvre sur ces fenêtres, la plus récente d'abord. `most` : la place du panneau.
     pub fn open(&mut self, windows: Vec<Opened>, most: Vec2) {
-        self.layout = Layout::new(&windows.iter().map(|w| w.size).collect::<Vec<_>>(), most);
         self.icons.retain(|id, _| windows.iter().any(|w| w.id == *id));
-        (self.windows, self.chosen, self.frame, self.glow) = (windows, 0, None, 0.0);
+        (self.windows, self.chosen, self.glow) = (windows, 0, 0.0);
+        self.fit(most);
+    }
+    /// Se range dans cette place, qui a pu changer.
+    pub fn fit(&mut self, most: Vec2) {
+        self.layout = Layout::new(&self.windows.iter().map(|w| w.size).collect::<Vec<_>>(), most);
+        self.frame = None;
     }
     pub fn step(&mut self, s: Step) {
         let n = self.windows.len();

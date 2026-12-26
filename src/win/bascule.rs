@@ -201,8 +201,8 @@ impl View {
         let s = unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()?;
         (s.cx > 1 && s.cy > 1).then(|| vec2(s.cx as f32, s.cy as f32))
     }
-    fn place(&self, r: RECT) {
-        let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY, rcDestination: r, opacity: 0, fVisible: true.into(), ..Default::default() };
+    fn place(&self, r: RECT, shown: f32) {
+        let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY, rcDestination: r, opacity: (255.0 * shown).round() as u8, fVisible: true.into(), ..Default::default() };
         let _ = unsafe { DwmUpdateThumbnailProperties(self.0, &p) };
     }
     fn fade(&self, shown: f32) {
@@ -250,6 +250,8 @@ struct Panel {
     recent: Vec<isize>,
     /// Celle qui était devant quand le panneau s'est ouvert.
     before: HWND,
+    /// Elle était déjà réduite.
+    small: bool,
     /// La souris ne compte qu'une fois bougée : le panneau a pu s'ouvrir sous elle.
     still: Option<POINT>,
     camera: Camera,
@@ -280,6 +282,7 @@ impl Panel {
             birth: Instant::now(),
             recent: vec![unsafe { GetForegroundWindow() }.0 as isize],
             before: HWND::default(),
+            small: false,
             still: None,
             camera: Camera::new(),
             left: None,
@@ -362,27 +365,40 @@ impl Panel {
             }
         }
         self.before = unsafe { GetForegroundWindow() };
+        self.small = unsafe { IsIconic(self.before) }.as_bool();
         // Déjà dans l'une d'elles, on passe à la suivante. Depuis le bureau, on revient à la dernière.
         let inside = v.first().is_some_and(|h| ouvertes::listed(self.before) == Some(*h));
         self.views = v.iter().map(|h| View::new(self.under, *h)).collect();
         let known = ICONS.lock();
         let all: Vec<Opened> = v.iter().zip(&self.views).map(|(h, t)| Opened { id: h.0 as isize, name: ouvertes::name(*h), icon: known.get(&(h.0 as isize)).cloned(), size: t.as_ref().and_then(|t| t.size()).unwrap_or_else(|| ouvertes::size(*h)) }).collect();
         drop(known);
-        let (r, scale) = screen();
         let n = all.len();
-        self.b.open(all, vec2((r.right - r.left) as f32 * 0.86, (r.bottom - r.top) as f32 * 0.80) / scale);
+        self.b.open(all, vec2(800.0, 600.0));
         self.b.chosen = match (back, inside) {
             _ if n == 0 => 0,
             (true, _) => n - 1,
             (false, i) => (i as usize).min(n - 1),
         };
+        self.fit();
+    }
+    /// Au milieu de l'écran où est la souris.
+    fn fit(&mut self) {
+        let (r, scale) = screen();
         self.scale = scale;
+        self.b.fit(vec2((r.right - r.left) as f32 * 0.86, (r.bottom - r.top) as f32 * 0.80) / scale);
         let size = (self.b.layout.size + vec2(2.0 * AROUND, 2.0 * AROUND)) * scale;
         let (w, h) = (size.x.round() as i32, size.y.round() as i32);
         let (x, y) = ((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2);
         self.place = RECT { left: x, top: y, right: x + w, bottom: y + h };
     }
-    /// Met les fenêtres et les aperçus à leur place.
+    /// Met les deux fenêtres à cette place, au-dessus de tout.
+    fn stand(&self) {
+        let r = self.place;
+        for h in [self.under, self.glass] {
+            let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW | SWP_NOACTIVATE) };
+        }
+    }
+    /// Met l'image et les aperçus à leur taille.
     fn settle(&mut self) {
         let r = self.place;
         if let Some(Err(e)) = self.canvas.as_mut().map(|c| c.resize(((r.right - r.left).max(8) as u32, (r.bottom - r.top).max(8) as u32))) {
@@ -393,7 +409,7 @@ impl Panel {
                 // Un peu plus grand que le trou, sans se déformer : le bureau ne se voit jamais entre les deux.
                 let (c, hole) = ((v.center() + vec2(AROUND, AROUND)) * self.scale, v.size() * self.scale + vec2(2.0, 2.0));
                 let half = w.size * (hole.x / w.size.x).max(hole.y / w.size.y) / 2.0;
-                t.place(RECT { left: (c.x - half.x).floor() as i32, top: (c.y - half.y).floor() as i32, right: (c.x + half.x).ceil() as i32, bottom: (c.y + half.y).ceil() as i32 });
+                t.place(RECT { left: (c.x - half.x).floor() as i32, top: (c.y - half.y).floor() as i32, right: (c.x + half.x).ceil() as i32, bottom: (c.y + half.y).ceil() as i32 }, self.shown);
             }
         }
     }
@@ -448,10 +464,7 @@ impl Panel {
     }
     fn open(&mut self, asked: Instant) {
         let game = veille::is_full() && !menu::is_shell(self.before);
-        let r = self.place;
-        for h in [self.under, self.glass] {
-            let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW | SWP_NOACTIVATE) };
-        }
+        self.stand();
         self.still = Some(cursor());
         self.settle();
         if self.canvas.is_none() {
@@ -459,6 +472,7 @@ impl Panel {
         }
         let ahead = self.lead(game);
         if self.b.back.is_none() || self.is_past() {
+            let r = self.place;
             let back = self.camera.take(r).unwrap_or_else(|| behind(r, self.soft()));
             self.b.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
         }
@@ -511,7 +525,10 @@ impl Panel {
     }
     /// Échap : la fenêtre d'avant reprend sa place.
     fn quit(&mut self) {
-        if self.is_seen() && unsafe { GetForegroundWindow() } == self.glass {
+        if self.is_seen() && !self.small && unsafe { IsIconic(self.before) }.as_bool() {
+            // Un vieux jeu en plein écran s'est réduit tout seul en nous laissant la main : il la retrouve.
+            ouvertes::go(self.before);
+        } else if self.is_seen() && unsafe { GetForegroundWindow() } == self.glass {
             let there = |h: &HWND| unsafe { IsWindowVisible(*h).as_bool() && !IsIconic(*h).as_bool() };
             // Le menu Démarrer s'est refermé entre-temps : la dernière fenêtre utilisée, alors.
             if let Some(h) = Some(self.before).into_iter().chain(self.b.windows.iter().map(|w| HWND(w.id as *mut _))).find(there) {
@@ -565,9 +582,13 @@ impl Panel {
                     self.close();
                 }
             }
+            // Un vieux jeu qui perd la main rend à l'écran sa taille d'avant : le panneau reste, à sa nouvelle place.
             Word::Resized => {
                 if self.is_seen() {
-                    self.quit();
+                    self.fit();
+                    self.settle();
+                    self.stand();
+                    self.next = Some(Instant::now());
                 }
             }
             _ if !self.is_seen() => {}

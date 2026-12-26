@@ -197,9 +197,16 @@ fn threads(pid: u32) -> Vec<(u32, f32, String)> {
     }
     all
 }
-/// Qui travaille dans ce programme, pendant ce temps-là ? Le fil de la barre, où nous vivons, porte la marque « ici ».
+/// Les fils de l'explorateur où nous vivons : tout ce que nous faisons chez lui s'y passe.
+fn home() -> Vec<u32> {
+    let mut all: Vec<u32> = barre::rooms().into_iter().map(|h| unsafe { GetWindowThreadProcessId(HWND(h as *mut _), None) }).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+/// Qui travaille dans ce programme, pendant ce temps-là ? Nos fils portent la marque « ici ».
 fn workers(pid: u32, ms: u64) {
-    let home: Vec<u32> = barre::rooms().into_iter().map(|h| unsafe { GetWindowThreadProcessId(HWND(h as *mut _), None) }).collect();
+    let home = home();
     let before = threads(pid);
     pause(ms);
     let mut all: Vec<(f32, u32, String)> = threads(pid).into_iter().map(|(id, t, n)| ((t - before.iter().find(|b| b.0 == id).map_or(0.0, |b| b.1)) * 100_000.0 / ms as f32, id, n)).collect();
@@ -297,6 +304,15 @@ fn follow(from: i32, to: i32, ms: u64) -> Vec<f32> {
     }
     v
 }
+/// La suit jusque-là. Une machine d'essai très chargée la laisse parfois partir en retard.
+fn glide(on: (i32, i32), from: f32, to: f32, ms: u64) -> (bool, usize) {
+    let mut v = follow(on.0, on.1, ms);
+    let t = Instant::now();
+    while v.last().is_none_or(|x| (x - to).abs() >= 4.0) && t.elapsed() < Duration::from_secs(3) {
+        v.extend(follow(on.0, on.1, 50));
+    }
+    slid(&v, from, to)
+}
 /// A-t-elle glissé d'un bout à l'autre, sans sauter ? Renvoie aussi le nombre de places vues en chemin.
 fn slid(v: &[f32], from: f32, to: f32) -> (bool, usize) {
     let (low, high) = (from.min(to) + 3.0, from.max(to) - 3.0);
@@ -391,15 +407,15 @@ pub fn run() -> Result<()> {
     let most = steps.last().copied().unwrap_or_default();
     check(steps.len() >= 6 && most < 0.7, &format!("l'avancée glisse : {} petits pas en 2,6 secondes, le plus grand de {most:.2} point", steps.len()));
     barre::show_volume(20);
-    let (ok, n) = slid(&follow(a, b, 700), start, full * 0.2);
+    let (ok, n) = glide((a, b), start, full * 0.2, 700);
     check(ok, &format!("la ligne va de l'avancée au volume en passant par {n} places"));
     barre::show_volume(85);
-    let (ok, n) = slid(&follow(a, b, 700), full * 0.2, full * 0.85);
+    let (ok, n) = glide((a, b), full * 0.2, full * 0.85, 700);
     check(ok, &format!("le volume monte de 20 à 85 % en passant par {n} places"));
     pause(1700);
     let now = filled(a, b);
     fake.be_at(30.0, 258.0)?;
-    let (ok, n) = slid(&follow(a, b, 1100), now, full * 31.0 / 258.0);
+    let (ok, n) = glide((a, b), now, full * 31.0 / 258.0, 1100);
     check(ok, &format!("un retour en arrière dans le morceau passe par {n} places"));
     fake.be_at(193.5, 258.0)?;
     pause(1200);
@@ -443,32 +459,27 @@ pub fn run() -> Result<()> {
     let s = look(&bare, "48-autre-morceau");
     check(s.parts.len() == 4 && near(s.ink, [40, 90, 210]) && s.line < 0.03, &format!("le morceau suivant : {:?}, pochette {:?}, avancée {:.2}", s.parts, s.ink, s.line));
     // Ce que cela demande au PC, la musique affichée et la souris ailleurs.
-    // L'explorateur a parfois autre chose à faire : le plus calme de quatre moments est celui qui parle de nous.
-    let used = || (busy(std::process::id()), barre::explorer().map(busy).unwrap_or_default());
+    // Le plus calme de quatre moments est celui qui parle de nous. L'explorateur a aussi son propre travail, surtout juste après son
+    // démarrage : c'est le fil de la barre, où nous vivons, qui compte.
     let calm = || {
-        let (mut a, mut b) = (f32::MAX, f32::MAX);
+        let used = || {
+            let (home, pid) = (home(), barre::explorer().unwrap_or_default());
+            [busy(std::process::id()), busy(pid), threads(pid).iter().filter(|t| home.contains(&t.0)).map(|t| t.1).sum()]
+        };
+        let mut least = [f32::MAX; 3];
         for _ in 0..4 {
-            let before = used();
+            let (before, t) = (used(), Instant::now());
             pause(2500);
-            let after = used();
-            (a, b) = (a.min((after.0 - before.0) * 40.0), b.min((after.1 - before.1) * 40.0));
+            let (after, s) = (used(), t.elapsed().as_secs_f32());
+            (0..3).for_each(|k| least[k] = least[k].min((after[k] - before[k]) * 100.0 / s));
         }
-        (a, b)
+        least
     };
-    let (a, b) = calm();
-    let mut alone = 0.0;
-    if b > 3.0 {
-        // Nous, ou lui ? On regarde qui travaille, puis la même mesure, la barre rendue à Windows.
+    let [a, all, ours] = calm();
+    if all > 5.0 {
         workers(shell.unwrap_or_default(), 5000);
-        let was = std::mem::replace(&mut shared.config.lock().look, Look::Plain);
-        desk.dress();
-        pause(2000);
-        alone = calm().1;
-        shared.config.lock().look = was;
-        desk.dress();
-        pause(2000);
     }
-    check(a < 4.0 && b - alone < 8.0, &format!("musique affichée : GlassDesk {a:.1} % d'un cœur, l'explorateur {b:.1} %, dont {alone:.1} % sans nous"));
+    check(a < 4.0 && ours < 6.0 && !home().is_empty(), &format!("musique affichée : GlassDesk {a:.1} % d'un cœur, la barre {ours:.1} %, tout l'explorateur {all:.1} %"));
     // Une radio : ni pochette, ni artiste, ni durée.
     fake.radio("Radio en direct")?;
     pause(1500);

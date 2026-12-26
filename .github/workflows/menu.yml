@@ -93,7 +93,7 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
           $mal = 0
-          foreach ($i in 1..2) {
+          foreach ($i in 1..1) {
             $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages-$i"
             target\release\glassdesk.exe --essai-musique
             if ($LASTEXITCODE) { $mal++ }

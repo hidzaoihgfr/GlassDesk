@@ -362,8 +362,9 @@ struct Face {
     /// La place est libre pour une nouvelle image.
     slot: bool,
     birth: Instant,
-    /// La fenêtre qui était devant.
+    /// La fenêtre qui était devant, et si c'était un jeu.
     before: isize,
+    game: bool,
     opened: Instant,
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
@@ -398,6 +399,7 @@ impl Face {
             slot: false,
             birth: Instant::now(),
             before: 0,
+            game: false,
             opened: Instant::now(),
             closed: None,
             left: None,
@@ -483,7 +485,7 @@ impl Face {
     fn is_dropped(&self) -> bool {
         let there = unsafe { GetForegroundWindow() };
         let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } < 0);
-        self.is_seen() && self.before != 0 && self.opened.elapsed() < Duration::from_secs(3) && unsafe { IsIconic(HWND(self.before as *mut _)) }.as_bool() && !pressed && !super::bascule::is_mine(there)
+        self.is_seen() && self.game && self.opened.elapsed() < Duration::from_secs(3) && unsafe { IsIconic(HWND(self.before as *mut _)) }.as_bool() && !pressed && !super::bascule::is_mine(there)
     }
     /// Passe devant. `None` : un jeu garde la main, et Windows ouvre son menu à la place.
     fn lead(&mut self, key: bool, game: bool) -> Option<usize> {
@@ -505,6 +507,7 @@ impl Face {
         let before = unsafe { GetForegroundWindow() };
         // La recherche de Windows couvre parfois l'écran, elle aussi : ce n'est pas un jeu.
         let game = veille::is_full() && !is_shell(before);
+        self.game = game;
         if let Phase::Closing(..) = self.phase {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
             self.menu.reset();

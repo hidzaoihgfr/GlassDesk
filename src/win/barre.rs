@@ -164,6 +164,8 @@ pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
         let nobody = HRESULT::from_win32(ERROR_NOT_FOUND.0);
+        #[cfg(feature = "essai")]
+        let from = Instant::now();
         let mut last = nobody;
         for i in 1..=60 {
             let name = wide(&format!("VisualDiagConnection{i}"));
@@ -175,6 +177,8 @@ pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
             }
         }
         if last == nobody {
+            #[cfg(feature = "essai")]
+            println!("        {pid} ne répond pas, en {:.1?}", from.elapsed());
             return Ok(false);
         }
         if last.is_err() {

@@ -697,15 +697,15 @@ fn rouse() {
     use std::io::Write;
     let mut t = String::new();
     for p in pieces().iter().filter(|p| p.kind == Kind::Tint) {
-        let mut at = p.what.clone();
+        let (mut at, mut slider) = (p.what.clone(), None);
+        // Ses parents aussi : l'un d'eux l'éteint.
         while let Ok(up) = VisualTreeHelper::GetParent(&at) {
-            if let Ok(r) = up.cast::<RangeBase>() {
-                let done = r.cast::<Control>().and_then(|c| c.SetIsEnabled(true)).and_then(|_| up.SetValue(&RangeBase::ValueProperty()?, &PropertyValue::CreateDouble(62.0)?));
-                t += &format!("curseur réveillé : {done:?}\r\n");
-                break;
-            }
+            let _ = up.cast::<Control>().and_then(|c| c.SetIsEnabled(true));
+            slider = slider.or(up.cast::<RangeBase>().ok());
             at = up;
         }
+        let done = slider.map(|r| r.cast::<DependencyObject>().and_then(|d| d.SetValue(&RangeBase::ValueProperty()?, &PropertyValue::CreateDouble(62.0)?)));
+        t += &format!("curseur réveillé : {done:?}\r\n");
     }
     // À la place du curseur, dans sa case.
     let show = || -> Result<String> {

@@ -418,11 +418,25 @@ fn waking() -> Result<()> {
     info(&format!("notification de Windows en {t:?}"));
     until(12, || windows().is_empty());
 
-    // GlassDesk s'ouvre pendant qu'il dort : personne ne peut y entrer, il faut attendre son réveil.
+    // GlassDesk s'ouvre pendant qu'il dort : personne ne peut y entrer, il faut attendre son réveil. D'abord pile pendant que GlassDesk
+    // frappe à la porte.
     let t = until(50, asleep);
     info(&format!("endormi en {t:?}"));
     let shared = settings(Look::Island, true);
     shared.config.lock().toasts = true;
+    let desk = Desk::start(shared.clone());
+    pause(1300);
+    closely("129-pendant-l-attente", || drop(toast("Emma", "Tu dors ?", "")));
+    check(dressed(), "réveillé pendant que GlassDesk frappait, il est habillé");
+    until(12, || windows().is_empty());
+    desk.close();
+    // Puis bien plus tard. Un programme tout neuf, que GlassDesk n'a pas encore vu.
+    kill(&["ShellExperienceHost.exe"]);
+    pause(1500);
+    show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
+    until(12, || windows().is_empty());
+    let t = until(50, asleep);
+    info(&format!("un autre, endormi en {t:?}, habillé {}", dressed()));
     let desk = Desk::start(shared.clone());
     pause(9000);
     let t = until(30, asleep);

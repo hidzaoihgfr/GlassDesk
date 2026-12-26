@@ -170,6 +170,10 @@ struct Tried {
     leash: isize,
     /// La bibliothèque vient d'entrer, et va s'annoncer.
     inside: Option<Instant>,
+    /// La dernière fois, il n'a pas répondu.
+    deaf: bool,
+    /// Combien de fois la bibliothèque d'avant a été priée de partir.
+    asked: u32,
     /// La dernière chose dite, et à qui.
     said: Option<u8>,
     told: Vec<isize>,
@@ -178,7 +182,8 @@ impl Tried {
     /// Une vérification. Renvoie le temps à attendre avant la suivante, sauf si ce programme se réveille d'ici là.
     fn step(&mut self, who: &Host, on: u8) -> Duration {
         // Tout juste réveillé, il met un moment à répondre. Endormi, inutile d'insister.
-        let soon = if SINCE.get().is_some_and(|t| t.elapsed() < Duration::from_secs(4)) { Duration::from_millis(25) } else { CALM };
+        let fresh = SINCE.get().is_some_and(|t| t.elapsed() < Duration::from_secs(4));
+        let soon = if fresh { Duration::from_millis(25) } else { CALM };
         let Some(pid) = host(who.file) else { return soon };
         if self.pid != pid {
             *self = Tried { pid, ..Default::default() };
@@ -189,8 +194,10 @@ impl Tried {
             for d in old {
                 let _ = unsafe { PostMessageW(Some(HWND(d as *mut _)), LEAVE, WPARAM(0), LPARAM(0)) };
             }
-            return soon.min(Duration::from_secs(2));
+            self.asked += 1;
+            return if self.asked < 10 { soon.min(Duration::from_millis(300)) } else { soon };
         }
+        self.asked = 0;
         let doors = doors(CLASS, pid);
         if doors.is_empty() {
             if on == 0 || self.times >= 3 {
@@ -199,10 +206,16 @@ impl Tried {
             if self.inside.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
                 return Duration::from_millis(100);
             }
+            // Il a déjà fait la sourde oreille, trois secondes durant, et ne s'est pas réveillé depuis : le lui redemander ferait seulement
+            // manquer son réveil.
+            if self.deaf && !fresh {
+                return CALM;
+            }
             if self.leash == 0 {
                 self.leash = leash(pid);
             }
             let r = barre::library().and_then(|l| share(&l).and_then(|_| barre::attach(pid, &l, &format!("{on},{}", self.leash))));
+            self.deaf = matches!(r, Ok(false));
             return match r {
                 Ok(false) => soon,
                 Ok(true) => {

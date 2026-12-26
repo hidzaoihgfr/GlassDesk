@@ -15,9 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-rapide, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
-          - { nom: x64-rapide, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
-          - { nom: x64-sobre, os: windows-latest, partie: verre }
+          - { nom: arm-rapide, os: windows-11-arm, quoi: rapide, partie: verre, bavarde: oui, effets: oui }
+          - { nom: arm-eveil, os: windows-11-arm, quoi: notifs, partie: eveil, effets: oui }
+          - { nom: x64-eveil, os: windows-latest, quoi: notifs, partie: eveil, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -90,7 +90,7 @@ jobs:
             $w = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$p"; New-Item $w -Force | Out-Null
             Set-ItemProperty $w DumpFolder "C:\pannes"; Set-ItemProperty $w DumpType 1 -Type DWord; Set-ItemProperty $w DumpCount 9 -Type DWord
           }
-          target\release\glassdesk.exe --essai-rapide ${{ matrix.partie }}
+          target\release\glassdesk.exe --essai-${{ matrix.quoi }} ${{ matrix.partie }}
           $c = $LASTEXITCODE
           Start-Sleep 2
           $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1

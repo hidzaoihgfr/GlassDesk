@@ -329,6 +329,20 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     let heard = [b.news(), c.news()];
     check(!heard.iter().flatten().any(|t| t == "menu"), "et sans ouvrir de menu");
 
+    // Deux de suite, sans souffler : on revient où l'on était.
+    let from = front();
+    let n = SEEN.lock().1.len();
+    for _ in 0..2 {
+        key(VK_LMENU, false);
+        key(VK_TAB, false);
+        pause(6);
+        key(VK_TAB, true);
+        key(VK_LMENU, true);
+        pause(24);
+    }
+    let t = soon(1000, || front() == from);
+    pause(250);
+    check(t.is_some() && front() == from && SEEN.lock().1.len() == n, &format!("deux appuis en soixante millièmes de seconde : retour en {t:?} ms à {}", describe(front())));
     // Tab gardé un peu trop longtemps : la fenêtre qui arrive n'en reçoit rien.
     (b.news(), c.news());
     key(VK_LMENU, false);

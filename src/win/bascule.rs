@@ -280,7 +280,7 @@ impl Panel {
             next: None,
             slot: false,
             birth: Instant::now(),
-            recent: vec![unsafe { GetForegroundWindow() }.0 as isize],
+            recent: vec![],
             before: HWND::default(),
             small: false,
             still: None,
@@ -355,8 +355,20 @@ impl Panel {
         matches!(self.phase, Phase::Opening(_) | Phase::Open)
     }
 
+    /// Cette fenêtre vient de passer devant toutes les autres.
+    fn note(&mut self, h: HWND) {
+        if h != self.glass && h != self.under {
+            self.recent.retain(|r| *r != h.0 as isize);
+            self.recent.insert(0, h.0 as isize);
+            self.recent.truncate(80);
+        }
+    }
     /// Les fenêtres ouvertes, la dernière utilisée d'abord, et celle qu'un Tab choisit.
     fn list(&mut self, back: bool) {
+        self.before = unsafe { GetForegroundWindow() };
+        self.small = unsafe { IsIconic(self.before) }.as_bool();
+        // Windows ne l'a peut-être pas encore annoncée : deux appuis très rapprochés.
+        self.note(self.before);
         let every = ouvertes::all();
         let mut v: Vec<HWND> = vec![];
         for h in self.recent.iter().filter_map(|h| ouvertes::listed(HWND(*h as *mut _))).chain(every.iter().copied()) {
@@ -366,8 +378,6 @@ impl Panel {
         }
         // Au-delà, elles ne tiendraient plus à l'écran.
         v.truncate(100);
-        self.before = unsafe { GetForegroundWindow() };
-        self.small = unsafe { IsIconic(self.before) }.as_bool();
         // Déjà dans l'une d'elles, on passe à la suivante. Depuis le bureau, on revient à la dernière.
         let inside = v.first().is_some_and(|h| ouvertes::listed(self.before) == Some(*h));
         self.views = v.iter().map(|h| View::new(self.under, *h)).collect();
@@ -493,14 +503,16 @@ impl Panel {
         }
         let _ = asked;
     }
-    /// S'en va en douceur, ou d'un coup s'il ne s'est pas encore montré.
+    /// S'en va en douceur.
     fn close(&mut self) {
         alttab::ON.store(false, Relaxed);
         if self.is_seen() {
             self.phase = Phase::Closing(Instant::now());
             self.next = Some(Instant::now());
-        } else if !matches!(self.phase, Phase::Closing(_)) {
-            self.hide();
+        } else if let Phase::Waiting(_) = self.phase {
+            // Rien n'a été montré : rien à effacer.
+            (self.phase, self.next) = (Phase::Hidden, None);
+            self.views.clear();
         }
     }
     /// Alt est relâché, ou une fenêtre a été cliquée : on y va.
@@ -581,13 +593,10 @@ impl Panel {
                 }
             }
             Word::Front(h) => {
-                if h != self.glass.0 as isize && h != self.under.0 as isize {
-                    self.recent.retain(|r| *r != h);
-                    self.recent.insert(0, h);
-                    self.recent.truncate(80);
-                    if let Some(w) = ouvertes::listed(HWND(h as *mut _)).filter(|w| !ICONS.lock().contains_key(&(w.0 as isize))) {
-                        let _ = self.icons.send(vec![w.0 as isize]);
-                    }
+                let h = HWND(h as *mut _);
+                self.note(h);
+                if let Some(w) = ouvertes::listed(h).filter(|w| !ICONS.lock().contains_key(&(w.0 as isize))) {
+                    let _ = self.icons.send(vec![w.0 as isize]);
                 }
             }
             // Un clic à côté le referme. Sinon, c'est une fenêtre qui s'est mise devant toute seule : le clavier est lu ailleurs.

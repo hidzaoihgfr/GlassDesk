@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, veille, wide};
+    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, panneaux, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -31,12 +31,13 @@ mod real {
         music: Mutex<Option<musique::Player>>,
         start: Mutex<Option<menu::StartMenu>>,
         tab: Mutex<Option<bascule::Switcher>>,
+        toasts: Mutex<Option<panneaux::Keeper>>,
         held: AtomicBool,
     }
 
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
-            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), tab: Mutex::new(None), held: AtomicBool::new(false), shared };
+            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), tab: Mutex::new(None), toasts: Mutex::new(Some(panneaux::Keeper::start(shared.clone()))), held: AtomicBool::new(false), shared };
             d.show();
             d.serve();
             economiseur::watch(d.shared.clone());
@@ -72,12 +73,16 @@ mod real {
             if let Some(m) = &*self.music.lock() {
                 m.refresh();
             }
+            if let Some(t) = &*self.toasts.lock() {
+                t.refresh();
+            }
         }
         /// Rend le bureau à Windows, comme il était.
         pub fn close(&self) {
             economiseur::stop();
             drop(self.start.lock().take());
             drop(self.tab.lock().take());
+            drop(self.toasts.lock().take());
             drop(self.music.lock().take());
             drop(self.bar.lock().take());
             self.fond.close();

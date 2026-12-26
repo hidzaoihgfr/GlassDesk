@@ -59,7 +59,7 @@ struct Bubble {
 
 impl Bubble {
     fn new(root: &ContainerVisual, fill: Rectangle) -> Result<Bubble> {
-        let glass = Glass::new(&root.Compositor()?)?;
+        let glass = Glass::new(&root.Compositor()?, ROUND, 1.0, 1.0)?;
         fill.SetOpacity(0.0)?;
         glass.root.SetOpacity(0.0)?;
         root.Children()?.InsertAtTop(&glass.root)?;

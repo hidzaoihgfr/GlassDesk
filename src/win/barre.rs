@@ -16,7 +16,8 @@ struct Known {
     leaves: bool,
 }
 /// La première est celle livrée ici.
-const KNOWN: [Known; 8] = [
+const KNOWN: [Known; 9] = [
+    Known { class: w!("GlassDeskBarre9"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre8"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre7"), most: 3, leaves: true },
     Known { class: w!("GlassDeskBarre6"), most: 3, leaves: true },
@@ -142,7 +143,7 @@ pub fn give_way() -> bool {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded() -> bool {
-    !doors(w!("GlassDeskBarre9")).is_empty()
+    !doors(w!("GlassDeskBarre10")).is_empty()
 }
 
 type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
@@ -150,30 +151,40 @@ type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWST
 /// Demande à Windows de charger la bibliothèque dans l'explorateur, avec son premier réglage.
 pub fn load(library: &Path, d: Dress) -> Result<()> {
     let pid = explorer().context("la barre des tâches n'est pas encore là")?;
-    let path = wide(&library.to_string_lossy());
-    let first = wide(&format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options));
+    if !attach(pid, library, &format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options))? {
+        bail!("refusé : l'explorateur ne répond pas");
+    }
+    Ok(())
+}
+/// La charge dans ce programme de Windows, avec ce premier réglage. `false` : il ne répond pas, trop jeune ou endormi.
+pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
+    let (path, first) = (wide(&library.to_string_lossy()), wide(first));
     unsafe {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
-        let mut last = HRESULT(0);
+        let nobody = HRESULT::from_win32(ERROR_NOT_FOUND.0);
+        let mut last = nobody;
         for i in 1..=60 {
             let name = wide(&format!("VisualDiagConnection{i}"));
             last = f(PCWSTR(name.as_ptr()), pid, PCWSTR::null(), PCWSTR(path.as_ptr()), ID, PCWSTR(first.as_ptr()));
-            if last != HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+            if last != nobody {
                 #[cfg(feature = "essai")]
                 println!("        branché sur {i} : {:#010x}", last.0);
                 break;
             }
         }
+        if last == nobody {
+            return Ok(false);
+        }
         if last.is_err() {
-            bail!("l'explorateur a refusé : {:#010x} {}", last.0, last.message());
+            bail!("refusé : {:#010x} {}", last.0, last.message());
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// La barre est-elle dessinée ? Trop tôt, l'explorateur refuserait la bibliothèque, et pour de bon.
-fn is_drawn() -> bool {
+pub fn is_drawn() -> bool {
     unsafe {
         let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) else { return false };
         IsWindowVisible(h).as_bool() && FindWindowExW(Some(h), None, w!("Windows.UI.Composition.DesktopWindowContentBridge"), None).is_ok_and(|b| !b.is_invalid())
@@ -194,11 +205,14 @@ const LIBRARY: &[u8] = include_bytes!("../../barre/barre.dll");
 const LIBRARY: &[u8] = &[];
 
 /// Écrit la bibliothèque sur le disque, sous un nom propre à son contenu : l'explorateur garde l'ancienne ouverte.
-fn library() -> Result<std::path::PathBuf> {
+pub fn library() -> Result<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     if LIBRARY.is_empty() {
         bail!("cette construction n'a pas la partie qui habille la barre");
     }
+    // La barre et les notifications la demandent au même moment : une seule l'écrit, l'autre attend qu'elle soit entière.
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
     let d = crate::config::store();
     let name = format!("barre-{}.dll", &hex::encode(Sha256::digest(LIBRARY))[..10]);
     let to = d.join(&name);

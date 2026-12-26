@@ -9,6 +9,7 @@
 mod groupe;
 mod ilot;
 mod musique;
+mod panneaux;
 mod plan;
 mod porte;
 mod verre;
@@ -22,8 +23,9 @@ use porte::Door;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR};
 
@@ -31,9 +33,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre8");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre9");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre10");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -265,6 +267,47 @@ pub(crate) fn with_door(key: u64, f: impl FnOnce(&Door)) {
     }
 }
 
+/// Les textes d'une annonce : à nous (1), à Windows (2), ou on ne sait pas encore (0).
+pub(crate) static TEXTS: AtomicU8 = AtomicU8::new(0);
+/// À appeler à la fin de chaque annonce. Windows donne ses textes (type, nom, provenance) à celui qui l'écoute, qui doit les libérer :
+/// « we are giving ownership of these strings to the callback », dit le code public de XAML, `LiveVisualTree.cpp`. Oubliés, ils
+/// s'entassent. Par prudence, les premières annonces servent à vérifier que Windows ne les libère pas lui-même : il redonnerait alors
+/// vite les mêmes adresses.
+pub(crate) fn free_texts(e: &VisualElement) {
+    static FIRST: Mutex<Vec<usize>> = Mutex::new(vec![]);
+    match TEXTS.load(Ordering::Relaxed) {
+        1 => {
+            for t in [&e.Type, &e.Name, &e.SrcInfo.FileName, &e.SrcInfo.Hash] {
+                drop(ManuallyDrop::into_inner(unsafe { std::ptr::read(t) }));
+            }
+        }
+        2 => {}
+        _ if e.Type.is_empty() => {}
+        _ => {
+            let Ok(mut all) = FIRST.try_lock() else { return };
+            let at = e.Type.as_ptr() as usize;
+            if all.contains(&at) {
+                TEXTS.store(2, Ordering::Relaxed);
+            } else if all.len() < 256 {
+                all.push(at);
+            } else {
+                TEXTS.store(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Windows cesse d'annoncer ce qu'il dessine.
+pub(crate) fn unlink() {
+    if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let all = Shared((service, watcher));
+        std::thread::spawn(move || {
+            let all = all;
+            let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
+        });
+    }
+}
+
 /// Regarde de nouveau où est le bouton Démarrer, dans ce temps-là. `again` : une fois de plus, de moins en moins souvent, et pas
 /// sans fin. Renvoie combien de fois de suite.
 pub(crate) fn seek(ms: u32, again: bool) -> u32 {
@@ -406,13 +449,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             apply_here();
             // Libérés hors de l'emprunt : cela peut rappeler cette bibliothèque.
             let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
-            if let Some(Shared((service, watcher))) = LINK.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let all = Shared((service, watcher));
-                std::thread::spawn(move || {
-                    let all = all;
-                    let _ = unsafe { all.0 .0.UnadviseVisualTreeChange(&all.0 .1) };
-                });
-            }
+            unlink();
             let _ = DestroyWindow(hwnd);
             LRESULT(1)
         }
@@ -597,6 +634,7 @@ impl Watcher_Impl {
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, link: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
         self.seen(link, e, how == Remove);
+        free_texts(e);
         Ok(())
     }
 }
@@ -612,7 +650,10 @@ fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
     use std::io::Write;
     static FILE: Mutex<Option<(std::fs::File, std::time::Instant)>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let (f, t) = f.get_or_insert_with(|| (std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").expect("journal"), std::time::Instant::now()));
+    if f.is_none() {
+        *f = std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").ok().map(|f| (f, std::time::Instant::now()));
+    }
+    let Some((f, t)) = f.as_mut() else { return };
     let _ = writeln!(f, "{} {:?} {} {:x} dans {:x} {} #{}", t.elapsed().as_millis(), std::thread::current().id(), if gone { "-" } else { "+" }, e.Handle, link.Parent, *e.Type, *e.Name);
 }
 
@@ -632,11 +673,13 @@ impl IObjectWithSite_Impl for Entry_Impl {
     fn SetSite(&self, site: Ref<IUnknown>) -> Result<()> {
         let Some(site) = site.as_ref() else { return Ok(()) };
         let (service, tools): (IVisualTreeService3, IXamlDiagnostics) = (site.cast()?, site.cast()?);
-        // Le premier réglage arrive avec le chargement : la barre n'est jamais montrée à moitié habillée.
+        // Le premier réglage arrive avec le chargement : rien n'est jamais montré à moitié habillé.
         if let Ok(b) = unsafe { tools.GetInitializationData() } {
-            let n: Vec<u32> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [look, veil, owner, options] = n[..] {
-                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner };
+            let n: Vec<isize> = b.to_string().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if panneaux::is_here() {
+                panneaux::begin(&n);
+            } else if let [look, veil, owner, options] = n[..] {
+                *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State { look: look as u8, veil: veil as u8, options: options as u8, owner: owner as u32 };
             }
         }
         LEFT.store(false, Ordering::Relaxed);
@@ -645,7 +688,7 @@ impl IObjectWithSite_Impl for Entry_Impl {
         std::thread::spawn(move || {
             let all = all;
             let (service, tools) = all.0;
-            let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
+            let w: IVisualTreeServiceCallback2 = if panneaux::is_here() { panneaux::Watcher { tools }.into() } else { Watcher { tools }.into() };
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
                 *LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));

@@ -455,7 +455,14 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     println!("--- depuis le menu de Windows, qui ne laisse passer que le sien");
     for brief in [false, true] {
         a.come();
-        b.come();
+        // La vue des tâches, en se fermant, rend parfois l'avant-plan à une autre, un instant après.
+        for _ in 0..4 {
+            b.come();
+            pause(500);
+            if b.is_front() {
+                break;
+            }
+        }
         crate::win::touche::theirs(false);
         let there = soon(3000, super::menu::theirs);
         pause(900);

@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 0.8.0 | 2026-12-26
+- Les notifications en verre, quand elles arrivent en bas à droite.
+- Le panneau qui s'ouvre en cliquant sur l'heure aussi : la liste des notifications et le calendrier. La lumière y suit la souris.
+- GlassDesk ne lit jamais ce que disent vos notifications.
+- Un interrupteur, avec la barre des tâches, rend ceux de Windows, qui reviennent aussi dès que GlassDesk se ferme.
+
 ## 0.7.0 | 2026-12-26
 - Alt + Tab en verre : vos fenêtres en aperçus vivants, avec leur icône et leur nom, sur l'écran où est la souris.
 - Tab avance, Maj + Tab recule, les flèches et la souris marchent aussi. Échap annule.

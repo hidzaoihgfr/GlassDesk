@@ -200,6 +200,23 @@ jobs:
           }
           Get-Content essai\reglages11\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $mal
+      # Un autre programme de Windows, qui dort presque toujours : habillé à son réveil, puis tout ce qui peut mal tourner.
+      - name: Les notifications
+        if: ${{ contains('gestes jeux', matrix.partie) && !cancelled() }}
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages12"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          $mal = 0
+          $parties = if ("${{ matrix.partie }}" -eq "gestes") { @("verre", "eveil") } else { @("secours") }
+          foreach ($p in $parties) {
+            target\release\glassdesk.exe --essai-notifs $p
+            if ($LASTEXITCODE) { $mal++ }
+          }
+          Get-Content essai\reglages12\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $mal
       - name: L'écran de veille
         if: matrix.partie == 'repos'
         timeout-minutes: 5

@@ -562,7 +562,8 @@ pub fn run() -> Result<()> {
     let after = photo("51-apres");
     check(barre::explorer() == shell, "GlassDesk fermé, l'explorateur tient bon");
     barre::restart_explorer();
-    let t = until(30, || barre::explorer().is_some_and(|p| Some(p) != shell));
+    // Certaines machines mettent longtemps à redessiner la barre.
+    let t = until(45, || barre::explorer().is_some_and(|p| Some(p) != shell) && barre::is_drawn());
     pause(9000);
     away();
     let fresh = photo("55-explorateur-neuf");

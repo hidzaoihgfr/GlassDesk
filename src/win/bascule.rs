@@ -812,6 +812,7 @@ fn run() {
     std::thread::spawn(move || keep_icons(asked));
     let _ = icons.send(ouvertes::all().iter().map(|h| h.0 as isize).collect());
     let mut p = Panel::new(&windows, icons);
+    let deaf = clavier::Deaf(&alttab::LINE);
     WINDOW.store(windows.glass.0 as isize, Relaxed);
     crate::journal!("Alt + Tab prêt");
     'life: loop {
@@ -851,6 +852,7 @@ fn run() {
         // Le signal est venu, ou il tarde trop : on dessine quand même.
         p.slot = now && (r == WAIT_TIMEOUT || signal.is_some() && r == WAIT_OBJECT_0);
     }
+    drop(deaf);
     drop(p);
     drop(windows);
 }

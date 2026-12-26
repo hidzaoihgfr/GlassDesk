@@ -947,6 +947,7 @@ fn run(shared: Arc<Shared>) {
     let _ = sky.send(Sky::Now);
     touche::reserve(h);
     let mut f = Face::new(h, shared, work, sky);
+    let deaf = clavier::Deaf(&touche::LINE);
     // Le dernier : à partir de là, on peut lui parler.
     BOARD.window.store(h.0 as isize, Relaxed);
     post(NEWS, 0);
@@ -989,6 +990,7 @@ fn run(shared: Arc<Shared>) {
         // Le signal est venu, ou il tarde trop : on dessine quand même.
         f.slot = now && (r == WAIT_TIMEOUT || signal.is_some() && r == WAIT_OBJECT_0);
     }
+    drop(deaf);
     drop(f);
     drop(window);
 }

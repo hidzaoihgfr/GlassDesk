@@ -110,6 +110,14 @@ impl Line {
     }
 }
 
+/// Le fil d'une fenêtre s'arrête, même sur une erreur : dès cet instant, plus rien ne lui est demandé. À créer en dernier.
+pub struct Deaf(pub &'static Line);
+impl Drop for Deaf {
+    fn drop(&mut self) {
+        self.0.ready.store(false, Relaxed);
+    }
+}
+
 /// Une fenêtre qui n'a rien de particulier à répondre.
 pub unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     DefWindowProcW(h, m, w, l)
@@ -189,6 +197,10 @@ impl Guard {
             let _ = DestroyWindow(mine);
             if let Some(h) = hook {
                 let _ = UnhookWindowsHookEx(h);
+            }
+            // Une demande attendait encore : elle ne se perd pas, Windows s'en charge.
+            if ear.line.lose() {
+                (ear.give_up)();
             }
             (ear.forget)();
             (ear.leave)();

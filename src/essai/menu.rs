@@ -1154,7 +1154,13 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
-    open();
+    crate::win::clavier::TRACE.lock().clear();
+    if !open() || !ours() || theirs() {
+        check(false, "le menu ne s'est pas ouvert comme prévu");
+        why("61-raté");
+        tidy();
+        open();
+    }
     picture("68-musique-et-meteo");
     // Les boutons sont juste à gauche du trait, lui-même à gauche de l'arrêt.
     let (off, tracks) = crate::menu::buttons(stock().sleep);
@@ -1192,6 +1198,10 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     pause(900);
     check(asked && t.is_some(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
 
+    if std::env::var_os("GLASSDESK_COURT").is_some() {
+        desk.close();
+        return Ok(());
+    }
     println!("--- le bouton Démarrer");
     tidy();
     for look in [Look::Island, Look::Clear, Look::Plain] {

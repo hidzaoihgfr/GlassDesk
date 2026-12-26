@@ -7,22 +7,31 @@ on:
 concurrency:
   group: menu-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
+  statuses: write
 jobs:
   essai:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-secours1, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours2, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours3, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours4, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours5, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours6, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours7, os: windows-11-arm, partie: secours }
-          - { nom: arm-secours8, os: windows-11-arm, partie: secours }
-          - { nom: x64-secours1, os: windows-latest, partie: secours }
-          - { nom: x64-secours2, os: windows-latest, partie: secours }
+          - { nom: arm-noire1, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire2, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire3, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire4, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire5, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire6, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire7, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire8, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire9, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire10, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire11, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire12, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire13, os: windows-11-arm, partie: noire }
+          - { nom: arm-noire14, os: windows-11-arm, partie: noire }
+          - { nom: x64-noire1, os: windows-latest, partie: noire }
+          - { nom: x64-noire2, os: windows-latest, partie: noire }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -40,6 +49,7 @@ jobs:
       - name: Compiler
         shell: pwsh
         run: |
+          if ("${{ matrix.partie }}" -eq "noire") { $env:CARGO_PROFILE_RELEASE_STRIP = "none"; $env:CARGO_PROFILE_RELEASE_DEBUG = "line-tables-only" }
           cargo build --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
@@ -84,6 +94,60 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      # Une boîte noire : la machine dit sans cesse où elle en est, même si elle se fige ensuite.
+      - name: Boîte noire
+        if: matrix.partie == 'noire'
+        timeout-minutes: 14
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1
+          "cdb : $($cdb.FullName)"
+          function Dire($texte) {
+            $b = @{ state = "pending"; context = "${{ matrix.nom }}"; description = $texte.Substring(0, [Math]::Min(138, $texte.Length)) } | ConvertTo-Json
+            try { Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/${{ github.repository }}/statuses/${{ github.sha }}" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body ([Text.Encoding]::UTF8.GetBytes($b)) -ContentType "application/json" -TimeoutSec 5 | Out-Null } catch { "non dit : $_" }
+          }
+          $libre = New-Object Diagnostics.PerformanceCounter("Memory", "Available MBytes")
+          $charge = New-Object Diagnostics.PerformanceCounter("Processor", "% Processor Time", "_Total")
+          $mal = 0
+          foreach ($tour in 1..4) {
+            $sortie = "$pwd\sortie$tour.txt"
+            $p = Start-Process target\release\glassdesk.exe -ArgumentList "--essai-menu", "secours" -RedirectStandardOutput $sortie -RedirectStandardError "$pwd\erreurs$tour.txt" -PassThru -NoNewWindow
+            $null = $p.Handle
+            $t = [Diagnostics.Stopwatch]::StartNew(); $avant = ""; $dit = -100
+            while (-not $p.HasExited -and $t.Elapsed.TotalSeconds -lt 210) {
+              Start-Sleep 3
+              $fin = "$(Get-Content $sortie -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
+              if ($fin -ne $avant -or $t.Elapsed.TotalSeconds - $dit -gt 12) {
+                $e = Get-Process explorer -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
+                Dire ("{0}:{1:0}s libre {2:0} Mo, {3:0} %, expl {4:0} Mo | {5}" -f $tour, $t.Elapsed.TotalSeconds, $libre.NextValue(), $charge.NextValue(), ($e.WorkingSet64 / 1MB), $fin)
+                $avant = $fin; $dit = $t.Elapsed.TotalSeconds
+              }
+            }
+            Get-Content $sortie -Encoding UTF8 | Where-Object { $_ -notlike "PHOTO*" }
+            if ($p.HasExited) { "tour $tour : fini, code $($p.ExitCode)"; if ($p.ExitCode) { $mal++ }; Start-Sleep 4; continue }
+            $mal++
+            "tour $tour : BLOQUÉ"
+            Dire "tour $tour BLOQUÉ : $avant"
+            Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name, Id, CPU, @{ n = "Mo"; e = { [int]($_.WorkingSet64 / 1MB) } }, Responding | Format-Table | Out-String -Width 200
+            foreach ($q in @(Get-Process -Id $p.Id) + @(Get-Process explorer)) {
+              "### $($q.Name) $($q.Id)"
+              if ($cdb) { & $cdb.FullName -pv -y "srv*C:\symboles*https://msdl.microsoft.com/download/symbols;$pwd\target\release" -p $q.Id -c "~*k 28; qd" 2>&1 | Select-Object -First 1500 }
+              else { $q.Threads | ForEach-Object { "fil $($_.Id) $($_.ThreadState) $($_.WaitReason) $($_.TotalProcessorTime)" } }
+            }
+            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $r = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $r.Width, $r.Height
+            [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$pwd\bloque.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
+            $x = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd\bloque.jpg")); for ($i = 0; $i -lt $x.Length; $i += 3000) { "PHOTObloque|" + $x.Substring($i, [Math]::Min(3000, $x.Length - $i)) }
+            Dire "tour $tour BLOQUÉ, tout est relevé"
+            Stop-Process -Id $p.Id -Force
+            break
+          }
+          exit $mal
       - name: La musique
         if: matrix.partie == 'musique'
         timeout-minutes: 9

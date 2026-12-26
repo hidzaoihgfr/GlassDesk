@@ -995,17 +995,22 @@ impl<'a> App<'a> {
     /// Après une mise à jour : ce qui a changé.
     fn fresh(&mut self, ui: &mut Ui) -> bool {
         let v = env!("CARGO_PKG_VERSION");
-        if self.shared.config.lock().news == v {
-            return false;
-        }
-        let all = crate::maj::news(v);
+        let all = crate::maj::news(&self.shared.config.lock().news, v);
         if all.is_empty() {
             return false;
         }
-        ui.label(bold(format!("Nouveautés de la {v}"), 16.0));
-        for l in all {
-            ui.label(soft(format!("•  {l}")));
-        }
+        // Le bouton reste toujours en vue.
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 52.0).max(60.0)).show(ui, |ui| {
+            for (i, (v, lines)) in all.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.label(bold(format!("Nouveautés de la {v}"), 16.0));
+                for l in lines {
+                    ui.label(soft(format!("•  {l}")));
+                }
+            }
+        });
         ui.add_space(4.0);
         if primary(ui, "Compris", true) {
             let mut c = self.shared.config.lock();

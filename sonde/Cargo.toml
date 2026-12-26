@@ -5,16 +5,11 @@ edition = "2021"
 publish = false
 
 [[bin]]
-name = "sonde"
-path = "src/main.rs"
-
-[[bin]]
-name = "verre"
-path = "src/verre.rs"
+name = "bascule"
+path = "src/bascule.rs"
 
 [dependencies]
 anyhow = "1"
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 windows-core = "0.62"
 windows = { version = "0.62", features = [

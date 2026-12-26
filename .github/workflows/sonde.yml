@@ -1,6 +1,6 @@
 name: Sonde
 
-# Un menu Démarrer en verre est-il possible ? Chaque point est essayé sur deux vrais Windows.
+# Alt + Tab en verre est-il possible ? Chaque point est essayé sur deux vrais Windows.
 on:
   push:
     branches: ["sonde"]
@@ -26,15 +26,14 @@ jobs:
       - name: Compiler
         shell: pwsh
         run: |
-          cargo build --release -p barre --features demarrer
-          if ($LASTEXITCODE) { exit 1 }
-          Copy-Item target\release\barre.dll barre\demarrer.dll
           cargo build --release -p sonde
           if ($LASTEXITCODE) { exit 1 }
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SystemPropertiesPerformance.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
           $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
           "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
@@ -49,13 +48,12 @@ jobs:
           Start-Sleep 2
           $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
           "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
-      - name: Une fenêtre d'administrateur
-        if: matrix.partie == 'touche' && !cancelled()
-        timeout-minutes: 3
+      - name: Alt + Tab
+        timeout-minutes: 5
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe admin
+          target\release\bascule.exe
       - name: Photos
         if: "!cancelled()"
         shell: pwsh

@@ -2157,7 +2157,6 @@ name = "sonde"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "eframe",
  "image",
  "windows",
  "windows-core",

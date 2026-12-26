@@ -298,6 +298,12 @@ pub(super) fn front(h: HWND, key: bool, game: bool) -> usize {
         while t.elapsed() < Duration::from_millis(25) && !unsafe { PeekMessageW(&mut m, Some(h), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
             std::thread::sleep(Duration::from_millis(1));
         }
+        #[cfg(feature = "essai")]
+        {
+            let mut b = [0u16; 64];
+            let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) }.max(0) as usize;
+            clavier::TRACE.lock().push(format!("devant refusé : « {} » garde la main, raccourci {} en {:.0?}", String::from_utf16_lossy(&b[..n]), if m.message == WM_HOTKEY { "reçu" } else { "jamais reçu" }, t.elapsed()));
+        }
         if try_front(h) {
             return 2;
         }

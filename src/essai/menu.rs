@@ -196,7 +196,19 @@ pub(super) fn at(x: f32, y: f32) -> (i32, i32) {
 }
 pub(super) fn press(x: f32, y: f32, right: bool) {
     let (x, y) = at(x, y);
+    // Jamais ailleurs que sur notre menu : à la même place, celui de Windows a son vrai bouton pour éteindre.
+    let on = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    if on != window() {
+        return info(&format!("pas de clic en {x}, {y} : ce n'est pas notre menu, c'est {}", describe(on)));
+    }
     click(x, y, right);
+}
+/// Le menu ne s'est pas ouvert comme prévu : tout ce qui aide à comprendre.
+fn why(name: &str) {
+    info(&format!("devant : {} ; celui de Windows ouvert : {}, le nôtre : {}, prêt : {}", describe(front()), theirs(), ours(), crate::win::touche::LINE.ready.load(Ordering::Relaxed)));
+    info(&format!("à l'écran : {}", shown().join(" | ")));
+    crate::win::clavier::TRACE.lock().iter().rev().take(16).rev().for_each(|t| println!("          . {t}"));
+    photo(name);
 }
 /// Le milieu d'une épinglée.
 fn pin(i: usize) -> (f32, f32) {
@@ -876,6 +888,24 @@ pub fn run(part: &str) -> Result<()> {
     }
     if part == "bouton" {
         moving(&shared, &desk);
+        desk.close();
+        return Ok(());
+    }
+    if part == "debut" {
+        for i in 0..4 {
+            crate::win::clavier::TRACE.lock().clear();
+            let n = SEEN.lock().1.len();
+            keys("win");
+            let ok = soon(1500, ours).is_some();
+            pause(500);
+            let both = theirs();
+            check(ok && ours() && !both, &format!("ouverture {i} : le nôtre {ok}, puis {}, celui de Windows {both}, {} dessinées", ours(), SEEN.lock().1.len() - n));
+            if !ok || !ours() || both {
+                why(&format!("61-raté-{i}"));
+            }
+            tidy();
+            pause(700);
+        }
         desk.close();
         return Ok(());
     }

@@ -105,6 +105,19 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
 }
 
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    #[cfg(feature = "essai")]
+    let r = {
+        let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        let age = || windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(k.time);
+        let (a, r) = (age(), key(code, w, l));
+        super::clavier::TRACE.lock().push(format!("touche {:x} {} {}: âge {a} puis {} ms, {}", k.vkCode, if w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN { "bas" } else { "haut" }, if k.dwExtraInfo == MARK { "(la nôtre) " } else { "" }, age(), if r.0 == 1 { "gardée" } else { "passée" }));
+        r
+    };
+    #[cfg(not(feature = "essai"))]
+    let r = key(code, w, l);
+    r
+}
+unsafe fn key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
         let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);

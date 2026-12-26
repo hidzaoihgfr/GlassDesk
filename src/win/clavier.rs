@@ -26,6 +26,10 @@ pub static OVER: AtomicBool = AtomicBool::new(true);
 const LOOK: usize = 1;
 const CHECK: usize = 2;
 
+/// Essais : ce que le fil du clavier a vu et fait, pour comprendre un raté.
+#[cfg(feature = "essai")]
+pub static TRACE: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(vec![]);
+
 /// Presse et relâche des touches, à la place de la personne.
 pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
     let v: Vec<INPUT> = keys
@@ -40,7 +44,9 @@ pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
             INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, wScan: place, dwFlags: f, dwExtraInfo: MARK, ..Default::default() } } }
         })
         .collect();
-    unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
+    let _n = unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
+    #[cfg(feature = "essai")]
+    TRACE.lock().push(format!("envoyé {_n} sur {}", v.len()));
 }
 
 /// Le fil d'une fenêtre travaille depuis trop longtemps. Les deux heures viennent d'une horloge grossière : `since` peut même

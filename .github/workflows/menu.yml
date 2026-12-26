@@ -16,22 +16,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-noire1, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire2, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire3, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire4, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire5, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire6, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire7, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire8, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire9, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire10, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire11, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire12, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire13, os: windows-11-arm, partie: noire }
-          - { nom: arm-noire14, os: windows-11-arm, partie: noire }
-          - { nom: x64-noire1, os: windows-latest, partie: noire }
-          - { nom: x64-noire2, os: windows-latest, partie: noire }
+          - { nom: arm-debut1, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut2, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut3, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut4, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut5, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut6, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut7, os: windows-11-arm, partie: debut }
+          - { nom: arm-debut8, os: windows-11-arm, partie: debut }
+          - { nom: arm-charge1, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge2, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge3, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge4, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge5, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge6, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge7, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: x64-charge1, os: windows-latest, partie: debut, charge: oui }
+          - { nom: x64-charge2, os: windows-latest, partie: debut, charge: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -93,6 +94,29 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      # Juste après un démarrage de l'explorateur, comme quand on allume son PC, encore et encore.
+      - name: Le début
+        if: matrix.partie == 'debut'
+        timeout-minutes: 14
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          if ("${{ matrix.charge }}") { 1..4 | ForEach-Object { Start-Process pwsh -ArgumentList "-NoProfile", "-Command", "while (`$true) { }" -WindowStyle Hidden } }
+          $mal = 0
+          foreach ($tour in 1..12) {
+            if ($tour -gt 1) {
+              Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+              if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+              Start-Sleep 9
+              (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+            }
+            "=== tour $tour"
+            target\release\glassdesk.exe --essai-menu debut
+            if ($LASTEXITCODE) { $mal++; Get-ChildItem essai\61-*.jpg -ErrorAction SilentlyContinue | ForEach-Object { Move-Item $_.FullName ("essai\tour$tour-" + $_.Name) -Force } }
+          }
+          exit $mal
       # Une boîte noire : à côté de l'essai, un témoin dit sans cesse où en est la machine, même si elle se fige ensuite.
       - name: Boîte noire
         if: matrix.partie == 'noire'

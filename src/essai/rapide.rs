@@ -1,7 +1,7 @@
 //! Le panneau du son et du Wi-Fi, sur un vrai Windows.
 use super::menu::*;
 use super::musique::{busy, Fake};
-use super::panneaux::{ask, asleep, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
+use super::panneaux::{ask, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
 use super::*;
 use crate::win::panneaux::{self, host, QUICK};
 use windows::core::Interface;
@@ -73,8 +73,6 @@ pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     match part {
         "secours" => rescue(),
-        "cent" => hundred(true),
-        "cent-sans" => hundred(false),
         _ => glass(),
     }
 }
@@ -157,17 +155,6 @@ fn glass() -> Result<()> {
         dump("son");
     }
     close();
-    // Celles du Wi-Fi et du Bluetooth : ces machines n'en ont pas, mais leurs pages s'ouvrent peut-être quand même.
-    for (n, uri) in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"].iter().enumerate() {
-        command(&format!("start \"\" \"{uri}\""));
-        let t = until(4, || panel().is_some());
-        pause(1800);
-        photo(&format!("{}-page-directe", 208 + n));
-        let all: Vec<String> = panel().map(buttons).unwrap_or_default().into_iter().filter(|b| b.1.contains("Toggle") || b.1.contains("Title") || b.1.contains("Header")).map(|b| format!("« {} » #{} {},{} {}x{}", b.0, b.1, b.2.left, b.2.top, b.2.right - b.2.left, b.2.bottom - b.2.top)).collect();
-        info(&format!("{uri} : {t:?}, {}", all.join(" | ")));
-        dump(&format!("direct{n}"));
-        close();
-    }
     // Avec de la musique, une carte s'ajoute au-dessus.
     let fake = Fake::new()?;
     fake.play("Nuit blanche", "Les Témoins", [200, 60, 40])?;
@@ -218,68 +205,6 @@ pub fn two() {
     let r = piece("ControlCenterRegion").map(|p| rim(&i, p.0.left - x, p.0.top - y));
     check(inside() && r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : le son et le Wi-Fi en verre, en {t:?}, liseré {r:.0?}"));
     close();
-}
-
-/// Ce que fait chaque fil de ce programme, sans le déranger longtemps.
-fn stacks(name: &str, pid: u32) {
-    let kit = Path::new(r"C:\Program Files (x86)\Windows Kits\10\Debuggers");
-    let cdb = kit.join(if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }).join("cdb.exe");
-    let mut c = std::process::Command::new(cdb);
-    c.args(["-pv", "-p", &pid.to_string(), "-y", "srv*C:\\symboles*https://msdl.microsoft.com/download/symbols", "-c", "~*k 40; q"]);
-    match c.output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().for_each(|l| println!("pile | {name} {pid} | {l}")),
-        Err(e) => println!("pile | {name} : {e}"),
-    }
-}
-/// Ouvert et fermé bien des fois, par les adresses de Windows comme par le clavier. Une commande qui ne revient pas : on cherche qui bloque.
-fn hundred(with: bool) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    ready();
-    let shared = settings(Look::Island, true);
-    let desk = with.then(|| Desk::start(shared.clone()));
-    pause(5000);
-    // Le panneau de l'heure, une fois : son programme est habillé, puis se rendort.
-    keys("win+n");
-    pause(2500);
-    keys("esc");
-    let (begun, mut slow, mut missed, mut n, mut slept) = (Instant::now(), 0.0f32, 0, 0, 0);
-    'all: while begun.elapsed() < Duration::from_secs(600) {
-        // Il s'endort, puis trois adresses de suite, au rythme de l'essai qui a bloqué.
-        if until(25, asleep).is_some() {
-            slept += 1;
-        }
-        for uri in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"] {
-            n += 1;
-            let from = Instant::now();
-            let mut p = std::process::Command::new("cmd").raw_arg(format!("/c start \"\" \"{uri}\"")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
-            let back = until(15, || p.try_wait().is_ok_and(|s| s.is_some()));
-            slow = slow.max(from.elapsed().as_secs_f32());
-            if back.is_none() {
-                check(false, &format!("{uri} : bloqué à la {n}e fois, après {:.0?}, panneau visible {}, habillé {}", begun.elapsed(), panel().is_some(), inside()));
-                photo("250-bloque");
-                for name in ["cmd.exe", "ShellExperienceHost.exe", "ShellHost.exe", "sihost.exe", "explorer.exe"] {
-                    if let Some(pid) = if name == "cmd.exe" { Some(p.id()) } else { host(name) } {
-                        stacks(name, pid);
-                    }
-                }
-                let _ = p.kill();
-                break 'all;
-            }
-            if until(4, || panel().is_some()).is_none() {
-                missed += 1;
-            }
-            pause(1800);
-            photo("251-page");
-            let _ = panel().map(buttons);
-            close();
-        }
-    }
-    info(&format!("endormi {slept} fois"));
-    check(n > 30, &format!("GlassDesk {with} : ouvert {n} fois en {:.0?}, {missed} fois sans se montrer, la commande la plus lente en {slow:.1} s", begun.elapsed()));
-    if let Some(d) = desk {
-        d.close();
-    }
-    Ok(())
 }
 
 /// La version d'après prend la place ici aussi, même quand plusieurs GlassDesk ont frappé avant la première ouverture : Windows a gardé

@@ -87,24 +87,27 @@ fn set_light(b: &AcrylicBrush, l: Option<f64>) -> Result<()> {
 }
 /// Ce flou devient du verre. Renvoie ce qui n'était pas comme nous.
 fn hold(b: &AcrylicBrush) -> Result<Theirs> {
-    // La teinte de Windows décolore sans assombrir. C'est la clarté qui assombrit : assez pour lire du blanc par-dessus un ciel clair.
-    const TINT: f64 = 0.12;
-    const DARK: f64 = 0.55;
-    let black = |a: u8| Color { A: a, R: 0, G: 0, B: 0 };
+    // La force de la teinte décolore sans assombrir : presque rien. C'est la clarté qui compte : elle ramène tout vers ce gris sombre, le
+    // blanc d'une fenêtre comme la nuit, assez pour lire du blanc dessus, et garde les couleurs. Windows n'utilise aucune de ces valeurs :
+    // en voir une autre, c'est savoir qu'il vient d'y toucher.
+    const GREY: Color = Color { A: 255, R: 31, G: 31, B: 31 };
+    const TINT: f64 = 0.004;
+    const DARK: f64 = 0.78;
+    const PLAIN: Color = Color { A: 236, R: 0, G: 0, B: 0 };
     let new = Theirs {
-        tint: Some(b.TintColor()?).filter(|c| *c != black(255)),
+        tint: Some(b.TintColor()?).filter(|c| *c != GREY),
         force: Some(b.TintOpacity()?).filter(|f| *f != TINT),
-        plain: Some(b.FallbackColor()?).filter(|c| *c != black(236)),
+        plain: Some(b.FallbackColor()?).filter(|c| *c != PLAIN),
         light: Some(light(b)).filter(|l| *l != Some(DARK)),
     };
     if new.tint.is_some() {
-        b.SetTintColor(black(255))?;
+        b.SetTintColor(GREY)?;
     }
     if new.force.is_some() {
         b.SetTintOpacity(TINT)?;
     }
     if new.plain.is_some() {
-        b.SetFallbackColor(black(236))?;
+        b.SetFallbackColor(PLAIN)?;
     }
     if new.light.is_some() {
         set_light(b, Some(DARK))?;
@@ -148,8 +151,8 @@ fn vec2(x: f32, y: f32) -> Vector2 {
 }
 
 impl Glass {
-    /// `corner` : l'arrondi de ses coins. `shine` : la force de son liseré, 1 pour la barre.
-    pub fn new(c: &Compositor, corner: f32, shine: f32) -> Result<Glass> {
+    /// `corner` : l'arrondi de ses coins. `shine` : la force de son liseré, et `dark` celle de sa teinte noire, 1 pour la barre.
+    pub fn new(c: &Compositor, corner: f32, shine: f32, dark: f32) -> Result<Glass> {
         let (full, line) = (c.CreateRoundedRectangleGeometry()?, c.CreateRoundedRectangleGeometry()?);
         full.SetCornerRadius(vec2(corner, corner))?;
         line.SetCornerRadius(vec2(corner - 0.5, corner - 0.5))?;
@@ -188,7 +191,7 @@ impl Glass {
         };
         let (body, halo) = (c.CreateShapeVisual()?, c.CreateShapeVisual()?);
         // Toujours sombre : une teinte noire, puis la lumière qui vient d'en haut à gauche.
-        let (tint, stops) = slope(&[(0.0, color(0.34, 12)), (1.0, color(0.46, 6))])?;
+        let (tint, stops) = slope(&[(0.0, color(0.34 * dark, 12)), (1.0, color(0.46 * dark, 6))])?;
         fill(&body, &tint.cast()?)?;
         fill(&body, &slope(&[(0.0, color(0.17, 255)), (0.55, color(0.055, 255)), (1.0, color(0.075, 255))])?.0.cast()?)?;
         stroke(&body, &slope(&[(0.0, color(0.46 * shine, 255)), (0.45, color(0.10 * shine, 255)), (1.0, color(0.24 * shine, 255))])?.0.cast()?, 1.0)?;

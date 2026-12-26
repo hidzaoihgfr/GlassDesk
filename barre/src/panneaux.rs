@@ -308,7 +308,8 @@ impl Pane {
             // Le fond d'une notification : ses textes sont à côté de lui, dans le même parent.
             None => (on.cast()?, VisualTreeHelper::GetParent(on)?.cast()?),
         };
-        let glass = Glass::new(&ElementCompositionPreview::GetElementVisual(&host)?.Compositor()?, ROUND as f32, 1.35)?;
+        // Le flou est déjà sombre : une teinte légère suffit.
+        let glass = Glass::new(&ElementCompositionPreview::GetElementVisual(&host)?.Compositor()?, ROUND as f32, 1.35, 0.2)?;
         ElementCompositionPreview::SetElementChildVisual(&host, &glass.root)?;
         glass.follow(&host)?;
         // `lit` : la lumière s'allume, s'éteint, ou suit seulement la souris.

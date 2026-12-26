@@ -61,6 +61,36 @@ fn on() -> u8 {
 const ROUND: f64 = 14.0;
 const TILE: f64 = 10.0;
 const BUTTON: f64 = 8.0;
+/// Là où les deux moitiés d'un bouton se touchent : l'arrondi, et l'espace.
+const INNER: f64 = 3.0;
+const GAP: f64 = 2.0;
+
+/// Certains grands boutons, comme ceux du Wi-Fi et du Bluetooth, sont en deux moitiés : l'une allume, l'autre ouvre la liste.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Side {
+    #[default]
+    Whole,
+    Left,
+    Right,
+}
+impl Side {
+    /// D'après les coins que Windows lui donne : droits là où elles se touchent.
+    fn of(c: CornerRadius) -> Side {
+        match (c.TopLeft + c.BottomLeft > 0.0, c.TopRight + c.BottomRight > 0.0) {
+            (true, false) => Side::Left,
+            (false, true) => Side::Right,
+            _ => Side::Whole,
+        }
+    }
+    fn corners(self, r: f64) -> CornerRadius {
+        let (a, b) = match self {
+            Side::Whole => (r, r),
+            Side::Left => (r, INNER),
+            Side::Right => (INNER, r),
+        };
+        CornerRadius { TopLeft: a, TopRight: b, BottomRight: b, BottomLeft: a }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -121,15 +151,15 @@ struct Piece {
     /// Le fond et l'arrondi voulus, et de quoi savoir quand Windows remet les siens, ou change la taille.
     ink: RefCell<Option<Brush>>,
     curve: Cell<Option<f64>>,
-    /// Où est son trait, et celui qu'on lui a mis.
-    edge: RefCell<Option<(DependencyProperty, Brush)>>,
+    /// Un bouton entier, ou l'une de ses deux moitiés.
+    side: Cell<Side>,
     spies: RefCell<Vec<(DependencyObject, DependencyProperty, i64)>>,
     sized: Cell<Option<i64>>,
     on: Cell<bool>,
 }
 impl Piece {
     fn new(key: u64, kind: Kind, part: u8, what: DependencyObject) -> Piece {
-        Piece { key, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), edge: RefCell::default(), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) }
+        Piece { key, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), side: Cell::default(), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) }
     }
     /// Où cet élément range son fond.
     fn ground(&self) -> Result<DependencyProperty> {
@@ -176,12 +206,19 @@ impl Piece {
     }
     /// Arrondit ses coins. Windows refait parfois les siens, en rangeant une notification parmi les autres.
     fn bend(&self) -> Result<()> {
-        let Some(r) = self.curve.get().map(corners) else { return Ok(()) };
+        let Some(r) = self.curve.get() else { return Ok(()) };
+        // Un grand bouton pas encore posé n'a pas forcément tous ses réglages : sa taille, en arrivant, préviendra.
+        if self.kind == Kind::Toggle && self.what.cast::<FrameworkElement>()?.ActualWidth()? == 0.0 {
+            return Ok(());
+        }
         let (p, now) = self.bent()?;
-        // Un bouton en deux moitiés garde ses coins droits là où elles se touchent.
-        let halves = self.kind == Kind::Toggle && now != corners(0.0);
-        let as_is = |theirs: f64, ours: f64| if halves && theirs == 0.0 { 0.0 } else { ours };
-        let r = CornerRadius { TopLeft: as_is(now.TopLeft, r.TopLeft), TopRight: as_is(now.TopRight, r.TopRight), BottomRight: as_is(now.BottomRight, r.BottomRight), BottomLeft: as_is(now.BottomLeft, r.BottomLeft) };
+        if now == self.side.get().corners(r) {
+            return Ok(());
+        }
+        // Ce sont ceux de Windows : ils disent aussi si ce bouton est une moitié.
+        let side = if self.kind == Kind::Toggle { Side::of(now) } else { Side::Whole };
+        self.part(self.side.replace(side), side)?;
+        let r = side.corners(r);
         if now == r {
             return Ok(());
         }
@@ -193,6 +230,18 @@ impl Piece {
         } else {
             self.what.cast::<Control>()?.SetCornerRadius(r)
         }
+    }
+    /// Un mince espace entre les deux moitiés : allumées, blanches toutes les deux, on n'en verrait plus qu'une.
+    fn part(&self, old: Side, new: Side) -> Result<()> {
+        let by = match (old == Side::Right, new == Side::Right) {
+            (false, true) => GAP,
+            (true, false) => -GAP,
+            _ => return Ok(()),
+        };
+        self.keep(FrameworkElement::MarginProperty()?)?;
+        let f: FrameworkElement = self.what.cast()?;
+        let m = f.Margin()?;
+        f.SetMargin(Thickness { Left: m.Left + by, ..m })
     }
     /// Windows vient peut-être de toucher à ce morceau.
     fn tend(&self) -> Result<()> {
@@ -238,21 +287,12 @@ impl Piece {
         if !self.spies.try_borrow().is_ok_and(|s| s.iter().any(|s| s.0 == on && s.1 == p)) {
             self.watch(&on, p.clone())?;
         }
-        let ink = on.GetValue(&p).and_then(|v| v.cast::<SolidColorBrush>());
-        if let Ok(b) = &ink {
+        if let Ok(b) = on.GetValue(&p).and_then(|v| v.cast::<SolidColorBrush>()) {
             if is_vivid(b.Color()?) {
-                tint(b.clone())?;
+                return tint(b);
             }
         }
-        self.seam(ink.is_ok_and(|b| is_tinted(&b)))
-    }
-    /// Allumé, un bouton en deux moitiés garde un trait entre elles : blanches toutes les deux, on n'en verrait plus qu'une.
-    fn seam(&self, lit: bool) -> Result<()> {
-        let Some((line, edge)) = self.edge.try_borrow().ok().and_then(|e| e.clone()) else { return Ok(()) };
-        let (_, c) = self.bent()?;
-        let halved = c != corners(0.0) && [c.TopLeft, c.TopRight, c.BottomRight, c.BottomLeft].contains(&0.0);
-        let dark = SolidColorBrush::CreateInstanceWithColor(Color { A: 46, R: 0, G: 0, B: 0 })?;
-        self.what.SetValue(&line, &if lit && halved { dark.cast()? } else { edge })
+        Ok(())
     }
     /// Son style à lui, que Windows vient d'oublier.
     fn straighten(&self) -> Result<()> {
@@ -324,7 +364,7 @@ impl Piece {
                 self.tend()?;
                 self.watch(&self.what, self.ground()?)?;
             }
-            Kind::Tint => {
+            Kind::Toggle | Kind::Tint => {
                 let _ = self.whiten();
             }
             Kind::Tile => self.paint(white(0.075)?.cast()?)?,
@@ -348,12 +388,6 @@ impl Piece {
         self.keep(line.clone())?;
         self.what.SetValue(&line, &edge)?;
         self.shape(r)?;
-        if self.kind == Kind::Toggle {
-            if let Ok(mut e) = self.edge.try_borrow_mut() {
-                *e = Some((line, edge));
-            }
-            let _ = self.whiten();
-        }
         if self.kind == Kind::Glass {
             let new = Pane::new(&self.what)?;
             if let Ok(mut p) = self.pane.try_borrow_mut() {
@@ -376,11 +410,11 @@ impl Piece {
             let _ = on.UnregisterPropertyChangedCallback(&p, spy);
         }
         self.curve.set(None);
+        self.side.set(Side::Whole);
         if let (Some(s), Ok(f)) = (self.sized.take(), self.what.cast::<FrameworkElement>()) {
             let _ = f.RemoveSizeChanged(s);
         }
         let _ink = self.ink.try_borrow_mut().ok().and_then(|mut i| i.take());
-        let _edge = self.edge.try_borrow_mut().ok().and_then(|mut e| e.take());
         let pane = self.pane.try_borrow_mut().ok().and_then(|mut p| p.take());
         if let Some(p) = pane {
             p.end();
@@ -472,9 +506,6 @@ impl Pane {
             }
         }
     }
-}
-fn corners(r: f64) -> CornerRadius {
-    CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r }
 }
 fn white(a: f32) -> Result<SolidColorBrush> {
     SolidColorBrush::CreateInstanceWithColor(Color { A: (a * 255.0) as u8, R: 255, G: 255, B: 255 })
@@ -605,12 +636,9 @@ fn tend(key: u64) {
         }
     });
 }
-fn is_tinted(b: &SolidColorBrush) -> bool {
-    HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|x| x.1.brush == *b)))
-}
 /// Passe cette couleur de Windows en blanc, si ce n'est pas déjà fait.
 fn tint(b: SolidColorBrush) -> Result<()> {
-    if is_tinted(&b) {
+    if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|x| x.1.brush == b))) {
         return Ok(());
     }
     let new = Ink::adopt(b)?;

@@ -1,6 +1,6 @@
 //! Le panneau du son et du Wi-Fi, sur un vrai Windows.
 use super::menu::*;
-use super::musique::Fake;
+use super::musique::{busy, Fake};
 use super::panneaux::{ask, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
 use super::*;
 use crate::win::panneaux::{self, host, QUICK};
@@ -338,16 +338,32 @@ fn rescue() -> Result<()> {
         until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
         pause(1500);
     };
+    // En cinq secondes, combien ce programme et GlassDesk ont-ils calculé, en pourcentage d'un cœur ?
+    let idle = |when: &str| {
+        let pids = [host(QUICK.file).unwrap_or(0), std::process::id()];
+        let (a, t) = (pids.map(busy), Instant::now());
+        pause(5000);
+        let (b, t) = (pids.map(busy), t.elapsed().as_secs_f32());
+        let of = [0, 1].map(|i| (b[i] - a[i]) / t * 100.0);
+        check(of[0] < 3.0 && of[1] < 6.0, &format!("{when}, tout se repose : son programme {:.1} %, GlassDesk {:.1} % d'un cœur", of[0], of[1]));
+    };
     renew();
     shared.config.lock().quick = true;
     let desk = Desk::start(shared.clone());
     pause(3500);
+    idle("la demande en attente");
     shared.config.lock().quick = false;
     desk.dress();
     pause(500);
     let (r, _, d) = look("245-eteint-avant");
     check(inside() && (r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("éteint avant la première ouverture, celui de Windows se montre : liseré {r:.0}, fond {d:.0?}"));
     close();
+    shared.config.lock().quick = true;
+    desk.dress();
+    open();
+    close();
+    pause(2500);
+    idle("le panneau refermé, la bibliothèque dedans");
     desk.close();
 
     // Un GlassDesk frappe pendant que ce programme n'est pas prêt, puis s'en va. Windows garde la demande pour la première ouverture.

@@ -17,6 +17,8 @@ jobs:
         include:
           - { nom: arm-rapide, os: windows-11-arm, quoi: rapide, partie: verre, bavarde: oui, effets: oui }
           - { nom: x64-rapide, os: windows-latest, quoi: rapide, partie: verre, bavarde: oui, effets: oui }
+          - { nom: arm-secours, os: windows-11-arm, quoi: rapide, partie: secours, effets: oui }
+          - { nom: x64-secours, os: windows-latest, quoi: rapide, partie: secours, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

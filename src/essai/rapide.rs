@@ -73,8 +73,6 @@ pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     match part {
         "secours" => rescue(),
-        "exact" => exact(true),
-        "exact-sans" => exact(false),
         _ => glass(),
     }
 }
@@ -207,88 +205,6 @@ pub fn two() {
     let r = piece("ControlCenterRegion").map(|p| rim(&i, p.0.left - x, p.0.top - y));
     check(inside() && r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : le son et le Wi-Fi en verre, en {t:?}, liseré {r:.0?}"));
     close();
-}
-
-/// Ce que fait chaque fil de ce programme, sans le déranger longtemps.
-fn stacks(name: &str, pid: u32) {
-    let kit = Path::new(r"C:\Program Files (x86)\Windows Kits\10\Debuggers");
-    let cdb = kit.join(if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }).join("cdb.exe");
-    let mut c = std::process::Command::new(cdb);
-    c.args(["-pv", "-p", &pid.to_string(), "-y", "srv*C:\\symboles*https://msdl.microsoft.com/download/symbols", "-c", "~*k 40; q"]);
-    match c.output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().for_each(|l| println!("pile | {name} {pid} | {l}")),
-        Err(e) => println!("pile | {name} : {e}"),
-    }
-}
-/// Exactement les gestes de la machine qui s'est bloquée, en boucle.
-fn exact(with: bool) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    ready();
-    keys("win+n");
-    pause(2500);
-    keys("esc");
-    pause(1000);
-    let (begun, mut n, mut slow) = (Instant::now(), 0, 0.0f32);
-    'all: while begun.elapsed() < Duration::from_secs(600) {
-        n += 1;
-        kill(&["ShellHost.exe"]);
-        until(20, || host(QUICK.file).is_some());
-        pause(2500);
-        let desk = with.then(|| Desk::start(settings(Look::Island, true)));
-        pause(5000);
-        keys("win+a");
-        until(8, || panel().is_some());
-        pause(1000);
-        close();
-        look("260-ouvert");
-        if let Some((r, _)) = piece("ControlCenterRegion") {
-            let (x, y) = (r.left + 170, r.bottom - 24);
-            mouse_to(x - 30, y);
-            pause(250);
-            mouse_to(x, y);
-            pause(800);
-            close();
-            mouse_to(300, 420);
-            open();
-        }
-        if let Some((_, e)) = piece("Microsoft.QuickAction.Cast") {
-            invoke(&e);
-            pause(1800);
-        }
-        close();
-        for uri in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"] {
-            let from = Instant::now();
-            let mut p = std::process::Command::new("cmd").raw_arg(format!("/c start \"\" \"{uri}\"")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
-            let back = until(15, || p.try_wait().is_ok_and(|s| s.is_some()));
-            slow = slow.max(from.elapsed().as_secs_f32());
-            if back.is_none() {
-                check(false, &format!("{uri} : bloqué au {n}e tour, après {:.0?}, panneau visible {}, habillé {}", begun.elapsed(), panel().is_some(), inside()));
-                photo("250-bloque");
-                for name in ["cmd.exe", "ShellExperienceHost.exe", "ShellHost.exe", "sihost.exe", "explorer.exe"] {
-                    if let Some(pid) = if name == "cmd.exe" { Some(p.id()) } else { host(name) } {
-                        stacks(name, pid);
-                    }
-                }
-                // Le clavier ouvre-t-il encore le panneau ?
-                let t = open();
-                check(t.is_some(), &format!("Windows + A l'ouvre quand même, en {t:?}"));
-                close();
-                let _ = p.kill();
-                break 'all;
-            }
-            until(4, || panel().is_some());
-            pause(1800);
-            photo("251-page");
-            let _ = panel().map(buttons);
-            close();
-        }
-        if let Some(d) = desk {
-            d.close();
-        }
-        pause(1200);
-    }
-    check(n > 5, &format!("GlassDesk {with} : {n} tours en {:.0?}, la commande la plus lente en {slow:.1} s", begun.elapsed()));
-    Ok(())
 }
 
 /// La version d'après prend la place ici aussi, même quand plusieurs GlassDesk ont frappé avant la première ouverture : Windows a gardé

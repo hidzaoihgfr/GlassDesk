@@ -436,6 +436,360 @@ fn fake(ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, w: i32, h: i32) -> isize {
     });
     made.recv().unwrap_or_default()
 }
+
+/// Un jeu : il dessine sans arrêt avec la carte graphique, sans bord, enferme et cache la souris, et la relâche quand il perd la main.
+struct Game {
+    window: isize,
+    /// Les images montrées, les touches et les clics reçus, et s'il est devant.
+    images: Arc<AtomicU32>,
+    heard: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// Sans bord, comme Roblox et la plupart des jeux d'aujourd'hui.
+    Borderless,
+    /// Pareil, et toujours au-dessus des autres fenêtres.
+    Above,
+    /// À l'ancienne : il change la taille de l'écran, la rend quand il perd la main, et se réduit.
+    Exclusive,
+}
+impl Game {
+    fn start(kind: Kind) -> Result<Game> {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        Game::on(kind, [0, 0, w, h])
+    }
+    /// Sur un autre écran.
+    fn on(kind: Kind, [x, y, w, h]: [i32; 4]) -> Result<Game> {
+        use windows::Win32::Graphics::Direct3D::*;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::{Common::*, *};
+        thread_local!(static HEARD: std::cell::RefCell<(Arc<parking_lot::Mutex<Vec<String>>>, bool)> = Default::default());
+        unsafe extern "system" fn on(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            let say = |t: String| HEARD.with(|s| s.borrow().0.lock().push(t));
+            match m {
+                WM_ACTIVATE => {
+                    let on = w.0 as u32 & 0xffff != WA_INACTIVE;
+                    say(if on { "devant" } else { "derrière" }.into());
+                    if HEARD.with(|s| s.borrow().1) {
+                        if on {
+                            let small = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, dmPelsWidth: 800, dmPelsHeight: 600, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
+                            ChangeDisplaySettingsExW(None, Some(&small), None, CDS_FULLSCREEN, None);
+                            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 800, 600, SWP_NOACTIVATE);
+                        } else {
+                            let _ = ShowWindow(h, SW_MINIMIZE);
+                            ChangeDisplaySettingsExW(None, None, None, CDS_TYPE(0), None);
+                        }
+                    }
+                    if on {
+                        let mut r = RECT::default();
+                        let _ = GetWindowRect(h, &mut r);
+                        // Enfermée un peu à l'écart des bords : on verra si elle en sort.
+                        let _ = InflateRect(&mut r, -40, -60);
+                        let _ = ClipCursor(Some(&r));
+                    } else {
+                        let _ = ClipCursor(None);
+                    }
+                    ShowCursor(!on);
+                    return LRESULT(0);
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => say(format!("touche {:#x}", w.0)),
+                WM_LBUTTONDOWN => say("clic".into()),
+                WM_CLOSE => {
+                    let _ = DestroyWindow(h);
+                    PostQuitMessage(0);
+                    return LRESULT(0);
+                }
+                _ => {}
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+        let (images, heard) = (Arc::new(AtomicU32::new(0)), Arc::new(parking_lot::Mutex::new(vec![])));
+        let (n, log) = (images.clone(), heard.clone());
+        let (ok, made) = channel();
+        std::thread::spawn(move || unsafe {
+            HEARD.with(|s| *s.borrow_mut() = (log, kind == Kind::Exclusive));
+            let me = GetModuleHandleW(None).unwrap_or_default();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("GlassDeskVraiJeu"), ..Default::default() });
+            let ex = if kind == Kind::Borderless { WINDOW_EX_STYLE(0) } else { WS_EX_TOPMOST };
+            let window = CreateWindowExW(ex, w!("GlassDeskVraiJeu"), w!("Un jeu"), WS_POPUP | WS_VISIBLE, x, y, w, h, None, None, Some(me.into()), None).unwrap_or_default();
+            let draw = || -> Result<(ID3D11DeviceContext, IDXGISwapChain1, ID3D11RenderTargetView)> {
+                let (mut d, mut c) = (None, None);
+                let mut make = |kind| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c));
+                make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
+                let (d, c) = (d.context("carte")?, c.context("carte")?);
+                let from: IDXGIFactory2 = windows::core::Interface::cast::<IDXGIDevice>(&d)?.GetAdapter()?.GetParent()?;
+                let what = DXGI_SWAP_CHAIN_DESC1 { Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 2, SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, ..Default::default() };
+                let s = from.CreateSwapChainForHwnd(&d, window, &what, None, None)?;
+                let mut v = None;
+                d.CreateRenderTargetView(&s.GetBuffer::<ID3D11Texture2D>(0)?, None, Some(&mut v))?;
+                Ok((c, s, v.context("vue")?))
+            }();
+            send(INPUT { r#type: INPUT_MOUSE, ..Default::default() });
+            let _ = SetForegroundWindow(window);
+            let _ = ok.send((window.0 as isize, draw.as_ref().err().map(|e| e.to_string())));
+            let (mut m, born) = (MSG::default(), Instant::now());
+            loop {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    if m.message == WM_QUIT {
+                        if kind == Kind::Exclusive {
+                            ChangeDisplaySettingsExW(None, None, None, CDS_TYPE(0), None);
+                        }
+                        let _ = ClipCursor(None);
+                        return;
+                    }
+                    DispatchMessageW(&m);
+                }
+                match &draw {
+                    Ok((c, s, v)) => {
+                        // Un ciel qui change doucement : assez pour voir s'il s'arrête.
+                        let t = born.elapsed().as_secs_f32();
+                        c.OMSetRenderTargets(Some(&[Some(v.clone())]), None);
+                        c.ClearRenderTargetView(v, &[0.16 + 0.10 * t.sin(), 0.42, 0.62 + 0.2 * (0.7 * t).cos(), 1.0]);
+                        let _ = s.Present(1, DXGI_PRESENT(0)).ok();
+                        n.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => pause(16),
+                }
+            }
+        });
+        let (window, wrong) = made.recv()?;
+        if let Some(e) = wrong {
+            info(&format!("ce jeu ne dessine pas : {e}"));
+        }
+        Ok(Game { window, images, heard })
+    }
+    fn is_front(&self) -> bool {
+        front().0 as isize == self.window
+    }
+    /// Ce qu'il a reçu depuis la dernière fois.
+    fn news(&self) -> Vec<String> {
+        std::mem::take(&mut *self.heard.lock())
+    }
+    /// La même chose, une fois ceci arrivé. Ces machines sont lentes.
+    fn news_with(&self, what: &str) -> Vec<String> {
+        soon(1500, || self.heard.lock().iter().any(|t| t == what));
+        pause(150);
+        self.news()
+    }
+    /// Combien d'images par seconde en ce moment.
+    fn pace(&self) -> u32 {
+        let n = self.images.load(Ordering::Relaxed);
+        pause(1000);
+        self.images.load(Ordering::Relaxed) - n
+    }
+}
+impl Drop for Game {
+    fn drop(&mut self) {
+        finish(self.window);
+    }
+}
+/// La barre des tâches se voit-elle, au bas de l'écran ?
+fn bar_is_seen() -> bool {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let at = unsafe { GetAncestor(WindowFromPoint(POINT { x: w - 200, y: h - 20 }), GA_ROOT) };
+    describe(at).contains("Shell_TrayWnd")
+}
+/// La souris est-elle libre, et visible ?
+fn mouse_is_free() -> bool {
+    let (mut r, mut c) = (RECT::default(), CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() });
+    unsafe {
+        let _ = GetClipCursor(&mut r);
+        let _ = GetCursorInfo(&mut c);
+        r.right - r.left >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && c.flags == CURSOR_SHOWING
+    }
+}
+
+/// Par-dessus de vrais jeux : il s'ouvre, prend les touches, puis rend tout comme il l'a trouvé.
+fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
+    // D'abord comme Windows : que devient la barre quand son menu s'ouvre par-dessus un jeu ?
+    shared.config.lock().over = false;
+    desk.dress();
+    {
+        let g = Game::start(Kind::Borderless)?;
+        let t = until(4, || !WATCHING.load(Ordering::Relaxed));
+        pause(800);
+        let low = !bar_is_seen();
+        keys("win");
+        let u = soon(2500, theirs);
+        check(t.is_some() && u.is_some() && !ours(), &format!("éteint, un jeu vu en {t:?} : plus rien n'est guetté, la touche ouvre celui de Windows"));
+        pause(900);
+        info(&format!("avec celui de Windows : barre cachée avant {low}, vue pendant {}", bar_is_seen()));
+        photo("80-jeu-et-menu-de-windows");
+        tidy();
+        pause(900);
+        info(&format!("refermé : barre vue {}, jeu devant {}", bar_is_seen(), g.is_front()));
+    }
+    shared.config.lock().over = true;
+    desk.dress();
+    pause(900);
+
+    for kind in [Kind::Borderless, Kind::Above, Kind::Exclusive] {
+        println!("--- {kind:?}");
+        let g = Game::start(kind)?;
+        pause(1500);
+        let size = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        info(&format!("devant : {}, écran {size:?}, {} images par seconde, barre vue {}", describe(front()), g.pace(), bar_is_seen()));
+        g.news();
+        if kind == Kind::Exclusive {
+            keys("win");
+            let t = soon(3000, ours);
+            // Le temps que l'écran reprenne sa taille.
+            pause(2500);
+            let (size, mut r) = (unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }, RECT::default());
+            unsafe {
+                let _ = GetWindowRect(window(), &mut r);
+            }
+            let middle = (r.left + r.right) / 2;
+            photo("84-jeu-a-l-ancienne");
+            check(t.is_some() && ours() && !theirs() && (middle - size.0 / 2).abs() < 4 && r.bottom <= size.1, &format!("l'écran rendu à sa taille {size:?}, le menu reste, au milieu : {r:?}, ouvert en {t:?} ms ; {:?}", g.news()));
+            write("note");
+            check(is("recherche=note"), &format!("et la recherche marche : {}", state()));
+            keys("esc");
+            pause(400);
+            keys("esc");
+            pause(700);
+            check(!ours() && !theirs(), &format!("Échap le referme : devant, {}", describe(front())));
+            continue;
+        }
+        let (mut opened, mut closed, mut back) = (0, 0, 0);
+        SEEN.lock().1.clear();
+        for i in 0..5 {
+            keys("win");
+            let up = soon(1500, ours).is_some() && is("montré=100") && !theirs();
+            opened += up as u32;
+            if i == 0 {
+                pause(500);
+                check(bar_is_seen(), "la barre des tâches est là aussi, comme avec le menu de Windows");
+                // Dès qu'on la bouge.
+                go(700, 400);
+                photo(&format!("8{}-menu-par-dessus-{}", if kind == Kind::Above { 3 } else { 1 }, if kind == Kind::Above { "un-jeu-toujours-devant" } else { "un-jeu" }));
+                check(mouse_is_free(), "la souris est libre, et se voit");
+            }
+            keys(if i % 2 == 0 { "win" } else { "esc" });
+            closed += soon(1500, || !ours()).is_some() as u32;
+            back += soon(1500, || g.is_front()).is_some() as u32;
+            pause(500);
+        }
+        let times = SEEN.lock().1.clone();
+        check(opened == 5 && closed == 5 && back == 5, &format!("par-dessus le jeu, ouvert {opened} fois sur 5, refermé {closed} fois, et le jeu revient devant {back} fois ; en {:?} ms", times.iter().map(|t| t.round()).collect::<Vec<_>>()));
+        let low = soon(1500, || !bar_is_seen());
+        check(low.is_some(), &format!("le jeu revenu, la barre repart derrière lui en {low:?} ms"));
+        info(&format!("le jeu a vu : {:?}", g.news()));
+
+        keys("win");
+        soon(1500, ours);
+        g.news();
+        write("note");
+        let typed = is("recherche=note");
+        let n = g.news();
+        check(typed && !n.iter().any(|t| t.starts_with("touche")), &format!("la recherche reçoit les touches, le jeu aucune : {} ; {n:?}", state()));
+        keys("esc");
+        pause(300);
+        keys("esc");
+        soon(1500, || g.is_front());
+        keys("a");
+        let n = g.news_with("touche 0x41");
+        check(n.iter().any(|t| t == "touche 0x41"), &format!("et le jeu les retrouve ensuite : {n:?}"));
+
+        keys("win");
+        soon(1500, ours);
+        pause(400);
+        g.news();
+        click(60, 200, false);
+        let gone = soon(1500, || !ours()).is_some();
+        let again = soon(1500, || g.is_front()).is_some();
+        let n = g.news_with("clic");
+        check(gone && again && n.iter().filter(|t| *t == "clic").count() == 1, &format!("un clic sur le jeu referme le menu, et le jeu le reçoit une fois : {n:?}"));
+        check(g.pace() > 0 && !bar_is_seen(), "le jeu tourne toujours, sans la barre par-dessus");
+
+        // Juste au bord, dans l'ombre du menu.
+        keys("win");
+        soon(1500, ours);
+        pause(400);
+        g.news();
+        press(-14.0, 200.0, false);
+        let gone = soon(1500, || !ours()).is_some();
+        let again = soon(1500, || g.is_front()).is_some();
+        let low = soon(1500, || !bar_is_seen());
+        let n = g.news_with("clic");
+        check(gone && again && low.is_some() && n.iter().filter(|t| *t == "clic").count() == 1, &format!("juste au bord aussi, et la barre repart en {low:?} ms : {n:?}"));
+
+        // Un clic sur la barre : elle reste, jusqu'au retour dans le jeu.
+        keys("win");
+        soon(1500, ours);
+        pause(500);
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        click(w * 3 / 4 + 4, h - 22, false);
+        let gone = soon(1500, || !ours()).is_some();
+        pause(1200);
+        let kept = bar_is_seen();
+        info(&format!("après un clic sur la barre, devant : {}", describe(front())));
+        click(60, 200, false);
+        let again = soon(1500, || g.is_front()).is_some();
+        let low = soon(2500, || !bar_is_seen());
+        // Un jeu toujours au-dessus des autres fenêtres l'est aussi de la barre.
+        check(gone && (kept || kind == Kind::Above) && again && low.is_some(), &format!("un clic sur la barre la garde devant ({kept}), un clic dans le jeu la renvoie derrière en {low:?} ms"));
+
+        // Une application lancée depuis le menu passe devant le jeu.
+        if kind == Kind::Borderless {
+            keys("win");
+            soon(1500, ours);
+            write("notepad");
+            is("recherche=notepad");
+            pause(300);
+            keys("entrée");
+            let t = until(12, || describe(front()).to_lowercase().starts_with("notepad.exe"));
+            check(t.is_some(), &format!("une application lancée par-dessus le jeu s'ouvre devant en {t:?} : {}", describe(front())));
+            check(bar_is_seen(), "avec la barre");
+            photo("82-application-lancee");
+            kill(&["notepad.exe"]);
+            pause(800);
+            if !g.is_front() {
+                click(60, 200, false);
+            }
+            let low = soon(2500, || !bar_is_seen());
+            check(low.is_some() && g.is_front(), &format!("elle fermée, le jeu revient, et la barre repart en {low:?} ms"));
+        }
+    }
+    pause(1500);
+    check(open(), "les jeux fermés, il s'ouvre comme d'habitude");
+    tidy();
+
+    println!("--- un jeu qui passe en fenêtre, puis GlassDesk fermé");
+    let g = Game::start(Kind::Borderless)?;
+    soon(3000, || g.is_front());
+    pause(1000);
+    let h = HWND(g.window as *mut _);
+    keys("win");
+    soon(1500, ours);
+    pause(400);
+    keys("esc");
+    soon(1500, || g.is_front());
+    let low = soon(1500, || !bar_is_seen());
+    unsafe {
+        SetWindowLongPtrW(h, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
+        let _ = SetWindowPos(h, None, 60, 60, 700, 500, SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+    let up = soon(2500, bar_is_seen);
+    pause(900);
+    check(low.is_some() && up.is_some() && bar_is_seen(), &format!("le jeu mis en fenêtre, la barre est là en {up:?} ms, et y reste"));
+    unsafe {
+        SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+        let _ = SetWindowPos(h, None, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+    let low = soon(2500, || !bar_is_seen());
+    check(low.is_some(), &format!("de nouveau en plein écran, elle repart en {low:?} ms"));
+    // Fermé alors que son menu est ouvert par-dessus le jeu.
+    keys("win");
+    soon(1500, ours);
+    pause(500);
+    desk.close();
+    pause(300);
+    click(60, 200, false);
+    let low = soon(2500, || !bar_is_seen());
+    check(g.is_front() && low.is_some(), &format!("GlassDesk fermé à ce moment-là, la barre repart aussi en {low:?} ms"));
+    Ok(())
+}
 fn finish(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -461,6 +815,24 @@ pub fn follows(screens: &[(String, [f32; 4])]) {
         keys("esc");
         pause(400);
     }
+    // Un jeu sur le dernier écran : le menu et la barre de cet écran-là viennent par-dessus.
+    if let Some((name, r)) = screens.last().filter(|_| screens.len() > 1) {
+        let [x, y, w, h] = r.map(|v| v as i32);
+        let Ok(g) = Game::on(Kind::Borderless, [x, y, w, h]) else { return };
+        unsafe {
+            let _ = SetCursorPos(x + w / 2, y + 300);
+        }
+        pause(1500);
+        let bar = || describe(unsafe { GetAncestor(WindowFromPoint(POINT { x: x + w - 200, y: y + h - 20 }), GA_ROOT) }).contains("TrayWnd");
+        let (before, up) = (bar(), open());
+        pause(500);
+        let during = bar();
+        photo("38-jeu-sur-le-deuxieme");
+        keys("esc");
+        let back = soon(1500, || g.is_front()).is_some();
+        pause(500);
+        check(up && back && !before && during && !bar(), &format!("un jeu sur « {name} » : menu {up}, barre avant {before}, pendant {during}, après {}, jeu revenu {back}", bar()));
+    }
 }
 
 /// Le nom de ces applications.
@@ -468,7 +840,7 @@ fn named(ids: &[String]) -> Vec<String> {
     ids.iter().filter_map(|id| stock().apps.iter().find(|a| a.id == *id).map(|a| a.name.clone())).collect()
 }
 
-/// `part` : « gestes » ou « secours », pour les essayer en même temps sur deux machines. Sans rien, tout y passe.
+/// `part` : « gestes », « secours » ou « jeux », pour les essayer en même temps sur plusieurs machines.
 pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // Une de ces machines ouvre toute seule cette fenêtre, qui prend les touches de l'essai.
@@ -490,6 +862,11 @@ pub fn run(part: &str) -> Result<()> {
     check(t.is_some(), &format!("prêt en {t:?}, {} applications", stock().apps.len()));
     until(15, || *shared.bar.lock() == Bar::Dressed);
     pause(1500);
+    if part == "jeux" {
+        games(&shared, &desk)?;
+        desk.close();
+        return Ok(());
+    }
     if part != "secours" {
         gestures(&shared, start);
     }
@@ -808,7 +1185,12 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
         pause(400);
     }
 
-    println!("--- pendant un jeu, puis figé");
+    println!("--- pendant un jeu, l'interrupteur éteint, puis figé");
+    let over = |on| {
+        shared.config.lock().over = on;
+        desk.dress();
+    };
+    over(false);
     let g = full();
     let t = until(4, || !WATCHING.load(Ordering::Relaxed));
     info(&format!("devant : {}", describe(front())));
@@ -821,6 +1203,7 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     pause(300);
     check(t.is_some() && open(), &format!("le jeu fermé, le nôtre revient en {t:?}"));
     tidy();
+    over(true);
     unsafe {
         let _ = PostMessageW(Some(window()), FREEZE, WPARAM(4500), LPARAM(0));
     }

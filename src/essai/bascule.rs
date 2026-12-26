@@ -677,16 +677,31 @@ fn rescue(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     (0..6).for_each(|_| (turn(false), turn(true)).0);
     ready();
     check(handles() < n + 60, &format!("allumé et éteint six fois : {n} poignées, puis {}", handles()));
-    for i in 0..60 {
+    // Mémoire à lui, en Mo.
+    let weight = || {
+        let what = format!("[int]((Get-Process -Id {}).PrivateMemorySize64 / 1MB)", std::process::id());
+        let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &what]).output();
+        done.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().ok()).unwrap_or_default()
+    };
+    // Les premières fois, il prépare ce qui resservira.
+    (0..6).for_each(|_| {
         keys("alt+tab");
-        if i % 6 == 0 {
+        open();
+        release();
+    });
+    // Et les images prêtées par Windows.
+    let lent = || unsafe { windows::Win32::System::Threading::GetGuiResources(GetCurrentProcess(), windows::Win32::System::Threading::GR_GDIOBJECTS) };
+    let (before, had) = (weight(), lent());
+    for i in 0..150 {
+        keys("alt+tab");
+        if i % 15 == 0 {
             open();
             release();
         }
     }
-    pause(600);
-    let m = handles();
-    check(m < n + 90, &format!("utilisé soixante-dix fois : {m} poignées"));
+    pause(900);
+    let (m, after, has) = (handles(), weight(), lent());
+    check(m < n + 90 && before > 0 && after < before + 25 && has < had + 20, &format!("utilisé cent soixante fois : {m} poignées, {before} Mo puis {after}, {had} images puis {has}"));
     Ok(())
 }
 /// Une fois GlassDesk fermé, puis planté.

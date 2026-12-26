@@ -49,6 +49,8 @@ impl Camera {
         Camera { ask, got, wanted: None }
     }
     pub fn shoot(&mut self, r: RECT, soft: i32) {
+        // Celles qui n'ont pas servi ne restent pas en mémoire.
+        while self.got.try_recv().is_ok() {}
         let now = Instant::now();
         self.wanted = self.ask.send((r, soft, now)).is_ok().then_some((r, now));
     }

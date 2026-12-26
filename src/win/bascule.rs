@@ -456,7 +456,6 @@ impl Panel {
             // Rien d'ouvert : rien à montrer.
             return self.hide();
         }
-        let _ = self.icons.send(self.b.windows.iter().map(|w| w.id).collect());
         // À peine parti, il serait encore sur la photo : la précédente ira très bien.
         if self.is_past() {
             self.camera.shoot(self.place, self.soft());
@@ -485,6 +484,8 @@ impl Panel {
         self.phase = Phase::Opening(Instant::now() - Duration::from_millis(12));
         self.wait(20);
         self.draw();
+        // Une icône a pu changer depuis la dernière fois.
+        let _ = self.icons.send(self.b.windows.iter().map(|w| w.id).collect());
         #[cfg(feature = "essai")]
         {
             println!("        Alt + Tab ouvert en {:.1?} depuis Tab, {} fenêtres", asked.elapsed(), self.b.windows.len());

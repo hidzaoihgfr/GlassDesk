@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - { nom: arm-gestes, os: windows-11-arm, partie: alttab gestes }
-          - { nom: arm-vitrine, os: windows-11-arm, partie: alttab vitrine }
+          - { nom: arm-secours, os: windows-11-arm, partie: alttab secours }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

@@ -45,6 +45,8 @@ pub struct Config {
     /// Le menu Démarrer en verre, à la place de celui de Windows, et aussi par-dessus un jeu ou une vidéo en plein écran.
     pub menu: bool,
     pub over: bool,
+    /// L'écran de veille en verre se lance aussi tout seul, après quelques minutes.
+    pub rest: bool,
     /// Les applications épinglées dans ce menu. `None` : pas encore reprises de celui de Windows.
     pub pins: Option<Vec<String>>,
     /// Ouvertes depuis ce menu, et quand : Windows ne les compte pas lui-même.
@@ -70,7 +72,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

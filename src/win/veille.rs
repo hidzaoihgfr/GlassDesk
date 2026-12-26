@@ -16,7 +16,7 @@ pub struct View {
     pub full: bool,
     /// Pour chaque écran : une fenêtre le couvre-t-elle ?
     pub hidden: Vec<bool>,
-    /// Écran éteint, session verrouillée ou économie de batterie.
+    /// Écran éteint, session verrouillée, écran de veille ou économie de batterie.
     pub away: bool,
     pub battery: bool,
 }
@@ -64,6 +64,19 @@ pub fn is_full() -> bool {
     }
 }
 
+/// Session verrouillée : le bureau affiché n'est plus le nôtre.
+pub fn is_locked() -> bool {
+    unsafe {
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) {
+            Ok(d) => {
+                let _ = CloseDesktop(d);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 /// `screens` : pour chaque écran, sa place entière et sa place sans la barre des tâches.
 pub fn look(screens: &[(RECT, RECT)]) -> View {
     struct Seek<'a>(&'a [(RECT, RECT)], Vec<bool>);
@@ -82,17 +95,9 @@ pub fn look(screens: &[(RECT, RECT)]) -> View {
         let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut _ as isize));
         let front = GetForegroundWindow();
         let full = !front.is_invalid() && solid(front).is_some_and(|r| screens.iter().any(|(all, _)| inside(all, &r))) && !IsZoomed(front).as_bool();
-        // Session verrouillée : le bureau affiché n'est plus le nôtre.
-        let locked = match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) {
-            Ok(d) => {
-                let _ = CloseDesktop(d);
-                false
-            }
-            Err(_) => true,
-        };
         let mut p = SYSTEM_POWER_STATUS::default();
         let _ = GetSystemPowerStatus(&mut p);
-        View { full, hidden: s.1, away: locked || !SCREEN_ON.load(Ordering::Relaxed) || p.SystemStatusFlag == 1, battery: p.ACLineStatus == 0 }
+        View { full, hidden: s.1, away: is_locked() || super::economiseur::is_on() || !SCREEN_ON.load(Ordering::Relaxed) || p.SystemStatusFlag == 1, battery: p.ACLineStatus == 0 }
     }
 }
 

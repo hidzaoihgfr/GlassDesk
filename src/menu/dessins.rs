@@ -22,7 +22,7 @@ pub fn magnifier(p: &Painter, c: Pos2, ink: Color32) {
     p.circle_stroke(c - vec2(1.3, 1.3), 5.6, s);
     p.line_segment([c + vec2(3.0, 3.0), c + vec2(7.0, 7.0)], s);
 }
-/// `kind` : 0 veille, 1 redémarrer, 2 éteindre.
+/// `kind` : 0 veille, 1 redémarrer, 2 éteindre, 3 écran de veille.
 pub fn power(p: &Painter, c: Pos2, kind: usize, ink: Color32) {
     let s = Stroke::new(1.7, ink);
     match kind {
@@ -37,6 +37,12 @@ pub fn power(p: &Painter, c: Pos2, kind: usize, ink: Color32) {
             v.push(c + vec2(9.0, -4.0) * k);
             p.add(Shape::line(v, s));
             p.add(Shape::line([(9.0, -9.0), (9.0, -4.0), (4.0, -4.0)].map(|(x, y)| c + vec2(x, y) * k).to_vec(), s));
+        }
+        3 => {
+            // Un écran sur son pied, et l'heure dedans.
+            p.rect_stroke(Rect::from_center_size(c + vec2(0.0, -1.3), vec2(16.0, 11.6)), 3.0, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([c + vec2(-3.6, 7.4), c + vec2(3.6, 7.4)], s);
+            p.add(Shape::line([(0.0, -4.4), (0.0, -1.0), (2.6, 0.6)].map(|(x, y)| c + vec2(x, y)).to_vec(), Stroke::new(1.4, ink)));
         }
         _ => {
             p.add(Shape::line(arc(c + vec2(0.0, 0.8), 6.4, -PI / 2.0 + 0.62, PI * 1.5 - 0.62), s));

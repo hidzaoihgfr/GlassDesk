@@ -1,23 +1,4 @@
 // Verre liquide : des gouttes de verre se rejoignent et se séparent devant des rais de lumière.
-fn rai(x: f32, large: f32) -> f32 { return exp(-x * x / (large * large)); }
-fn lumiere(p: vec2f) -> f32 {
-    let t = u.temps * 0.05;
-    let q = p + vec2f(0.05 * sin(p.y * 2.0 + t * 3.0), 0.0);
-    let x = q.x * 0.80 + q.y * 0.60;
-    var s = 0.0012 + 0.0045 * bruit(p * 1.3 + t);
-    for (var i = 0; i < 11; i++) {
-        let k = f32(i);
-        let h = hasard2(vec2f(k, 5.0));
-        let ou = (fract(h.x + k * 0.382 + t * (0.04 + 0.05 * h.y)) - 0.5) * 5.0;
-        let force = 0.35 + 0.65 * sin(t * (1.1 + h.y) + k * 2.0) * sin(t * (1.1 + h.y) + k * 2.0);
-        s += 0.105 * force * force * rai(x - ou, 0.020 + 0.085 * h.y * h.y) + 0.0045 * force * rai(x - ou, 0.36);
-    }
-    return s;
-}
-fn union_douce(a: f32, b: f32, k: f32) -> f32 {
-    let h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * h * k / 6.0;
-}
 // Distance au bord des gouttes : négative à l'intérieur.
 fn bord(p: vec2f) -> f32 {
     let large = u.taille.x / u.taille.y;

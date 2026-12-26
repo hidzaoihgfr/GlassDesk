@@ -103,6 +103,8 @@ pub enum Act {
     /// 1 : précédent, 2 : pause, 3 : suivant, 4 : ouvrir le lecteur.
     Music(usize),
     Power(Power),
+    /// Lancer l'écran de veille.
+    Rest,
     /// Chercher une ville par son nom, puis la choisir.
     Seek(String),
     City(City),
@@ -213,6 +215,33 @@ fn tile(ui: &Ui, r: Rect, round: f32, k: f32) {
         ui.painter().rect_filled(r, round, white(0.105 * k));
         ui.painter().add(verre::rim(r, round, 1.15 * k));
     }
+}
+
+/// Un des boutons d'arrêt. Sans `power` : l'écran de veille.
+struct Way {
+    power: Option<Power>,
+    name: &'static str,
+    drawing: usize,
+}
+/// De droite à gauche. Certains PC ne savent pas se mettre en veille.
+fn ways(sleep: bool) -> impl Iterator<Item = Way> {
+    [(Some(Power::Off), "Éteindre", 2), (Some(Power::Restart), "Redémarrer", 1), (Some(Power::Sleep), "Mettre en veille", 0), (None, "Écran de veille", 3)].into_iter().map(|(power, name, drawing)| Way { power, name, drawing }).filter(move |w| sleep || w.power != Some(Power::Sleep))
+}
+/// Leur milieu, compté depuis la droite du bas du menu.
+fn way_at(f: Rect, i: usize) -> Pos2 {
+    pos2(f.right() - 35.0 - 38.0 * i as f32, f.center().y)
+}
+/// Le milieu d'un bouton de musique, à gauche du trait.
+fn track_at(end: f32, y: f32, i: usize) -> Pos2 {
+    pos2(end - 26.0 - 30.0 * (2 - i) as f32, y)
+}
+/// Essais : où cliquer, dans le menu. Les arrêts de droite à gauche, l'écran de veille en dernier, puis précédent, pause et suivant.
+#[cfg(any(test, feature = "essai"))]
+pub fn buttons(sleep: bool) -> (Vec<Pos2>, [Pos2; 3]) {
+    let f = Rect::from_min_max(pos2(0.0, SIZE.y - FOOT), pos2(SIZE.x, SIZE.y));
+    let all: Vec<Pos2> = (0..ways(sleep).count()).map(|i| way_at(f, i)).collect();
+    let end = all[all.len() - 1].x - 30.0;
+    (all, [0, 1, 2].map(|i| track_at(end, f.center().y, i)))
 }
 
 impl Menu {
@@ -773,26 +802,28 @@ impl Menu {
             x = c.right() + 8.0;
         }
 
-        // L'arrêt, tout à droite.
-        let ways = [Power::Off, Power::Restart, Power::Sleep];
-        let ways = &ways[..if stock.sleep { 3 } else { 2 }];
-        for (i, p) in ways.iter().copied().enumerate() {
-            let c = Rect::from_center_size(pos2(f.right() - 37.0 - 42.0 * i as f32, y), vec2(35.0, 35.0));
-            let resp = ui.interact(c, Id::unique(("arrêt", i)), Sense::click());
-            let k = lit(ui, &resp, resp.hovered() || self.asking == Some(p));
-            tile(ui, c, 12.5, 0.55 + 0.85 * k);
-            dessins::power(ui.painter(), c.center(), 2 - i, TEXT);
-            self.hint(ui, pos2(c.center().x, f.top() - 9.0), ["Éteindre", "Redémarrer", "Veille"][i], if self.asking.is_none() { k } else { 0.0 });
+        // L'arrêt, tout à droite, puis ce qui arrête un peu moins, jusqu'à l'écran de veille.
+        for (i, way) in ways(stock.sleep).enumerate() {
+            let c = Rect::from_center_size(way_at(f, i), vec2(33.0, 33.0));
+            let resp = ui.interact(c, Id::unique(("arrêt", way.name)), Sense::click());
+            let k = lit(ui, &resp, resp.hovered() || way.power.is_some() && self.asking == way.power);
+            tile(ui, c, 12.0, 0.55 + 0.85 * k);
+            dessins::power(ui.painter(), c.center(), way.drawing, TEXT);
+            self.hint(ui, pos2(c.center().x, f.top() - 9.0), way.name, if self.asking.is_none() { k } else { 0.0 });
             if resp.clicked() {
-                if p == Power::Sleep { acts.push(Act::Power(p)) } else { self.asking = Some(p) }
+                match way.power {
+                    None => acts.push(Act::Rest),
+                    Some(Power::Sleep) => acts.push(Act::Power(Power::Sleep)),
+                    p => self.asking = p,
+                }
             }
         }
-        let end = f.right() - 37.0 - 42.0 * (ways.len() - 1) as f32 - 32.0;
+        let end = way_at(f, ways(stock.sleep).count() - 1).x - 30.0;
 
         let Some(s) = &stock.song else { return };
         ui.painter().vline(end, y - 15.0..=y + 15.0, Stroke::new(1.0, white(0.14)));
         for i in 0..3 {
-            let c = Rect::from_center_size(pos2(end - 12.0 - 15.0 - 31.0 * (2 - i) as f32, y), vec2(30.0, 30.0));
+            let c = Rect::from_center_size(track_at(end, y, i), vec2(29.0, 29.0));
             let resp = ui.interact(c, Id::unique(("musique", i)), if s.can[i] { Sense::click() } else { Sense::hover() });
             tile(ui, c, 10.0, lit(ui, &resp, resp.hovered() && s.can[i]));
             dessins::track(ui.painter(), c.center(), i, s.playing, if s.can[i] { TEXT } else { white(0.35) });
@@ -800,7 +831,7 @@ impl Menu {
                 acts.push(Act::Music(i + 1));
             }
         }
-        let right = end - 12.0 - 3.0 * 31.0 - 4.0;
+        let right = track_at(end, y, 0).x - 19.0;
         // La pochette et le titre, dans la place qui reste.
         let left = (right - 126.0).max(x);
         let c = Rect::from_min_max(pos2(left, y - 20.0), pos2(right, y + 20.0));
@@ -1086,7 +1117,8 @@ mod tests {
     #[test]
     fn asks_before_turning_off() {
         let mut p = Play::new();
-        let (off, restart, sleep) = ((603.0, 530.0), (561.0, 530.0), (519.0, 530.0));
+        let at: Vec<(f32, f32)> = buttons(true).0.iter().map(|p| (p.x, p.y)).collect();
+        let (off, restart, sleep, rest) = (at[0], at[1], at[2], at[3]);
         let (no, yes) = ((640.0 - 306.0 + 78.0, 448.0), (640.0 - 306.0 + 206.0, 448.0));
         assert!(p.click(off).is_empty() && p.menu.asking == Some(Power::Off));
         assert!(p.click(no).is_empty() && p.menu.asking.is_none());
@@ -1098,6 +1130,7 @@ mod tests {
         assert_eq!(p.click(yes), [Act::Power(Power::Restart)]);
         // La veille ne ferme rien : pas de question.
         assert_eq!(p.click(sleep), [Act::Power(Power::Sleep)]);
+        assert_eq!(p.click(rest), [Act::Rest]);
     }
 
     #[test]

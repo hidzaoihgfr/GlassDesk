@@ -1,6 +1,6 @@
 //! La touche Windows, quand elle est pressée seule. Les autres touches ne servent qu'à savoir si elle fait partie d'un
 //! raccourci : elles passent toutes, telles quelles, et rien n'est gardé.
-use super::{dessus, menu, veille};
+use super::{dessus, economiseur, menu, veille};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use windows::core::{w, PCWSTR};
@@ -43,6 +43,8 @@ static WHAT: AtomicUsize = AtomicUsize::new(0);
 static HELD: AtomicBool = AtomicBool::new(false);
 static LAST: AtomicU32 = AtomicU32::new(0);
 static ALONE: AtomicBool = AtomicBool::new(false);
+/// Pressée pendant l'écran de veille : elle le fait partir, et c'est tout.
+static HUSH: AtomicBool = AtomicBool::new(false);
 /// Guetter aussi pendant un jeu, ou autre chose en plein écran ? Sinon, plus rien n'est écouté tant qu'il est devant.
 pub static OVER: AtomicBool = AtomicBool::new(true);
 /// Essais : ce fil guette-t-il en ce moment ?
@@ -165,12 +167,15 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         // Déjà avec Ctrl, Alt ou Maj : c'est un raccourci, Windows s'en occupe.
                         let alone = ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
                         ALONE.store(alone, Relaxed);
-                        if alone && READY.load(Relaxed) {
+                        HUSH.store(alone && economiseur::is_on(), Relaxed);
+                        if HUSH.load(Relaxed) {
+                            economiseur::stop();
+                        } else if alone && READY.load(Relaxed) {
                             // Le menu s'ouvrira peut-être dans un instant : qu'il se prépare.
                             let _ = PostMessageW(Some(HWND(MENU.load(Relaxed) as *mut _)), menu::SOON, WPARAM(0), LPARAM(0));
                         }
                     }
-                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && !is_theirs_open() && ask(0) {
+                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && (HUSH.swap(false, Relaxed) || !is_theirs_open() && ask(0)) {
                     // Une touche qui n'existe pas s'intercale : Windows croit à un raccourci, et n'ouvre pas son menu.
                     press(&[(NOTHING, false), (NOTHING, true), (VIRTUAL_KEY(k.vkCode as u16), true)]);
                     return LRESULT(1);

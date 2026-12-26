@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, Get
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
+use windows::Win32::UI::Shell::{ITaskbarList2, SHAppBarMessage, TaskbarList, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("GlassDeskMenu");
@@ -382,36 +382,22 @@ fn is_shell(h: HWND) -> bool {
     matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "")
 }
 
-/// La barre des tâches de cet écran.
-fn bar_near(r: &RECT) -> Option<HWND> {
-    let m = unsafe { MonitorFromRect(r, MONITOR_DEFAULTTONEAREST) };
-    [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")].into_iter().find_map(|class| {
-        let mut last = None;
-        for _ in 0..16 {
-            let h = unsafe { FindWindowExW(None, last, class, None) }.ok().filter(|h| !h.is_invalid())?;
-            if unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONULL) } == m {
-                return Some(h);
-            }
-            last = Some(h);
+/// Un jeu cache la barre des tâches, même quand il n'est plus devant. Dire à Windows qu'il n'est plus en plein écran la fait revenir ;
+/// dès que ce jeu reprend la main, Windows la renvoie derrière de lui-même. Le jeu, lui, n'en sait rien.
+fn show_bar(game: HWND) {
+    let game = game.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let say = || -> Result<()> {
+            let list: ITaskbarList2 = CoCreateInstance(&TaskbarList, None, CLSCTX_ALL)?;
+            list.HrInit()?;
+            Ok(list.MarkFullscreenWindow(HWND(game as *mut _), false)?)
+        };
+        if let Err(e) = say() {
+            crate::journal!("menu Démarrer, la barre par-dessus un jeu : {e:#}");
         }
-        None
-    })
-}
-/// La première de ces fenêtres est-elle au-dessus de la seconde ?
-fn is_above(a: HWND, b: HWND) -> bool {
-    let mut h = b;
-    for _ in 0..500 {
-        match unsafe { GetWindow(h, GW_HWNDPREV) } {
-            Ok(p) if p == a => return true,
-            Ok(p) if !p.is_invalid() => h = p,
-            _ => return false,
-        }
-    }
-    false
-}
-/// Place une fenêtre juste derrière une autre, ou devant toutes, sans attendre ni lui donner la main.
-fn order(h: HWND, after: HWND) {
-    let _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+        CoUninitialize();
+    });
 }
 
 // ---------------- Le menu ----------------
@@ -443,10 +429,6 @@ struct Face {
     birth: Instant,
     /// La fenêtre qui était devant.
     before: isize,
-    /// La barre des tâches, amenée devant un jeu, et ce jeu.
-    lifted: Option<(isize, isize)>,
-    /// Le menu parti, jusqu'à quand attendre que ce jeu revienne devant.
-    lower_by: Option<Instant>,
     opened: Instant,
     closed: Option<Instant>,
     /// Quand la fenêtre a quitté l'écran.
@@ -479,8 +461,6 @@ impl Face {
             slot: false,
             birth: Instant::now(),
             before: 0,
-            lifted: None,
-            lower_by: None,
             opened: Instant::now(),
             closed: None,
             left: None,
@@ -548,8 +528,6 @@ impl Face {
         }
         self.phase = Phase::Hidden;
         self.next = None;
-        self.lower_by = self.lifted.map(|_| Instant::now());
-        self.lower();
         self.build();
     }
 
@@ -603,12 +581,8 @@ impl Face {
             return;
         }
         // Comme avec le menu de Windows, la barre des tâches revient par-dessus le jeu.
-        self.lower_by = None;
-        if self.lifted.is_none_or(|(_, g)| g != before.0 as isize) {
-            self.lifted = bar_near(&s.place).filter(|b| game && !is_above(*b, before)).map(|b| {
-                order(b, HWND_TOPMOST);
-                (b.0 as isize, before.0 as isize)
-            });
+        if game {
+            show_bar(before);
         }
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
@@ -662,24 +636,6 @@ impl Face {
             let _ = ShowWindow(self.h, SW_HIDE);
         }
         self.left = Some(Instant::now());
-        self.lower_by = self.lifted.map(|_| Instant::now() + Duration::from_millis(1500));
-        self.lower();
-    }
-    /// Le jeu revenu devant, la barre repasse derrière lui, si Windows ne l'a pas déjà fait. Une autre fenêtre à sa place : la barre reste.
-    fn lower(&mut self) {
-        let (Some((bar, game)), Some(by)) = (self.lifted.map(|(b, g)| (HWND(b as *mut _), HWND(g as *mut _))), self.lower_by) else { return };
-        let back = unsafe { GetForegroundWindow() } == game;
-        if back && is_above(bar, game) {
-            order(bar, HWND_NOTOPMOST);
-            order(bar, game);
-            #[cfg(feature = "essai")]
-            println!("        barre remise derrière le jeu");
-        }
-        if back || Instant::now() > by {
-            (self.lifted, self.lower_by) = (None, None);
-        } else {
-            self.next = Some(Instant::now() + Duration::from_millis(40));
-        }
     }
 
     fn hear(&mut self, w: Word) -> bool {
@@ -724,15 +680,23 @@ impl Face {
             Word::Away if unsafe { GetForegroundWindow() } == self.h => {}
             Word::Away => match self.phase {
                 Phase::Leaving(_) => self.hide(),
-                _ => self.close(false, false),
+                _ => {
+                    #[cfg(feature = "essai")]
+                    if self.is_seen() {
+                        let (mut b, front) = ([0u16; 64], unsafe { GetForegroundWindow() });
+                        let n = unsafe { GetClassNameW(front, &mut b) }.max(0) as usize;
+                        println!("        refermé : « {} » est passé devant", String::from_utf16_lossy(&b[..n]));
+                    }
+                    self.close(false, false)
+                }
             },
             Word::Shut => self.close(true, false),
             // Un jeu qui perd la main rend à l'écran sa taille d'avant : le menu reste, à sa nouvelle place.
-            Word::Resized if self.is_seen() && self.opened.elapsed() < Duration::from_secs(3) => {
+            Word::Resized if self.is_seen() => {
                 self.stand(spot());
                 self.next = Some(Instant::now());
             }
-            Word::Resized => self.close(true, false),
+            Word::Resized => {}
             Word::Launched => {}
             _ if !self.is_seen() => {}
             Word::Move(x, y) => self.tell(Event::PointerMoved(at(x, y))),
@@ -794,12 +758,6 @@ impl Face {
 
     fn draw(&mut self) {
         self.next = None;
-        // Le menu vient de partir de devant un jeu : la barre d'abord, puis le clic à refaire.
-        if self.phase == Phase::Hidden && self.lower_by.is_some() {
-            self.lower();
-            self.click_again();
-            return;
-        }
         if self.click_again() {
             return;
         }

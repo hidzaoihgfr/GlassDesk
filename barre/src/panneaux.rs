@@ -771,7 +771,7 @@ fn rouse() {
     }
     // À la place du curseur, dans sa case.
     let show = || -> Result<String> {
-        let Some(p) = pieces().into_iter().find(|p| p.kind == Kind::Glass && p.what.cast::<Grid>().is_ok()) else { return Ok("aucune plaque".into()) };
+        let Some(p) = pieces().into_iter().find(|p| p.kind == Kind::Glass && p.what.cast::<FrameworkElement>().and_then(|f| f.Name()).is_ok_and(|n| n == "ControlCenterRegion")) else { return Ok("aucune plaque".into()) };
         let s = ToggleSwitch::new()?;
         s.SetIsOn(true)?;
         let d: DependencyObject = s.cast()?;
@@ -792,10 +792,16 @@ fn rouse() {
         let row = StackPanel::new()?;
         row.SetOrientation(Orientation::Horizontal)?;
         let mut all = vec![];
+        // Le vrai style de ses boutons.
+        let style = pieces().iter().find(|p| p.kind == Kind::Toggle).and_then(|p| p.what.cast::<FrameworkElement>().ok()?.Style().ok());
+        let mut said = format!("style trouvé {}", style.is_some());
         for n in 0..4u64 {
             let (left, lit) = (n % 2 == 0, n >= 2);
             let b = ToggleButton::new()?;
             let (c, f): (Control, FrameworkElement) = (b.cast()?, b.cast()?);
+            if let Some(s) = &style {
+                said += &format!(", {:?}", f.SetStyle(s));
+            }
             c.SetCornerRadius(if left { CornerRadius { TopLeft: 4.0, BottomLeft: 4.0, ..Default::default() } } else { CornerRadius { TopRight: 4.0, BottomRight: 4.0, ..Default::default() } })?;
             f.SetWidth(48.0)?;
             f.SetHeight(34.0)?;
@@ -818,7 +824,7 @@ fn rouse() {
             HERE.with(|h| h.borrow_mut().pieces.insert(key, new.clone()));
             new.set(QUICK);
         }
-        Ok("en place".into())
+        Ok(said)
     };
     t += &format!("moitiés d'essai : {:?}\r\n", halves());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-panneaux.txt") {
@@ -871,7 +877,8 @@ fn tree(e: &DependencyObject, root: &UIElement, depth: usize, out: &mut String) 
     } else if let Ok(c) = e.cast::<Control>() {
         l += &format!(" fond {} bord {} {}", paint(c.Background()), paint(c.BorderBrush()), c.BorderThickness().map(|t| t.Left).unwrap_or(0.0));
     } else if let Ok(c) = e.cast::<ContentPresenter>() {
-        l += &format!(" fond {}{}", paint(c.Background()), round(c.CornerRadius()));
+        let t = c.BorderThickness().unwrap_or_default();
+        l += &format!(" fond {}{} bord {} {},{},{},{}", paint(c.Background()), round(c.CornerRadius()), paint(c.BorderBrush()), t.Left, t.Top, t.Right, t.Bottom);
     } else if let Ok(s) = e.cast::<Shape>() {
         l += &format!(" couleur {} trait {}", paint(s.Fill()), paint(s.Stroke()));
     } else if let Ok(t) = e.cast::<TextBlock>() {

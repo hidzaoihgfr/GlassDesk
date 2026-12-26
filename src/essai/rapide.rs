@@ -118,6 +118,7 @@ fn glass() -> Result<()> {
     if ask("réveil", 1) {
         pause(900);
         photo("217-curseur-et-interrupteur");
+        dump("moities");
         ask("rangé", 1);
     }
     // La lumière suit la souris.

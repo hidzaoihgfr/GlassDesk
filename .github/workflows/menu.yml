@@ -15,8 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-rapide, os: windows-11-arm, partie: rapide, bavarde: oui, effets: oui }
-          - { nom: x64-rapide, os: windows-latest, partie: rapide, bavarde: oui, effets: oui }
+          - { nom: arm-rapide, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
+          - { nom: x64-rapide, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
+          - { nom: arm-secours, os: windows-11-arm, partie: secours, effets: oui }
+          - { nom: x64-secours, os: windows-latest, partie: secours, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -83,11 +85,13 @@ jobs:
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages9"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
           # Si le programme de Windows tombe, on veut savoir pourquoi.
-          $w = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\ShellExperienceHost.exe"
-          New-Item $w -Force | Out-Null; New-Item -ItemType Directory -Force C:\pannes | Out-Null
+          New-Item -ItemType Directory -Force C:\pannes | Out-Null
           icacls C:\pannes /grant "*S-1-1-0:(OI)(CI)M" "*S-1-15-2-1:(OI)(CI)M" "*S-1-15-2-2:(OI)(CI)M" | Out-Null
-          Set-ItemProperty $w DumpFolder "C:\pannes"; Set-ItemProperty $w DumpType 1 -Type DWord; Set-ItemProperty $w DumpCount 9 -Type DWord
-          target\release\glassdesk.exe --essai-notifs ${{ matrix.partie }}
+          foreach ($p in "ShellExperienceHost.exe", "ShellHost.exe") {
+            $w = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$p"; New-Item $w -Force | Out-Null
+            Set-ItemProperty $w DumpFolder "C:\pannes"; Set-ItemProperty $w DumpType 1 -Type DWord; Set-ItemProperty $w DumpCount 9 -Type DWord
+          }
+          target\release\glassdesk.exe --essai-rapide ${{ matrix.partie }}
           $c = $LASTEXITCODE
           Start-Sleep 2
           $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1

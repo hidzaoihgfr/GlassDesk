@@ -1,0 +1,263 @@
+//! Le panneau du son et du Wi-Fi, sur un vrai Windows.
+use super::menu::*;
+use super::musique::Fake;
+use super::panneaux::{bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
+use super::*;
+use crate::win::panneaux::{host, QUICK};
+use windows::core::Interface;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Accessibility::*;
+
+/// Sa fenêtre, si elle se voit.
+fn panel() -> Option<HWND> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let h = unsafe { FindWindowW(w!("ControlCenterWindow"), None) }.ok().filter(|h| !h.is_invalid())?;
+    let mut hidden = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4) };
+    (hidden == 0 && unsafe { IsWindowVisible(h) }.as_bool()).then_some(h)
+}
+fn open() -> Option<Duration> {
+    if panel().is_some() {
+        close();
+    }
+    keys("win+a");
+    let t = until(8, || panel().is_some());
+    pause(1700);
+    t
+}
+fn close() {
+    for _ in 0..3 {
+        if panel().is_none() {
+            break;
+        }
+        // Depuis une page intérieure, le premier ne fait que revenir en arrière.
+        keys("esc");
+        until(1, || panel().is_none());
+    }
+    pause(400);
+}
+fn inside() -> bool {
+    super::panneaux::inside(QUICK.file)
+}
+/// Un morceau du panneau : sa place, et de quoi le presser.
+fn piece(id: &str) -> Option<(RECT, IUIAutomationElement)> {
+    buttons(panel()?).into_iter().find(|b| b.1 == id && b.2.right > b.2.left).map(|b| (b.2, b.3))
+}
+fn invoke(e: &IUIAutomationElement) -> bool {
+    unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() }).is_ok()
+}
+/// Un grand bouton allumé.
+fn lit() -> Option<RECT> {
+    let on = |e: &IUIAutomationElement| unsafe { e.GetCurrentPattern(UIA_TogglePatternId) }.and_then(|p| p.cast::<IUIAutomationTogglePattern>()).and_then(|t| unsafe { t.CurrentToggleState() }) == Ok(ToggleState_On);
+    buttons(panel()?).into_iter().find(|b| b.1.starts_with("Microsoft.QuickAction.") && b.2.right - b.2.left > 60 && on(&b.3)).map(|b| b.2)
+}
+/// Sa couleur, à gauche de l'icône.
+fn hue(i: &image::RgbImage, r: RECT) -> [f32; 3] {
+    mean(i, RECT { left: r.left + 8, top: r.top + 12, right: r.left + 28, bottom: r.bottom - 12 })
+}
+fn is_white(c: [f32; 3]) -> bool {
+    let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    low > 185.0 && high - low < 26.0
+}
+/// Le panneau ouvert : son liseré, la couleur d'un bouton allumé, et sa couleur à lui.
+fn look(name: &str) -> (f32, Option<[f32; 3]>, [f32; 3]) {
+    open();
+    let i = photo(name);
+    let r = piece("ControlCenterRegion").map(|p| p.0).unwrap_or_default();
+    let bottom = RECT { left: r.left + 20, top: r.bottom - 40, right: r.left + 200, bottom: r.bottom - 10 };
+    (rim(&i, r.left, r.top), lit().map(|l| hue(&i, l)), mean(&i, bottom))
+}
+
+pub fn run(part: &str) -> Result<()> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    match part {
+        "secours" => rescue(),
+        _ => glass(),
+    }
+}
+
+fn glass() -> Result<()> {
+    ready();
+    let (theirs, blue, dark) = look("200-celui-de-windows");
+    info(&format!("celui de Windows : liseré {theirs:.0}, bouton allumé {blue:.0?}, fond {dark:.0?}"));
+    dump("vide");
+    close();
+    // Les touches du volume montrent aussi un petit panneau.
+    let loud = || {
+        for up in [false, true] {
+            key(windows::Win32::UI::Input::KeyboardAndMouse::VK_VOLUME_UP, up);
+        }
+        pause(700);
+    };
+    loud();
+    photo("201-touche-du-son-de-windows");
+    pause(3500);
+
+    // Comme à l'ouverture de la session : ce programme n'a encore rien montré.
+    kill(&["ShellHost.exe"]);
+    let t = until(20, || host(QUICK.file).is_some());
+    info(&format!("ShellHost relancé en {t:?}"));
+    pause(2500);
+    let shared = settings(Look::Island, true);
+    shared.config.lock().toasts = true;
+    shared.config.lock().quick = true;
+    let desk = Desk::start(shared.clone());
+    pause(5000);
+    let first = host(QUICK.file);
+    info(&format!("avant la première ouverture : habillé {}, programme {first:?}", inside()));
+    watch_closely("202-premiere-ouverture", || keys("win+a"), || panel().is_some(), inside);
+    check(inside(), "habillé dès la première ouverture");
+    close();
+    let (ours, white, glass) = look("203-en-verre");
+    check(shines(ours, theirs), &format!("le panneau est en verre : liseré {theirs:.0} puis {ours:.0}, fond {dark:.0?} puis {glass:.0?}"));
+    check(blue.is_none() || white.is_some_and(is_white), &format!("un bouton allumé est blanc : {blue:.0?} puis {white:.0?}"));
+    dump("rapide");
+    // La lumière suit la souris.
+    if let Some((r, _)) = piece("ControlCenterRegion") {
+        let (x, y) = (r.left + 170, r.bottom - 24);
+        let around = |i: &image::RgbImage| mean(i, RECT { left: x - 30, top: y - 10, right: x + 30, bottom: y + 10 }).iter().sum::<f32>() / 3.0;
+        let before = around(&photo("204-sans-la-souris"));
+        mouse_to(x - 30, y);
+        pause(250);
+        mouse_to(x, y);
+        pause(800);
+        let lit = around(&photo("205-sous-la-souris"));
+        close();
+        mouse_to(300, 420);
+        open();
+        let after = around(&photo("206-souris-partie"));
+        check(lit > before + 12.0 && (after - before).abs() < 7.0, &format!("la lumière suit la souris, puis s'éteint : {before:.0}, {lit:.0}, puis {after:.0}"));
+    }
+    // Ses pages intérieures.
+    if let Some((_, e)) = piece("Microsoft.QuickAction.Cast") {
+        let ok = invoke(&e);
+        pause(1800);
+        photo("207-page-caster");
+        let back = piece("BackButton");
+        check(ok && back.is_some(), "une page intérieure s'ouvre");
+        dump("page");
+    }
+    close();
+    // Celles du Wi-Fi et du Bluetooth : ces machines n'en ont pas, mais leurs pages s'ouvrent peut-être quand même.
+    for (n, uri) in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"].iter().enumerate() {
+        command(&format!("start \"\" \"{uri}\""));
+        let t = until(4, || panel().is_some());
+        pause(1800);
+        photo(&format!("{}-page-directe", 208 + n));
+        let all: Vec<String> = panel().map(buttons).unwrap_or_default().into_iter().filter(|b| b.1.contains("Toggle") || b.1.contains("Title") || b.1.contains("Header")).map(|b| format!("« {} » #{} {},{} {}x{}", b.0, b.1, b.2.left, b.2.top, b.2.right - b.2.left, b.2.bottom - b.2.top)).collect();
+        info(&format!("{uri} : {t:?}, {}", all.join(" | ")));
+        dump(&format!("direct{n}"));
+        close();
+    }
+    // Avec de la musique, une carte s'ajoute au-dessus.
+    let fake = Fake::new()?;
+    fake.play("Nuit blanche", "Les Témoins", [200, 60, 40])?;
+    pause(1500);
+    open();
+    let i = photo("212-avec-la-musique");
+    let card = piece("MediaTransportControlsRegion").or_else(|| piece("MediaTransportControls")).map(|p| p.0);
+    check(card.is_some_and(|r| shines(rim(&i, r.left, r.top), 0.0)), &format!("la carte de la musique est en verre : {card:?}, liseré {:.0?}", card.map(|r| rim(&i, r.left, r.top))));
+    dump("musique");
+    close();
+    fake.quit();
+    loud();
+    photo("213-touche-du-son");
+    dump("volume");
+    pause(3500);
+
+    // L'interrupteur, puis GlassDesk fermé : celui de Windows revient.
+    let back = |name: &str, what: &str| {
+        let (r, b, d) = look(name);
+        close();
+        let same = blue.zip(b).is_none_or(|(x, y)| apart(x, y) < 6.0);
+        check((r - theirs).abs() < 8.0 && same && apart(d, dark) < 6.0, &format!("{what} : celui de Windows revient, liseré {r:.0}, bouton {b:.0?}, fond {d:.0?}"));
+    };
+    shared.config.lock().quick = false;
+    desk.dress();
+    pause(1200);
+    back("214-interrupteur-eteint", "interrupteur éteint");
+    shared.config.lock().quick = true;
+    desk.dress();
+    pause(1200);
+    let (r, w, _) = look("215-rallume");
+    close();
+    check(shines(r, theirs) && (blue.is_none() || w.is_some_and(is_white)), &format!("rallumé, le verre revient : liseré {r:.0}, bouton {w:.0?}"));
+    desk.close();
+    pause(1200);
+    back("216-glassdesk-ferme", "GlassDesk fermé");
+    check(first.is_some() && host(QUICK.file) == first, &format!("ce programme n'est jamais tombé : {first:?}, puis {:?}", host(QUICK.file)));
+    Ok(())
+}
+
+fn rescue() -> Result<()> {
+    ready();
+    let (theirs, _, plain) = look("220-celui-de-windows");
+    close();
+    let first = host(QUICK.file);
+    let mut all = vec![];
+    for n in 0..4 {
+        let mut p = std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn()?;
+        pause(5500);
+        let a = look(&format!("{}-un-autre", 221 + n)).0;
+        // Arrêté net, une fois panneau ouvert, une fois fermé.
+        if n % 2 == 1 {
+            close();
+        }
+        let _ = p.kill();
+        let _ = p.wait();
+        pause(900);
+        let b = if n % 2 == 1 { look(&format!("{}-arrete-net", 231 + n)).0 } else { panel().map(|_| rim(&photo(&format!("{}-arrete-net", 231 + n)), piece("ControlCenterRegion").map_or(0, |p| p.0.left), piece("ControlCenterRegion").map_or(0, |p| p.0.top))).unwrap_or_default() };
+        close();
+        all.push((shines(a, theirs) && !shines(b, theirs), a.round(), b.round()));
+    }
+    check(all.iter().all(|g| g.0), &format!("quatre GlassDesk arrêtés net, celui de Windows revient (liseré {theirs:.0}) : {:?}", all.iter().map(|g| (g.1, g.2)).collect::<Vec<_>>()));
+
+    let shared = settings(Look::Island, true);
+    shared.config.lock().quick = true;
+    let desk = Desk::start(shared.clone());
+    pause(3500);
+    // Ouvert et fermé bien des fois.
+    let weight = || command("powershell -NoProfile -Command \"[int]((Get-Process ShellHost).PrivateMemorySize64 / 1MB)\"").trim().parse::<i64>().unwrap_or_default();
+    let turns = |n: usize| {
+        (0..n)
+            .filter(|_| {
+                keys("win+a");
+                let ok = until(5, || panel().is_some()).is_some();
+                pause(350);
+                close();
+                ok
+            })
+            .count()
+    };
+    turns(4);
+    let m = weight();
+    let n = turns(20);
+    let after = weight();
+    check(n >= 19 && m > 0 && after < m + 15, &format!("ouvert {n} fois sur 20 : {m} Mo, puis {after}"));
+    // Le programme de Windows tombe ou redémarre : il est rhabillé à sa prochaine ouverture.
+    check(host(QUICK.file) == first, &format!("jusque-là, il n'est jamais tombé : {first:?}, puis {:?}", host(QUICK.file)));
+    kill(&["ShellHost.exe"]);
+    let t = until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
+    pause(1500);
+    watch_closely("240-relance", || keys("win+a"), || panel().is_some(), inside);
+    check(t.is_some() && inside(), &format!("relancé par Windows en {t:?}, il est rhabillé"));
+    close();
+
+    // Windows en clair : le verre reste sombre.
+    bright(true);
+    let light = |c: [f32; 3]| c.iter().sum::<f32>() / 3.0;
+    let (r, w, c) = look("241-windows-en-clair");
+    close();
+    shared.config.lock().quick = false;
+    desk.dress();
+    pause(1200);
+    let (_, _, d) = look("242-celui-de-windows-en-clair");
+    close();
+    check(shines(r, 0.0) && light(c) < 130.0 && light(d) > 170.0, &format!("Windows en clair, le verre reste sombre : {c:.0?}, bouton {w:.0?}, celui de Windows {d:.0?}"));
+    bright(false);
+    let (r, _, d) = look("243-de-nouveau-en-sombre");
+    close();
+    check((r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("de nouveau en sombre, celui de Windows est intact : liseré {theirs:.0} et {r:.0}, fond {plain:.0?} et {d:.0?}"));
+    desk.close();
+    Ok(())
+}

@@ -1,18 +1,19 @@
-//! Les notifications et le panneau de l'heure. Un autre programme de Windows les dessine, « ShellExperienceHost ». Comme pour la
-//! barre, Windows annonce chaque morceau : quelques fonds deviennent du verre, et tout le reste, ce qui est écrit compris, n'est ni
-//! lu ni touché. Éteint, ou si GlassDesk s'arrête, chaque morceau redevient comme Windows l'avait fait.
+//! Les notifications, le panneau de l'heure, et celui du son et du Wi-Fi. D'autres programmes de Windows les dessinent :
+//! « ShellExperienceHost », et « ShellHost » pour le dernier. Comme pour la barre, Windows annonce chaque morceau : quelques fonds
+//! deviennent du verre, et tout le reste, ce qui est écrit compris, n'est ni lu ni touché. Éteint, ou si GlassDesk s'arrête, chaque
+//! morceau redevient comme Windows l'avait fait.
 use crate::liens::*;
-use crate::verre::{rim, Blur, Glass};
+use crate::verre::{is_vivid, rim, Blur, Glass, Ink};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::{Relaxed, SeqCst}};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering::{Relaxed, SeqCst}};
 use std::sync::OnceLock;
 use windows_core::{implement, w, IInspectable, Interface, Result, BSTR, PCWSTR};
 
-/// Est-on dans ce programme-là, ou dans l'explorateur ?
+/// Est-on dans l'un de ces programmes, ou dans l'explorateur ?
 pub fn is_here() -> bool {
     static HERE: OnceLock<bool> = OnceLock::new();
     *HERE.get_or_init(|| std::env::current_exe().is_ok_and(|p| p.file_name().is_some_and(|n| ["ShellExperienceHost.exe", "ShellHost.exe"].iter().any(|h| n.eq_ignore_ascii_case(h)))))
@@ -20,8 +21,8 @@ pub fn is_here() -> bool {
 
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire. Le même est écrit dans
 /// `src/win/panneaux.rs`.
-const CLASS: PCWSTR = w!("GlassDeskPanneaux1");
-/// Allumé ou non, puis de quoi surveiller GlassDesk.
+const CLASS: PCWSTR = w!("GlassDeskPanneaux2");
+/// Ce qui est allumé, puis de quoi surveiller GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Ce GlassDesk vient de se fermer.
 const GONE: u32 = WM_APP + 2;
@@ -35,7 +36,10 @@ fn safely(what: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(what));
 }
 
-static ON: AtomicBool = AtomicBool::new(false);
+/// Ce qui est allumé : les notifications et le panneau de l'heure (1), celui du son et du Wi-Fi (2).
+static ON: AtomicU8 = AtomicU8::new(0);
+const TOASTS: u8 = 1;
+const QUICK: u8 = 2;
 /// Le GlassDesk surveillé. 0 : aucun.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 
@@ -52,6 +56,13 @@ enum Kind {
     Tile,
     /// Un fond opaque, posé par-dessus : il s'efface.
     Clear,
+    /// Un grand bouton du panneau du son et du Wi-Fi : comme les autres, et blanc plutôt que bleu quand il est allumé.
+    Toggle,
+    /// Ce que Windows colore, comme le curseur du volume : en blanc.
+    Tint,
+    /// L'interrupteur en haut des pages Wi-Fi et Bluetooth. Quand une bibliothèque écoute, Windows oublie de lui donner son style la
+    /// première fois, et le place de travers.
+    Switch,
     /// Un bouton : ses coins et son liseré, comme le reste. Ses couleurs quand on le survole restent celles de Windows.
     Button,
     /// Ce qui est posé sur une notification, une image tout en haut par exemple : le même arrondi qu'elle.
@@ -61,33 +72,34 @@ enum Kind {
     /// Ce qui entoure une notification qui arrive, ses textes compris : toujours sombre, même si Windows est en clair.
     Dark,
 }
-fn kind(name: &BSTR) -> Option<Kind> {
+/// Ce qu'on fait de ce morceau, et quel réglage l'allume.
+fn kind(name: &BSTR) -> Option<(Kind, u8)> {
     // Appelé pour chaque élément : les noms sont comparés sans être copiés.
-    let is = |t: &str| name.len() == t.len() && name.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
-    let any = |all: &[&str]| all.iter().any(|t| is(t));
-    if any(&["ToastBackgroundBorder", "ToastBackgroundBorder2", "NotificationCenterGrid", "CalendarCenterGrid", "ControlCenterRegion", "MediaTransportControlsRegion"]) {
-        Some(Kind::Glass)
-    } else if is("ItemOpaquePlating") {
-        Some(Kind::Tile)
-    } else if any(&["ToastGrid", "UrgentToastContentCollapsedGrid"]) {
-        Some(Kind::Round)
-    } else if is("CalendarControl") {
-        Some(Kind::Days)
-    } else if any(&["RevealGrid", "RevealGrid2"]) {
-        Some(Kind::Dark)
-    } else if any(&["VerbButton", "ClearAll", "DoNotDisturbButton", "SeeMoreLessButton", "ExpandCollapseButton", "DecreaseTimeButton", "IncreaseTimeButton", "StartButton", "StopButton"]) {
-        Some(Kind::Button)
-    } else if any(&["CalendarHeaderMinimizedOverlay", "CalendarControlScrollViewer", "FocusGrid"]) {
-        Some(Kind::Clear)
-    } else {
-        None
-    }
+    let is = |t: &&str| name.len() == t.len() && name.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
+    const NAMES: &[(Kind, u8, &[&str])] = &[
+        (Kind::Glass, TOASTS, &["ToastBackgroundBorder", "ToastBackgroundBorder2", "NotificationCenterGrid", "CalendarCenterGrid"]),
+        (Kind::Tile, TOASTS, &["ItemOpaquePlating"]),
+        (Kind::Round, TOASTS, &["ToastGrid", "UrgentToastContentCollapsedGrid"]),
+        (Kind::Days, TOASTS, &["CalendarControl"]),
+        (Kind::Dark, TOASTS, &["RevealGrid", "RevealGrid2"]),
+        (Kind::Button, TOASTS, &["VerbButton", "ClearAll", "DoNotDisturbButton", "SeeMoreLessButton", "ExpandCollapseButton", "DecreaseTimeButton", "IncreaseTimeButton", "StartButton", "StopButton"]),
+        (Kind::Clear, TOASTS, &["CalendarHeaderMinimizedOverlay", "CalendarControlScrollViewer", "FocusGrid"]),
+        (Kind::Glass, QUICK, &["ControlCenterRegion", "MediaTransportControlsRegion"]),
+        (Kind::Round, QUICK, &["L2Frame"]),
+        (Kind::Toggle, QUICK, &["ToggleButton", "SplitL2Button"]),
+        (Kind::Button, QUICK, &["VolumeL2Button", "FooterButton", "BackButton"]),
+        (Kind::Tint, QUICK, &["HorizontalDecreaseRect", "SliderInnerThumb"]),
+        (Kind::Switch, QUICK, &["HeaderToggleSwitch"]),
+    ];
+    NAMES.iter().find(|n| n.2.iter().any(is)).map(|n| (n.0, n.1))
 }
 
 /// Un morceau, avec ce qu'il faudra rendre à Windows.
 struct Piece {
     key: u64,
     kind: Kind,
+    /// Le réglage qui l'allume.
+    part: u8,
     what: DependencyObject,
     /// Chaque chose changée, et ce que c'était. `None` : Windows n'avait rien mis lui-même.
     was: RefCell<Vec<(DependencyProperty, Option<IInspectable>)>>,
@@ -95,7 +107,7 @@ struct Piece {
     /// Le fond et l'arrondi voulus, et de quoi savoir quand Windows remet les siens, ou change la taille.
     ink: RefCell<Option<Brush>>,
     curve: Cell<Option<f64>>,
-    spies: RefCell<Vec<(DependencyProperty, i64)>>,
+    spies: RefCell<Vec<(DependencyObject, DependencyProperty, i64)>>,
     sized: Cell<Option<i64>>,
     on: Cell<bool>,
 }
@@ -118,18 +130,18 @@ impl Piece {
             *i = Some(ink.clone());
         }
         self.what.SetValue(&p, &ink)?;
-        self.watch(p)
+        self.watch(&self.what, p)
     }
     /// Prévient `tend` quand ceci change.
-    fn watch(&self, p: DependencyProperty) -> Result<()> {
+    fn watch(&self, on: &DependencyObject, p: DependencyProperty) -> Result<()> {
         let key = self.key;
         let back = DependencyPropertyChangedCallback::new(move |_, _| {
             tend(key);
             Ok(())
         });
-        let spy = self.what.RegisterPropertyChangedCallback(&p, &back)?;
+        let spy = on.RegisterPropertyChangedCallback(&p, &back)?;
         if let Ok(mut s) = self.spies.try_borrow_mut() {
-            s.push((p, spy));
+            s.push((on.clone(), p, spy));
         }
         Ok(())
     }
@@ -147,6 +159,10 @@ impl Piece {
     fn bend(&self) -> Result<()> {
         let Some(r) = self.curve.get().map(corners) else { return Ok(()) };
         let (p, now) = self.bent()?;
+        // Un bouton en deux moitiés garde ses coins droits là où elles se touchent.
+        let halves = self.kind == Kind::Toggle && now != corners(0.0);
+        let as_is = |theirs: f64, ours: f64| if halves && theirs == 0.0 { 0.0 } else { ours };
+        let r = CornerRadius { TopLeft: as_is(now.TopLeft, r.TopLeft), TopRight: as_is(now.TopRight, r.TopRight), BottomRight: as_is(now.BottomRight, r.BottomRight), BottomLeft: as_is(now.BottomLeft, r.BottomLeft) };
         if now == r {
             return Ok(());
         }
@@ -165,6 +181,9 @@ impl Piece {
             return Ok(());
         }
         self.bend()?;
+        if matches!(self.kind, Kind::Toggle | Kind::Tint) {
+            return self.whiten();
+        }
         let p = self.ground()?;
         if self.kind == Kind::Glass {
             // Un flou de Windows, quelle que soit la façon dont il l'a mis là : il est réglé sur place. Autre chose : le nôtre.
@@ -185,6 +204,33 @@ impl Piece {
         }
         self.note(p.clone())?;
         self.what.SetValue(&p, &ink)
+    }
+    /// Là où Windows pose sa couleur : le trait du curseur lui-même, ou l'intérieur du bouton.
+    fn hue(&self) -> Result<(DependencyObject, DependencyProperty)> {
+        if self.kind == Kind::Tint {
+            return Ok((self.what.clone(), Shape::FillProperty()?));
+        }
+        Ok((VisualTreeHelper::GetChild(&self.what, 0)?, ContentPresenter::BackgroundProperty()?))
+    }
+    /// Une couleur vive y passe en blanc, sur place : tout ce que Windows colore ainsi dans ce panneau suit.
+    fn whiten(&self) -> Result<()> {
+        let (on, p) = self.hue()?;
+        // Guetté dès qu'il est là, une seule fois.
+        if !self.spies.try_borrow().is_ok_and(|s| s.iter().any(|s| s.0 == on && s.1 == p)) {
+            self.watch(&on, p.clone())?;
+        }
+        if let Ok(b) = on.GetValue(&p).and_then(|v| v.cast::<SolidColorBrush>()) {
+            if is_vivid(b.Color()?) {
+                return tint(b);
+            }
+        }
+        Ok(())
+    }
+    /// Son style à lui, que Windows vient d'oublier.
+    fn straighten(&self) -> Result<()> {
+        let all: windows_collections::IMap<IInspectable, IInspectable> = Application::Current()?.Resources()?.cast()?;
+        let style: Style = all.Lookup(&PropertyValue::CreateString(&"DefaultToggleSwitchStyle".into())?)?.cast()?;
+        self.what.cast::<FrameworkElement>()?.SetStyle(&style)
     }
     /// Retient ce que Windows y met maintenant : c'est cela qu'il faudra lui rendre.
     fn note(&self, p: DependencyProperty) -> Result<()> {
@@ -236,16 +282,22 @@ impl Piece {
             self.keep(p.clone())?;
             return self.what.SetValue(&p, &SolidColorBrush::CreateInstanceWithColor(Color { A: 255, R: 12, G: 12, B: 12 })?);
         }
+        if matches!(self.kind, Kind::Glass | Kind::Toggle | Kind::Tint) {
+            // Son intérieur n'est pas toujours déjà là : sa taille change quand il arrive.
+            let key = self.key;
+            let sized = SizeChangedEventHandler::new(move |_, _| {
+                tend(key);
+                Ok(())
+            });
+            self.sized.set(Some(self.what.cast::<FrameworkElement>()?.SizeChanged(&sized)?));
+        }
         match self.kind {
             Kind::Glass => {
                 self.tend()?;
-                self.watch(self.ground()?)?;
-                let key = self.key;
-                let sized = SizeChangedEventHandler::new(move |_, _| {
-                    tend(key);
-                    Ok(())
-                });
-                self.sized.set(Some(self.what.cast::<FrameworkElement>()?.SizeChanged(&sized)?));
+                self.watch(&self.what, self.ground()?)?;
+            }
+            Kind::Toggle | Kind::Tint => {
+                let _ = self.whiten();
             }
             Kind::Tile => self.paint(white(0.075)?.cast()?)?,
             Kind::Clear => self.paint(white(0.0)?.cast()?)?,
@@ -255,6 +307,7 @@ impl Piece {
             Kind::Glass => (ROUND, white(0.0)?.cast()?),
             Kind::Tile => (TILE, rim(0.55)?),
             Kind::Button => (BUTTON, rim(0.60)?),
+            Kind::Toggle => (TILE, rim(0.60)?),
             _ => return Ok(()),
         };
         let line = if self.what.cast::<Border>().is_ok() {
@@ -278,15 +331,15 @@ impl Piece {
     fn shape(&self, r: f64) -> Result<()> {
         self.curve.set(Some(r));
         self.bend()?;
-        self.watch(self.bent()?.0)
+        self.watch(&self.what, self.bent()?.0)
     }
     fn undress(&self) {
         if !self.on.replace(false) {
             return;
         }
         let spies = self.spies.try_borrow_mut().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
-        for (p, spy) in spies {
-            let _ = self.what.UnregisterPropertyChangedCallback(&p, spy);
+        for (on, p, spy) in spies {
+            let _ = on.UnregisterPropertyChangedCallback(&p, spy);
         }
         self.curve.set(None);
         if let (Some(s), Ok(f)) = (self.sized.take(), self.what.cast::<FrameworkElement>()) {
@@ -305,8 +358,12 @@ impl Piece {
             };
         }
     }
-    fn set(&self, on: bool) {
-        if !on {
+    fn set(&self, all: u8) {
+        let on = all & self.part != 0;
+        if self.kind == Kind::Switch {
+            // C'est notre présence qui le dérange, allumé ou non.
+            let _ = self.straighten();
+        } else if !on {
             self.undress();
         } else if self.dress().is_err() {
             // À moitié fait, ce serait pire que rien.
@@ -395,6 +452,8 @@ struct Here {
     pieces: HashMap<u64, Rc<Piece>>,
     /// Les flous de Windows réglés sur place. Plusieurs plaques peuvent se partager le même.
     blurs: Vec<Blur>,
+    /// Ses couleurs passées en blanc, pareil.
+    inks: Vec<(u8, Ink)>,
     /// Provisoire : quelques morceaux au hasard, pour remonter jusqu'aux racines.
     #[cfg(feature = "essai")]
     samples: Vec<DependencyObject>,
@@ -413,7 +472,7 @@ impl Watcher_Impl {
     fn seen(&self, e: &VisualElement, gone: bool) {
         // Dès le premier morceau, quel qu'il soit : GlassDesk sait ainsi que cette bibliothèque est entrée.
         window();
-        let Some(kind) = kind(&e.Name) else { return };
+        let Some((kind, part)) = kind(&e.Name) else { return };
         if gone {
             // Lâché hors de l'emprunt : cela peut rappeler cette bibliothèque.
             let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&e.Handle)));
@@ -424,7 +483,7 @@ impl Watcher_Impl {
             return p.set(ON.load(Relaxed));
         }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
+        let p = Rc::new(Piece { key: e.Handle, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(ON.load(Relaxed));
     }
@@ -454,9 +513,9 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
     }
 }
 
-/// Le premier réglage, reçu au chargement : allumé ou non, et de quoi surveiller GlassDesk.
+/// Le premier réglage, reçu au chargement : ce qui est allumé, et de quoi surveiller GlassDesk.
 pub fn begin(first: &[isize]) {
-    ON.store(first.first().is_some_and(|o| *o != 0), Relaxed);
+    ON.store(first.first().map_or(0, |o| *o as u8), Relaxed);
     watch(first.get(1).copied().unwrap_or(0));
 }
 /// Tous les fils d'affichage l'apprennent, chacun par sa fenêtre.
@@ -516,32 +575,58 @@ fn tend(key: u64) {
         }
     });
 }
-/// Règle ce flou de Windows comme du verre, s'il ne l'est pas déjà. Ceux dont plus aucune plaque ne se sert redeviennent comme avant.
+/// Passe cette couleur de Windows en blanc, si ce n'est pas déjà fait.
+fn tint(b: SolidColorBrush) -> Result<()> {
+    if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|x| x.1.brush == b))) {
+        return Ok(());
+    }
+    let new = Ink::adopt(b)?;
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.inks.push((QUICK, new));
+        }
+    });
+    Ok(())
+}
+/// Règle ce flou de Windows comme du verre, s'il ne l'est pas déjà.
 fn adopt(b: AcrylicBrush) -> Result<()> {
     if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.blurs.iter().any(|x| x.brush == b))) {
         return Ok(());
     }
     let new = Blur::adopt(b.clone())?;
-    let mut used: Vec<AcrylicBrush> = pieces().iter().filter(|p| p.kind == Kind::Glass).filter_map(|p| p.what.GetValue(&p.ground().ok()?).ok()?.cast().ok()).collect();
-    used.push(b);
-    let old = HERE.with(|h| {
+    HERE.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            h.blurs.push(new);
+        }
+    });
+    sort(Some(b));
+    Ok(())
+}
+/// Les flous dont plus aucune plaque ne se sert redeviennent comme avant. `new` : celui qu'une plaque va prendre.
+fn sort(new: Option<AcrylicBrush>) {
+    let glass = pieces().into_iter().filter(|p| p.kind == Kind::Glass && p.on.get());
+    let mut used: Vec<AcrylicBrush> = glass.filter_map(|p| p.what.GetValue(&p.ground().ok()?).ok()?.cast().ok()).collect();
+    used.extend(new);
+    let old: Vec<Blur> = HERE.with(|h| {
         let Ok(mut h) = h.try_borrow_mut() else { return vec![] };
-        h.blurs.push(new);
         let (keep, old) = std::mem::take(&mut h.blurs).into_iter().partition(|x| used.contains(&x.brush));
         h.blurs = keep;
         old
     });
     old.iter().for_each(Blur::give_back);
-    Ok(())
 }
 /// Habille tous les morceaux de ce fil, ou les rend à Windows.
 fn apply() {
     let on = ON.load(Relaxed);
     pieces().iter().for_each(|p| p.set(on));
-    if !on {
-        let old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.blurs)).unwrap_or_default());
-        old.iter().for_each(Blur::give_back);
-    }
+    sort(None);
+    let inks: Vec<(u8, Ink)> = HERE.with(|h| {
+        let Ok(mut h) = h.try_borrow_mut() else { return vec![] };
+        let (gone, keep) = std::mem::take(&mut h.inks).into_iter().partition(|i| on & i.0 == 0);
+        h.inks = keep;
+        gone
+    });
+    inks.iter().for_each(|i| i.1.give_back());
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -555,17 +640,17 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     match msg {
         SET => {
-            ON.store(wp.0 != 0, Relaxed);
+            ON.store(wp.0 as u8, Relaxed);
             watch(lp.0);
             apply();
         }
         GONE if OWNER.load(SeqCst) == 0 => {
-            ON.store(false, Relaxed);
+            ON.store(0, Relaxed);
             apply();
         }
         GONE => {}
         LEAVE => {
-            ON.store(false, Relaxed);
+            ON.store(0, Relaxed);
             apply();
             crate::LEFT.store(true, Relaxed);
             crate::unlink();

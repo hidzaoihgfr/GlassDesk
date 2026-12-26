@@ -12,7 +12,7 @@ const TREE: &str = "C:\\Users\\Public\\glassdesk-panneaux.txt";
 /// Sous ce nom, l'essai envoie ses notifications.
 const NAME: &str = "GlassDesk.Essai";
 
-fn command(line: &str) -> String {
+pub(super) fn command(line: &str) -> String {
     use std::os::windows::process::CommandExt;
     let o = std::process::Command::new("cmd").raw_arg(format!("/c {line}")).output();
     o.map(|o| (String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).trim().to_string()).unwrap_or_default()
@@ -26,7 +26,7 @@ fn toast(title: &str, text: &str, more: &str) -> Result<()> {
 }
 
 /// De quoi envoyer des notifications sous un nom, et un écran sans l'avertissement que ces machines affichent sur leur mémoire.
-fn ready() {
+pub(super) fn ready() {
     command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
     kill(&["wsl.exe"]);
     tidy();
@@ -57,7 +57,7 @@ fn windows() -> Vec<HWND> {
     v
 }
 /// Tout ce qu'on peut presser dans cette fenêtre : nom, identifiant et place.
-fn buttons(h: HWND) -> Vec<(String, String, RECT, IUIAutomationElement)> {
+pub(super) fn buttons(h: HWND) -> Vec<(String, String, RECT, IUIAutomationElement)> {
     let go = || -> Result<Vec<_>> {
         let a = uia()?;
         let mut v = vec![];
@@ -79,7 +79,6 @@ pub fn run(part: &str) -> Result<()> {
     match part {
         "eveil" => waking(),
         "secours" => rescue(),
-        "rapide" => quick(),
         _ => glass(),
     }
 }
@@ -87,7 +86,7 @@ pub fn run(part: &str) -> Result<()> {
 // ---------------- Le verre ----------------
 
 /// La fenêtre du panneau, et celle des notifications qui arrivent. Leur nom dépend de la langue : c'est leur taille qui les distingue.
-fn place(h: HWND) -> RECT {
+pub(super) fn place(h: HWND) -> RECT {
     let mut r = RECT::default();
     let _ = unsafe { GetWindowRect(h, &mut r) };
     r
@@ -159,7 +158,7 @@ fn show_toast(title: &str, text: &str, more: &str) -> Option<Duration> {
     t
 }
 /// La couleur moyenne d'un endroit de l'écran, et son écart avec ce qu'il y avait avant.
-fn mean(i: &image::RgbImage, r: RECT) -> [f32; 3] {
+pub(super) fn mean(i: &image::RgbImage, r: RECT) -> [f32; 3] {
     let (mut s, mut n) = ([0.0f32; 3], 0.0);
     for y in (r.top.max(0)..r.bottom.min(i.height() as i32)).step_by(3) {
         for x in (r.left.max(0)..r.right.min(i.width() as i32)).step_by(3) {
@@ -171,7 +170,7 @@ fn mean(i: &image::RgbImage, r: RECT) -> [f32; 3] {
 }
 /// La clarté du liseré, en haut à gauche d'une plaque qui commence là : le nôtre y brille, avec ou sans flou, celui de Windows se voit
 /// à peine.
-fn rim(i: &image::RgbImage, left: i32, top: i32) -> f32 {
+pub(super) fn rim(i: &image::RgbImage, left: i32, top: i32) -> f32 {
     let clear = |x: i32, y: i32| i.get_pixel_checked(x as u32, y as u32).map_or(0.0, |p| p.0.iter().map(|v| *v as f32).sum::<f32>() / 3.0);
     (left + 18..left + 48).map(|x| f32::max(clear(x, top), clear(x, top + 1))).sum::<f32>() / 30.0
 }
@@ -186,11 +185,27 @@ fn card_rim(i: &image::RgbImage, r: RECT) -> f32 {
     rim(i, r.left + 12, r.bottom - 112)
 }
 /// Le nôtre, plutôt que celui de Windows ?
-fn shines(ours: f32, theirs: f32) -> bool {
+pub(super) fn shines(ours: f32, theirs: f32) -> bool {
     ours > 110.0 && ours > theirs + 30.0
 }
+/// La bibliothèque est-elle dans ce programme de Windows ?
+pub(super) fn inside(file: &str) -> bool {
+    let (theirs, mut last) = (panneaux::host(file), None);
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
+        if h.is_invalid() {
+            break;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if theirs == Some(pid) {
+            return true;
+        }
+        last = Some(h);
+    }
+    false
+}
 fn dressed() -> bool {
-    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("GlassDeskPanneaux1"), None) }.is_ok_and(|h| !h.is_invalid())
+    inside(panneaux::TOASTS.file)
 }
 
 fn glass() -> Result<()> {
@@ -212,7 +227,7 @@ fn glass() -> Result<()> {
     let shared = settings(Look::Island, true);
     shared.config.lock().toasts = true;
     let desk = Desk::start(shared.clone());
-    let host = panneaux::host();
+    let host = panneaux::host(panneaux::TOASTS.file);
     open_panel();
     check(dressed(), &format!("GlassDesk y est entré, programme {host:?}"));
     let i = photo("113-panneau-en-verre");
@@ -316,7 +331,7 @@ fn glass() -> Result<()> {
     desk.close();
     pause(1200);
     same("119-glassdesk-ferme", "GlassDesk fermé");
-    check(panneaux::host() == host, &format!("le programme de Windows n'est jamais tombé : {host:?}, puis {:?}", panneaux::host()));
+    check(panneaux::host(panneaux::TOASTS.file) == host, &format!("le programme de Windows n'est jamais tombé : {host:?}, puis {:?}", panneaux::host(panneaux::TOASTS.file)));
     Ok(())
 }
 
@@ -343,12 +358,15 @@ fn asleep() -> bool {
 }
 /// Regarde d'aussi près que possible ce qui se passe après ce geste : quand la fenêtre se montre, quand GlassDesk l'habille.
 fn closely(name: &str, act: impl Fn()) {
+    watch_closely(name, act, || !windows().is_empty(), dressed);
+}
+pub(super) fn watch_closely(name: &str, act: impl Fn(), shown: impl Fn() -> bool, dressed: impl Fn() -> bool) {
     HEARD.lock().clear();
     let from = Instant::now();
     act();
     let (mut seen, mut ours, mut shots) = (None, None, vec![]);
     while from.elapsed() < Duration::from_millis(if seen.is_some() { 6000 } else { 9000 }) {
-        if seen.is_none() && !windows().is_empty() {
+        if seen.is_none() && shown() {
             seen = Some(from.elapsed());
         }
         if ours.is_none() && dressed() {
@@ -416,7 +434,7 @@ fn waking() -> Result<()> {
     // Fermé d'un coup : Windows le relance pour la prochaine notification.
     kill(&["ShellExperienceHost.exe"]);
     pause(2500);
-    info(&format!("arrêté : {:?}", panneaux::host()));
+    info(&format!("arrêté : {:?}", panneaux::host(panneaux::TOASTS.file)));
     closely("131-relance-notification", || drop(toast("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "")));
     if !dressed() {
         closely("132-relance-notification", || drop(toast("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "")));
@@ -463,7 +481,7 @@ fn weight() -> i64 {
     command("powershell -NoProfile -Command \"[int]((Get-Process ShellExperienceHost).PrivateMemorySize64 / 1MB)\"").trim().parse().unwrap_or_default()
 }
 /// Windows en clair, ou en sombre.
-fn bright(on: bool) {
+pub(super) fn bright(on: bool) {
     for k in ["SystemUsesLightTheme", "AppsUseLightTheme"] {
         command(&format!("reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize /v {k} /t REG_DWORD /d {} /f", on as u8));
     }
@@ -479,7 +497,7 @@ fn rescue() -> Result<()> {
     until(12, || windows().is_empty());
     let (theirs, plain) = look("140-celui-de-windows", true);
     let ours = |c: f32| shines(c, theirs);
-    let first = panneaux::host();
+    let first = panneaux::host(panneaux::TOASTS.file);
 
     let all = ToastNotificationManager::History()?;
     let flood = |n: usize| {
@@ -549,7 +567,7 @@ fn rescue() -> Result<()> {
 
     println!("--- cède sa place");
     let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux1"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
         if h.is_invalid() {
             break;
         }
@@ -580,110 +598,8 @@ fn rescue() -> Result<()> {
     let (r, w) = look("151-de-nouveau-en-sombre", true);
     check(!ours(r) && apart(w, plain) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {plain:.0?} et {w:.0?}"));
     desk.close();
-    check(first.is_some() && panneaux::host() == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host()));
+    check(first.is_some() && panneaux::host(panneaux::TOASTS.file) == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host(panneaux::TOASTS.file)));
     Ok(())
-}
-
-/// Provisoire : quel programme dessine le panneau du son et du Wi-Fi, et de quoi il est fait.
-fn quick() -> Result<()> {
-    println!("rapide | Windows {} {}", command("ver"), command("reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR").replace("\r\n", " "));
-    ready();
-    for dll in ["Windows.UI.Xaml.dll", "Microsoft.UI.Xaml.dll", "Microsoft.UI.Xaml.Controls.dll"] {
-        println!("rapide | chargent {dll} : {}", command(&format!("tasklist /m {dll} /fo csv /nh")).lines().map(|l| l.split(',').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "));
-    }
-    let all = || {
-        let mut v = visible();
-        let mut last = None;
-        for _ in 0..300 {
-            let Some(h) = unsafe { FindWindowExW(None, last, None, None) }.ok().filter(|h| !h.is_invalid()) else { break };
-            if unsafe { IsWindowVisible(h) }.as_bool() && !v.contains(&h) {
-                v.push(h);
-            }
-            last = Some(h);
-        }
-        v
-    };
-    let cloaked = |h: HWND| {
-        let mut c = 0u32;
-        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut c as *mut _ as *mut _, 4) };
-        c
-    };
-    let before: Vec<(HWND, u32)> = all().into_iter().map(|h| (h, cloaked(h))).collect();
-    std::thread::spawn(|| unsafe {
-        let _hooks = [(1u32, 0x7fffu32), (0x8000, 0x8003), (0x8017, 0x8018)].map(|(a, b)| SetWinEventHook(a, b, None, Some(any), 0, 0, WINEVENT_OUTOFCONTEXT));
-        let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            let _ = DispatchMessageW(&m);
-        }
-    });
-    pause(300);
-    HEARD.lock().clear();
-    let from = Instant::now();
-    keys("win+a");
-    pause(2500);
-    photo("200-rapide-de-windows");
-    for (t, e, w) in HEARD.lock().iter().filter(|(t, ..)| *t >= from).take(60) {
-        println!("rapide | +{:.0?} {e:#06x} {w}", t.duration_since(from));
-    }
-    println!("rapide | devant : {}", describe(front()));
-    let mut found = None;
-    for h in all() {
-        let c = cloaked(h);
-        if c == 0 && !before.contains(&(h, 0)) {
-            println!("rapide | apparue : {} en {:?}", describe(h), place(h));
-            for (name, id, r, _) in buttons(h) {
-                println!("rapide |   « {name} » #{id} {},{} {}x{}", r.left, r.top, r.right - r.left, r.bottom - r.top);
-            }
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-            if describe(h).to_lowercase().starts_with("shell") {
-                found = Some(pid);
-            }
-        }
-    }
-    let Some(pid) = found else {
-        println!("rapide | aucun programme trouvé");
-        return Ok(());
-    };
-    let l = crate::win::barre::library()?;
-    let _ = panneaux::share(&l);
-    let t = Instant::now();
-    let r = crate::win::barre::attach(pid, &l, "1,0");
-    println!("rapide | y entrer : {r:?} en {:?}, dedans {:?}", t.elapsed(), until(4, dressed));
-    pause(1200);
-    photo("201-rapide-en-verre");
-    dump("arbre");
-    keys("esc");
-    pause(1500);
-    keys("win+a");
-    pause(2000);
-    photo("202-rapide-rouvert");
-    // Une page intérieure : les sorties audio, le Wi-Fi…
-    for (n, key) in ["sound output", "Manage Wi-Fi", "Accessibility", "Cast", "Project"].iter().enumerate() {
-        let b = all().into_iter().filter(|h| describe(*h).to_lowercase().starts_with("shell") && cloaked(*h) == 0).flat_map(buttons).find(|b| b.0.contains(key));
-        let Some((name, id, _, e)) = b else { continue };
-        let p = unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() });
-        println!("rapide | page « {name} » #{id} : {p:?}");
-        pause(1800);
-        photo(&format!("20{}-page", 3 + n));
-        dump(&format!("page{n}"));
-        keys("esc");
-        pause(1200);
-        if !all().into_iter().any(|h| describe(h).to_lowercase().starts_with("shellhost") && cloaked(h) == 0) {
-            keys("win+a");
-            pause(1800);
-        }
-    }
-    keys("esc");
-    Ok(())
-}
-unsafe extern "system" fn any(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object == OBJID_WINDOW.0 {
-        let d = describe(h);
-        if d.to_lowercase().starts_with("shell") {
-            HEARD.lock().push((Instant::now(), event, d));
-        }
-    }
 }
 
 /// Avec deux écrans, chacun sa barre : le panneau et les notifications sont en verre, où que Windows les montre.
@@ -719,10 +635,10 @@ pub fn two() {
 }
 
 /// De quoi ces panneaux sont faits, si la bibliothèque est la bavarde : construite avec `--features essai`, elle le note.
-fn dump(what: &str) {
+pub(super) fn dump(what: &str) {
     let _ = std::fs::write(TREE, "");
     let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux1"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
         if h.is_invalid() {
             break;
         }

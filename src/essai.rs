@@ -3,6 +3,7 @@ mod bascule;
 mod menu;
 mod musique;
 mod panneaux;
+mod rapide;
 mod repos;
 
 use crate::app::{Bar, Shared, Status};
@@ -311,6 +312,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-repos" => repos::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-alttab" => bascule::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-notifs" => panneaux::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-rapide" => rapide::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-usure" => menu::wear(),
         "--essai-departs" => menu::starts(),
         "--essai-lecteur" => menu::player(std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0), &std::env::args().nth(3).unwrap_or_default()),

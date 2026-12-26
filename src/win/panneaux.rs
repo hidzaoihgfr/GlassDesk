@@ -1,7 +1,8 @@
-//! Les notifications et le panneau de l'heure, vus de GlassDesk : charge la même bibliothèque que pour la barre dans le programme de
-//! Windows qui les dessine.
+//! Les notifications, le panneau de l'heure, et celui du son et du Wi-Fi, vus de GlassDesk : charge la même bibliothèque que pour la
+//! barre dans les programmes de Windows qui les dessinent.
 use super::{barre, wide};
 use crate::app::Shared;
+use crate::config::Config;
 use anyhow::{Context, Result};
 use std::cell::Cell;
 use std::path::Path;
@@ -17,14 +18,42 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Les mêmes que dans `barre/src/panneaux.rs` : la fenêtre invisible qui reçoit les réglages, et ce qu'on lui dit.
-const CLASS: PCWSTR = w!("GlassDeskPanneaux1");
+const CLASS: PCWSTR = w!("GlassDeskPanneaux2");
 const SET: u32 = WM_APP + 1;
+/// Celles des versions d'avant, et de quoi leur demander de céder la place : Windows n'en écoute qu'une à la fois.
+const OLD: [PCWSTR; 1] = [w!("GlassDeskPanneaux1")];
+const LEAVE: u32 = WM_APP + 3;
 
 /// Lire et exécuter un fichier, tels que Windows les nomme : FILE_GENERIC_READ et FILE_GENERIC_EXECUTE.
 const READ_AND_RUN: u32 = 0x0012_0089 | 0x0012_00A0;
 
-/// Le programme de Windows qui les dessine, s'il est ouvert dans cette session.
-pub fn host() -> Option<u32> {
+/// Un programme de Windows qui dessine des panneaux.
+pub struct Host {
+    pub file: &'static str,
+    /// Ses fenêtres.
+    windows: &'static str,
+    /// Dans le journal.
+    name: &'static str,
+    /// Ce qui doit y être en verre : 1 pour les notifications et le panneau de l'heure, 2 pour celui du son et du Wi-Fi.
+    wants: fn(&Config) -> u8,
+}
+/// Il dort presque toujours. Avant la version 24H2 de Windows 11, il dessine aussi le son et le Wi-Fi.
+pub static TOASTS: Host = Host { file: "ShellExperienceHost.exe", windows: "Windows.UI.Core.CoreWindow", name: "notifications", wants: |c| if c.toasts || older() { c.toasts as u8 | (c.quick as u8) << 1 } else { 0 } };
+/// Celui-ci est toujours éveillé, mais ne prépare son panneau qu'à la première ouverture.
+pub static QUICK: Host = Host { file: "ShellHost.exe", windows: "ControlCenterWindow", name: "son et Wi-Fi", wants: |c| (c.quick as u8) << 1 };
+
+/// Un Windows 11 d'avant la version 24H2 ?
+fn older() -> bool {
+    static OLDER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OLDER.get_or_init(|| {
+        let mut v = windows::Win32::System::SystemInformation::OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32, ..Default::default() };
+        let _ = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut v) };
+        v.dwBuildNumber < 26100
+    })
+}
+
+/// Ce programme, s'il est ouvert dans cette session.
+pub fn host(file: &str) -> Option<u32> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     let session = |pid| {
@@ -37,7 +66,7 @@ pub fn host() -> Option<u32> {
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let (mut found, mut more) = (None, Process32FirstW(s, &mut e).is_ok());
         while more && found.is_none() {
-            if super::text(&e.szExeFile).eq_ignore_ascii_case("ShellExperienceHost.exe") && session(e.th32ProcessID) == mine {
+            if super::text(&e.szExeFile).eq_ignore_ascii_case(file) && session(e.th32ProcessID) == mine {
                 found = Some(e.th32ProcessID);
             }
             more = Process32NextW(s, &mut e).is_ok();
@@ -73,21 +102,25 @@ pub fn share(path: &Path) -> Result<()> {
     }
 }
 
-/// Là où ces panneaux reçoivent leurs réglages. Vide : la bibliothèque n'y est pas encore.
-fn doors() -> Vec<isize> {
-    let (mut v, mut last) = (vec![], None);
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, CLASS, None) } {
-        if h.is_invalid() || v.contains(&(h.0 as isize)) {
+/// Là où ce programme reçoit nos réglages. Vide : cette version de la bibliothèque n'y est pas.
+fn doors(class: PCWSTR, pid: u32) -> Vec<isize> {
+    let (mut v, mut seen, mut last) = (vec![], 0, None);
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, class, None) } {
+        if h.is_invalid() || seen > 200 {
             break;
         }
-        v.push(h.0 as isize);
-        last = Some(h);
+        let mut p = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+        if p == pid {
+            v.push(h.0 as isize);
+        }
+        (seen, last) = (seen + 1, Some(h));
     }
     v
 }
 
-/// Enfermé, ce programme ne peut pas surveiller GlassDesk lui-même. On lui donne de quoi : il saura ainsi quand GlassDesk s'arrête,
-/// même d'un coup, et rendra ces panneaux à Windows.
+/// Enfermés, certains de ces programmes ne peuvent pas surveiller GlassDesk eux-mêmes. On leur donne de quoi : ils sauront ainsi quand GlassDesk
+/// s'arrête, même d'un coup, et rendront ces panneaux à Windows.
 fn leash(pid: u32) -> isize {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else { return 0 };
@@ -103,9 +136,11 @@ thread_local! {
     static WOKEN: Cell<bool> = const { Cell::new(false) };
     /// La dernière fois.
     static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Celui que ce fil surveille.
+    static THEIRS: Cell<Option<&'static Host>> = const { Cell::new(None) };
 }
-/// Une fenêtre se prépare, passe devant ou se montre. Ce programme dort presque toujours, et personne ne peut y entrer pendant ce
-/// temps : c'est à son réveil, juste avant qu'il montre une notification ou le panneau, que GlassDesk l'habille.
+/// Une fenêtre se prépare, passe devant ou se montre. Un programme qui dort ne laisse entrer personne, et celui qui n'a encore rien
+/// montré n'est pas prêt : c'est à cet instant, juste avant qu'on voie quoi que ce soit, que GlassDesk l'habille.
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
     if object == OBJID_WINDOW.0 && is_theirs(h) {
         WOKEN.set(true);
@@ -114,14 +149,15 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32
 }
 /// Cette fenêtre est-elle à ce programme ?
 fn is_theirs(h: HWND) -> bool {
+    let Some(theirs) = THEIRS.get() else { return false };
     let mut n = [0u16; 32];
     unsafe { GetClassNameW(h, &mut n) };
-    if super::text(&n) != "Windows.UI.Core.CoreWindow" {
+    if super::text(&n) != theirs.windows {
         return false;
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    host() == Some(pid)
+    host(theirs.file) == Some(pid)
 }
 
 const CALM: Duration = Duration::from_secs(20);
@@ -135,21 +171,29 @@ struct Tried {
     /// La bibliothèque vient d'entrer, et va s'annoncer.
     inside: Option<Instant>,
     /// La dernière chose dite, et à qui.
-    said: Option<bool>,
+    said: Option<u8>,
     told: Vec<isize>,
 }
 impl Tried {
     /// Une vérification. Renvoie le temps à attendre avant la suivante, sauf si ce programme se réveille d'ici là.
-    fn step(&mut self, on: bool) -> Duration {
+    fn step(&mut self, who: &Host, on: u8) -> Duration {
         // Tout juste réveillé, il met un moment à répondre. Endormi, inutile d'insister.
         let soon = if SINCE.get().is_some_and(|t| t.elapsed() < Duration::from_secs(4)) { Duration::from_millis(25) } else { CALM };
-        let Some(pid) = host() else { return soon };
+        let Some(pid) = host(who.file) else { return soon };
         if self.pid != pid {
             *self = Tried { pid, ..Default::default() };
         }
-        let doors = doors();
+        // Une bibliothèque d'avant y est encore : elle s'en va d'abord. Endormi, il le fera en se réveillant.
+        let old: Vec<isize> = OLD.iter().flat_map(|c| doors(*c, pid)).collect();
+        if !old.is_empty() {
+            for d in old {
+                let _ = unsafe { PostMessageW(Some(HWND(d as *mut _)), LEAVE, WPARAM(0), LPARAM(0)) };
+            }
+            return soon.min(Duration::from_secs(2));
+        }
+        let doors = doors(CLASS, pid);
         if doors.is_empty() {
-            if !on || self.times >= 3 {
+            if on == 0 || self.times >= 3 {
                 return CALM;
             }
             if self.inside.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
@@ -158,7 +202,7 @@ impl Tried {
             if self.leash == 0 {
                 self.leash = leash(pid);
             }
-            let r = barre::library().and_then(|l| share(&l).and_then(|_| barre::attach(pid, &l, &format!("1,{}", self.leash))));
+            let r = barre::library().and_then(|l| share(&l).and_then(|_| barre::attach(pid, &l, &format!("{on},{}", self.leash))));
             return match r {
                 Ok(false) => soon,
                 Ok(true) => {
@@ -169,7 +213,7 @@ impl Tried {
                 Err(e) => {
                     self.times += 1;
                     if self.times >= 3 {
-                        crate::journal!("notifications : {e:#}");
+                        crate::journal!("{} : {e:#}", who.name);
                     }
                     Duration::from_secs(3)
                 }
@@ -180,7 +224,7 @@ impl Tried {
             self.leash = leash(pid);
         }
         if self.said != Some(on) {
-            crate::journal!("notifications {}", if on { "en verre" } else { "de Windows" });
+            crate::journal!("{} {}", who.name, if on != 0 { "en verre" } else { "de Windows" });
         }
         for d in doors.iter().filter(|d| self.said != Some(on) || !self.told.contains(d)) {
             // Endormi, il l'apprendra en se réveillant.
@@ -221,27 +265,28 @@ pub struct Keeper {
     gone: Receiver<()>,
 }
 impl Keeper {
-    pub fn start(shared: Arc<Shared>) -> Keeper {
+    pub fn start(shared: Arc<Shared>, who: &'static Host) -> Keeper {
         let ((name, named), (left, gone)) = (channel(), channel());
         std::thread::spawn(move || {
             // De quoi recevoir des messages, avant que quiconque en envoie.
             let _ = unsafe { PeekMessageW(&mut MSG::default(), None, WM_USER, WM_USER, PM_NOREMOVE) };
             let _ = name.send(unsafe { GetCurrentThreadId() });
+            THEIRS.set(Some(who));
             // Rares, et les premiers à annoncer un réveil.
             let hooks = [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED)]
                 .map(|(a, b)| unsafe { SetWinEventHook(a, b, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) });
             let mut t = Tried::default();
             loop {
-                let on = shared.config.lock().toasts;
-                if !doze(t.step(on)) {
+                let on = (who.wants)(&shared.config.lock());
+                if !doze(t.step(who, on)) {
                     break;
                 }
             }
             for h in hooks {
                 let _ = unsafe { UnhookWinEvent(h) };
             }
-            if !doors().is_empty() {
-                t.step(false);
+            if host(who.file).is_some_and(|p| !doors(CLASS, p).is_empty()) {
+                t.step(who, 0);
             }
             let _ = left.send(());
         });

@@ -57,6 +57,9 @@ Windows.UI.Xaml.Media.ThemeShadow
 Windows.UI.Xaml.ElementTheme
 Windows.UI.Xaml.Controls.ContentPresenter
 Windows.UI.Xaml.Controls.CalendarView
+Windows.UI.Xaml.Application
+Windows.UI.Xaml.ResourceDictionary
+Windows.UI.Xaml.Style
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border

@@ -114,6 +114,48 @@ fn hold(b: &AcrylicBrush) -> Result<Theirs> {
     }
     Ok(new)
 }
+/// Une couleur de Windows, celle choisie dans ses réglages, passée en blanc. Windows la retouche quand on en change : ce qu'il y voulait
+/// en dernier est retenu, pour le lui rendre.
+pub struct Ink {
+    pub brush: SolidColorBrush,
+    theirs: Arc<Mutex<Color>>,
+    spy: i64,
+}
+/// Une vraie couleur, et pas un gris ?
+pub fn is_vivid(c: Color) -> bool {
+    c.R.max(c.G).max(c.B) - c.R.min(c.G).min(c.B) > 12
+}
+impl Ink {
+    pub fn adopt(brush: SolidColorBrush) -> Result<Ink> {
+        const WHITE: Color = Color { A: 236, R: 255, G: 255, B: 255 };
+        let theirs = Arc::new(Mutex::new(brush.Color()?));
+        let last = theirs.clone();
+        let back = DependencyPropertyChangedCallback::new(move |on, _| {
+            if let Some(Ok(b)) = on.as_ref().map(|o| o.cast::<SolidColorBrush>()) {
+                let now = b.Color()?;
+                if now != WHITE {
+                    if let Ok(mut t) = last.try_lock() {
+                        *t = now;
+                    }
+                    b.SetColor(WHITE)?;
+                }
+            }
+            Ok(())
+        });
+        let spy = brush.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&SolidColorBrush::ColorProperty()?, &back)?;
+        brush.SetColor(WHITE)?;
+        Ok(Ink { brush, theirs, spy })
+    }
+    pub fn give_back(&self) {
+        if let (Ok(d), Ok(p)) = (self.brush.cast::<DependencyObject>(), SolidColorBrush::ColorProperty()) {
+            let _ = d.UnregisterPropertyChangedCallback(&p, self.spy);
+        }
+        if let Ok(t) = self.theirs.try_lock() {
+            let _ = self.brush.SetColor(*t);
+        }
+    }
+}
+
 /// Un liseré qui prend la lumière en haut à gauche, et la rend un peu en bas à droite. `force` : de 0 à 1.
 pub fn rim(force: f32) -> Result<Brush> {
     let b = LinearGradientBrush::new()?;

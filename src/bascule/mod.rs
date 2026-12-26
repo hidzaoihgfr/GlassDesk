@@ -144,19 +144,19 @@ pub struct Bascule {
     frame: Option<Rect>,
     /// Ce qu'il y a derrière la fenêtre, déjà flou.
     pub back: Option<TextureHandle>,
-    icons: HashMap<isize, TextureHandle>,
+    /// Les icônes déjà sur la carte graphique, avec l'image d'où elles viennent.
+    icons: HashMap<isize, (Arc<ColorImage>, TextureHandle)>,
     mouse: Pos2,
     glow: f32,
 }
 
 impl Bascule {
-    /// S'ouvre sur ces fenêtres, la plus récente d'abord. `most` : la place du panneau.
-    pub fn open(&mut self, windows: Vec<Opened>, most: Vec2) {
+    /// S'ouvre sur ces fenêtres, la plus récente d'abord. Il reste à dire dans quelle place.
+    pub fn open(&mut self, windows: Vec<Opened>) {
         self.icons.retain(|id, _| windows.iter().any(|w| w.id == *id));
         (self.windows, self.chosen, self.glow) = (windows, 0, 0.0);
-        self.fit(most);
     }
-    /// Se range dans cette place, qui a pu changer.
+    /// Se range dans cette place, qui peut changer pendant qu'il est ouvert.
     pub fn fit(&mut self, most: Vec2) {
         self.layout = Layout::new(&self.windows.iter().map(|w| w.size).collect::<Vec<_>>(), most);
         self.frame = None;
@@ -170,13 +170,6 @@ impl Bascule {
                 Step::Up => self.layout.leap(self.chosen, false),
                 Step::Down => self.layout.leap(self.chosen, true),
             };
-        }
-    }
-    /// Une icône arrivée plus tard.
-    pub fn dress(&mut self, id: isize, icon: Arc<ColorImage>) {
-        if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.icon = Some(icon);
-            self.icons.remove(&id);
         }
     }
 
@@ -226,14 +219,13 @@ impl Bascule {
             // L'icône et le nom, sur une ligne.
             let mid = tile.top() + IN + HEAD / 2.0 - 4.0;
             let badge = Rect::from_center_size(pos2(tile.left() + IN + 12.0, mid), vec2(20.0, 20.0));
-            if !self.icons.contains_key(&w.id) {
-                if let Some(c) = &w.icon {
-                    let o = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-                    self.icons.insert(w.id, ui.ctx().load_texture(format!("fenêtre {}", w.id), c.clone(), o));
-                }
+            // Une icône arrive parfois plus tard, ou change.
+            if let Some(c) = w.icon.as_ref().filter(|c| !self.icons.get(&w.id).is_some_and(|(from, _)| Arc::ptr_eq(from, c))) {
+                let o = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+                self.icons.insert(w.id, (c.clone(), ui.ctx().load_texture(format!("fenêtre {}", w.id), c.clone(), o)));
             }
             match self.icons.get(&w.id) {
-                Some(t) => drop(p.image(t.id(), badge, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE)),
+                Some((_, t)) => drop(p.image(t.id(), badge, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE)),
                 None => {
                     p.rect_filled(badge.shrink(1.0), 5.0, white(0.13));
                     let first = w.name.chars().next().unwrap_or(' ').to_uppercase().to_string();
@@ -293,7 +285,8 @@ mod tests {
     #[test]
     fn goes_around_with_the_keys() {
         let mut b = Bascule::default();
-        b.open((0..9).map(|i| Opened { id: i, name: i.to_string(), size: vec2(1600.0, 900.0), icon: None }).collect(), vec2(1650.0, 860.0));
+        b.open((0..9).map(|i| Opened { id: i, name: i.to_string(), size: vec2(1600.0, 900.0), icon: None }).collect());
+        b.fit(vec2(1650.0, 860.0));
         b.step(Step::Next);
         assert_eq!(b.chosen, 1);
         b.step(Step::Back);
@@ -309,7 +302,8 @@ mod tests {
         b.step(Step::Up);
         assert_eq!(b.layout.rows[b.chosen], rows - 1);
         // Sans aucune fenêtre, rien ne bouge.
-        b.open(vec![], vec2(1650.0, 860.0));
+        b.open(vec![]);
+        b.fit(vec2(1650.0, 860.0));
         b.step(Step::Next);
         b.step(Step::Down);
         assert_eq!(b.chosen, 0);

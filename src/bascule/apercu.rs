@@ -21,7 +21,8 @@ pub fn run(what: &str) {
         Opened { id: i as isize, name: name.into(), icon: read(&format!("{icon}.png")).map(color).map(Arc::new), size: size.into() }
     }).collect();
     let mut b = Bascule::default();
-    b.open(windows, vec2(1650.0, 860.0));
+    b.open(windows);
+    b.fit(vec2(1650.0, 860.0));
     b.chosen = chosen.min(count.saturating_sub(1));
     let size = b.layout.size + vec2(2.0 * AROUND, 2.0 * AROUND);
     let wall = read("fond.png").unwrap_or_else(|| image::RgbaImage::from_pixel(1920, 1080, image::Rgba([40, 44, 52, 255])));

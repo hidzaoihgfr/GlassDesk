@@ -373,7 +373,7 @@ impl Panel {
         let all: Vec<Opened> = v.iter().zip(&self.views).map(|(h, t)| Opened { id: h.0 as isize, name: ouvertes::name(*h), icon: known.get(&(h.0 as isize)).cloned(), size: t.as_ref().and_then(|t| t.size()).unwrap_or_else(|| ouvertes::size(*h)) }).collect();
         drop(known);
         let n = all.len();
-        self.b.open(all, vec2(800.0, 600.0));
+        self.b.open(all);
         self.b.chosen = match (back, inside) {
             _ if n == 0 => 0,
             (true, _) => n - 1,
@@ -557,9 +557,7 @@ impl Panel {
             Word::Quit => self.quit(),
             Word::News => {
                 let known = ICONS.lock();
-                for (id, i) in self.b.windows.iter().filter(|w| w.icon.is_none()).filter_map(|w| Some((w.id, known.get(&w.id)?.clone()))).collect::<Vec<_>>() {
-                    self.b.dress(id, i);
-                }
+                self.b.windows.iter_mut().for_each(|w| w.icon = known.get(&w.id).cloned().or(w.icon.take()));
                 drop(known);
                 if self.is_seen() {
                     self.next = Some(Instant::now());
@@ -763,11 +761,10 @@ fn keep_icons(asked: Receiver<Vec<isize>>) {
             post(NEWS);
         }
         for id in all {
-            if let Some(i) = ouvertes::icon(HWND(id as *mut _)) {
-                let new = ICONS.lock().insert(id, Arc::new(i)).is_none();
-                if new {
-                    post(NEWS);
-                }
+            // La même que la dernière fois, presque toujours.
+            if let Some(i) = ouvertes::icon(HWND(id as *mut _)).filter(|i| !ICONS.lock().get(&id).is_some_and(|k| **k == *i)) {
+                ICONS.lock().insert(id, Arc::new(i));
+                post(NEWS);
             }
         }
         ICONS.lock().retain(|id, _| unsafe { IsWindow(Some(HWND(*id as *mut _))) }.as_bool());

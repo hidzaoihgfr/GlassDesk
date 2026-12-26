@@ -1,6 +1,6 @@
 //! La touche Windows, quand elle est pressée seule. Les autres touches ne servent qu'à savoir si elle fait partie d'un
 //! raccourci : elles passent toutes, telles quelles, et rien n'est gardé.
-use super::clavier::{press, Ear, Line, MARK, NOTHING};
+use super::clavier::{press, Ear, Line, MARK, NOTHING, QUIET};
 use super::{dessus, economiseur, menu};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::core::{w, PCWSTR};
@@ -55,7 +55,7 @@ pub fn reserve(h: HWND) {
 
 /// Alt lève le verrou qui empêche une fenêtre de passer devant. Accompagnée, elle n'ouvre le menu d'aucune application.
 pub fn unlock() {
-    press(&[(VK_MENU, false), (NOTHING, false), (NOTHING, true), (VK_MENU, true)]);
+    press(&[(VK_MENU, false), (QUIET, false), (QUIET, true), (VK_MENU, true)]);
 }
 
 /// Confie une demande au menu. `false` : il ne peut pas répondre, elle reste à Windows.

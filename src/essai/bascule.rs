@@ -192,6 +192,7 @@ pub fn run(part: &str) -> Result<()> {
     match part {
         "gestes" => gestures(&shared, &desk)?,
         "secours" => rescue(&shared, &desk)?,
+        "vitrine" => showcase(&shared, &desk)?,
         _ => over_games()?,
     }
     desk.close();
@@ -522,6 +523,41 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     kill(&["notepad.exe"]);
     super::musique::size(1024, 768);
     pause(2000);
+    Ok(())
+}
+
+/// Pour les photos : de vraies applications, sur un grand écran, devant deux fonds différents.
+fn showcase(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
+    super::musique::size(1920, 1080);
+    pause(2500);
+    let run = |what: &str, args: &[&str]| {
+        let _ = std::process::Command::new(what).args(args).spawn();
+        pause(3800);
+    };
+    let page = "data:text/html,<title>Musique</title><body style='background:%23101216;color:%23f4f5f7;font:600 64px Segoe UI;padding:90px'>Nightcall<br><span style='font:28px Segoe UI;color:%23999'>Kavinsky</span>";
+    run("explorer.exe", &["ms-settings:personalization"]);
+    run("explorer.exe", &["C:\\Windows"]);
+    run("notepad.exe", &[]);
+    write("bonjour ");
+    run("mspaint.exe", &[]);
+    run("explorer.exe", &["ms-calculator:"]);
+    run("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", &["--no-first-run", "--new-window", &page.replace(' ', "%20")]);
+    mouse_to(960, 1000);
+    for (i, scene) in ["aurore", "verre", "soie"].into_iter().enumerate() {
+        shared.config.lock().choose(None, Some(Choice::Scene(scene.into())));
+        desk.show();
+        pause(6500);
+        open();
+        is("montré=100");
+        picture(&format!("7{i}-vitrine-{scene}"));
+        tap(VK_TAB);
+        pause(600);
+        picture(&format!("7{i}-vitrine-{scene}-suivante"));
+        tap(VK_ESCAPE);
+        release();
+        pause(400);
+    }
+    check(true, "photos prises");
     Ok(())
 }
 

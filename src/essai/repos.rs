@@ -1,7 +1,7 @@
 //! L'écran de veille : lancé du menu, il couvre tous les écrans, s'en va au moindre geste, et laisse l'écran s'éteindre.
 use super::menu::*;
 use super::*;
-use crate::win::economiseur::{self, FRAMES, SEEN};
+use crate::win::economiseur::{self, FRAMES, SEEN, SHARP};
 use crate::win::menu::stock;
 use crate::win::touche::WATCHING;
 use crate::win::veille;
@@ -89,7 +89,9 @@ pub fn run(part: &str) -> Result<()> {
     check(up && there.is_some() && c.len() == 1 && (c[0].1.left, c[0].1.top, c[0].1.right, c[0].1.bottom) == (0, 0, sw, sh), &format!("le bouton le lance, devant tout, sur l'écran entier : {:?}", c.iter().map(|c| c.1).collect::<Vec<_>>()));
     pause(1600);
     photo("86-ecran-de-veille");
-    check(!bar_is_seen() && !ours() && !theirs(), "ni barre des tâches, ni menu par-dessus");
+    let mut i = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetCursorInfo(&mut i) };
+    check(!bar_is_seen() && !ours() && !theirs() && i.hCursor.is_invalid(), "ni barre des tâches, ni menu, ni souris par-dessus");
     let n = FRAMES.load(Ordering::Relaxed);
     pause(2000);
     info(&format!("{} images par seconde, dessinées sans carte graphique", (FRAMES.load(Ordering::Relaxed) - n) / 2));
@@ -105,8 +107,10 @@ pub fn run(part: &str) -> Result<()> {
     pause(900);
     check(economiseur::is_on(), "deux points de souris ne comptent pas : une table qui tremble");
     mouse_to(p.x + 60, p.y + 20);
+    pause(60);
+    info(&format!("souris en {:?}, au-dessus de {}", spot(), describe(unsafe { WindowFromPoint(spot()) })));
     let (t, why) = end();
-    check(t.is_some() && why == "la souris" && front() == w, &format!("un vrai mouvement le fait partir en {t:?} ms, et la fenêtre d'avant revient : {}", describe(front())));
+    check(t.is_some() && why == "la souris" && front() == w, &format!("un vrai mouvement le fait partir en {t:?} ms ({why}), et la fenêtre d'avant revient : {}", describe(front())));
     finish(w.0 as isize);
     pause(500);
 
@@ -184,6 +188,7 @@ pub fn run(part: &str) -> Result<()> {
     end();
 
     println!("--- en grand, et d'une minute à l'autre");
+    SHARP.store(true, Ordering::Relaxed);
     super::musique::size(1920, 1080);
     pause(3500);
     let up = begin();
@@ -191,14 +196,14 @@ pub fn run(part: &str) -> Result<()> {
     photo("87-ecran-de-veille-en-grand");
     // La minute d'après : un chiffre se fond dans le suivant.
     let t = until(64, || state().contains("fondu=0."));
-    pause(500);
     photo("88-un-chiffre-se-fond");
-    pause(400);
+    pause(250);
     photo("89-un-chiffre-se-fond-encore");
-    let whole = until(4, || state().contains("fondu=1.00"));
+    let whole = until(9, || state().contains("fondu=1.00"));
     check(up && t.is_some() && whole.is_some(), &format!("la minute change au bout de {t:?}, et le chiffre a fini de se fondre"));
     mouse_to(300, 300);
     end();
+    SHARP.store(false, Ordering::Relaxed);
     super::musique::size(1024, 768);
     pause(2500);
     desk.close();

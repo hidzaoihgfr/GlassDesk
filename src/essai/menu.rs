@@ -81,7 +81,8 @@ pub(super) fn ours() -> bool {
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(h, &mut r);
-        !h.is_invalid() && IsWindowVisible(h).as_bool() && r.left > -30000 && front() == h
+        // Toute petite, elle n'est pas encore à sa place.
+        !h.is_invalid() && IsWindowVisible(h).as_bool() && r.right - r.left > 100 && front() == h
     }
 }
 fn state() -> String {

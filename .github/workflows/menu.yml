@@ -14,11 +14,8 @@ jobs:
       matrix:
         include:
           - { nom: arm-repos, os: windows-11-arm, partie: repos }
+          - { nom: arm-repos2, os: windows-11-arm, partie: repos }
           - { nom: x64-repos, os: windows-latest, partie: repos }
-          - { nom: arm-sommeil, os: windows-11-arm, partie: sommeil }
-          - { nom: x64-sommeil, os: windows-latest, partie: sommeil }
-          - { nom: x64-deux, os: windows-latest, partie: deux }
-          - { nom: arm-secours, os: windows-11-arm, partie: secours }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

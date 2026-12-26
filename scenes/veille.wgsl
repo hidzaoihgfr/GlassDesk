@@ -38,41 +38,53 @@ fn gouttes(p: vec2f) -> f32 {
     }
     return d;
 }
-struct Verre { d: f32, chiffre: f32 };
-fn bord(p: vec2f) -> Verre {
+struct Bord { d: f32, chiffre: f32 };
+fn bord(p: vec2f) -> Bord {
     let g = gouttes(p);
-    if u._a <= 0.0 { return Verre(g, 9.0); }
+    if u._a <= 0.0 { return Bord(g, 9.0); }
     let c = chiffres(p);
-    return Verre(min(g, c), c);
+    return Bord(min(g, c), c);
+}
+// Ce qu'on voit à travers le verre, à cet endroit. Noir et blanc : les couleurs ne s'y séparent pas, contrairement à la scène.
+fn verre(p: vec2f, b: Bord, px: f32) -> f32 {
+    let k = 0.004;
+    let g = vec2f(bord(p + vec2f(k, 0.0)).d - bord(p - vec2f(k, 0.0)).d, bord(p + vec2f(0.0, k)).d - bord(p - vec2f(0.0, k)).d) / (2.0 * k);
+    // Un chiffre est plus fin qu'une goutte : sa lentille aussi.
+    let fin = smoothstep(0.05, -0.005, b.chiffre);
+    let x = clamp(-b.d / mix(0.17, 0.085 * u._a, fin), 0.0, 1.0);
+    let pente = min((1.0 - x) / sqrt(max(1.0 - (1.0 - x) * (1.0 - x), 0.02)), 4.5);
+    let n = normalize(vec3f(g * pente, 1.0));
+    let l = normalize(vec3f(-0.55, 0.70, 0.60));
+    let v = g * (0.13 * pente + 0.10 * (1.0 - x)) * mix(1.0, 0.75, fin);
+    var c = lumiere(p - v) * mix(1.45, 1.9, fin) + 0.0022;
+    let rasant = pow(1.0 - n.z, 2.0);
+    let face = dot(n.xy, l.xy);
+    c += rasant * (0.035 + 0.85 * pow(max(face, 0.0), 3.0) + 0.30 * pow(max(-face, 0.0), 3.0));
+    c += 1.3 * pow(max(dot(reflect(vec3f(0.0, 0.0, -1.0), n), l), 0.0), 60.0);
+    c += 0.16 * smoothstep(3.0 * px, 0.0, abs(b.d + 1.5 * px)) * (0.35 + max(face, 0.0));
+    // Les chiffres gardent un peu de lumière en eux : on les lit de loin.
+    let haut = clamp((p.y - plan(u.souris).y) / max(u._a, 0.01) + 0.5, 0.0, 1.0);
+    return c + fin * (0.08 + 0.26 * haut * haut + 0.55 * rasant * max(-face, 0.0)) * (0.55 + 0.45 * x);
+}
+// La lumière du fond, avec un noir plus profond que celui de la scène : c'est la nuit que cet écran se voit.
+fn fond(p: vec2f) -> f32 {
+    let f = lumiere(p);
+    let ombre = 1.0 - 0.60 * smoothstep(0.16, -0.05, bord(p + vec2f(-0.02, 0.06)).d);
+    return f * f / (f + 0.005) * ombre;
 }
 @fragment fn fs(e: Point) -> @location(0) vec4f {
     let p = plan(e.uv);
     let px = 2.0 / u.taille.y;
     let b = bord(p);
-    let d = b.d;
-    let k = 0.004;
-    let g = vec2f(bord(p + vec2f(k, 0.0)).d - bord(p - vec2f(k, 0.0)).d, bord(p + vec2f(0.0, k)).d - bord(p - vec2f(0.0, k)).d) / (2.0 * k);
-    // Un chiffre est plus fin qu'une goutte : sa lentille aussi.
-    let fin = smoothstep(0.05, -0.005, b.chiffre);
-    let x = clamp(-d / mix(0.17, 0.085 * u._a, fin), 0.0, 1.0);
-    let pente = min((1.0 - x) / sqrt(max(1.0 - (1.0 - x) * (1.0 - x), 0.02)), 4.5);
-    let n = normalize(vec3f(g * pente, 1.0));
-    let l = normalize(vec3f(-0.55, 0.70, 0.60));
-    let v = g * (0.13 * pente + 0.10 * (1.0 - x)) * mix(1.0, 0.75, fin);
-    // Noir et blanc : les couleurs ne se séparent pas, contrairement à la scène.
-    var verre = lumiere(p - v) * mix(1.45, 1.9, fin) + 0.0022;
-    let rasant = pow(1.0 - n.z, 2.0);
-    let face = dot(n.xy, l.xy);
-    verre += rasant * (0.035 + 0.85 * pow(max(face, 0.0), 3.0) + 0.30 * pow(max(-face, 0.0), 3.0));
-    verre += 1.3 * pow(max(dot(reflect(vec3f(0.0, 0.0, -1.0), n), l), 0.0), 60.0);
-    verre += 0.16 * smoothstep(3.0 * px, 0.0, abs(d + 1.5 * px)) * (0.35 + max(face, 0.0));
-    // Les chiffres gardent un peu de lumière en eux : on les lit de loin.
-    let haut = clamp((p.y - plan(u.souris).y) / max(u._a, 0.01) + 0.5, 0.0, 1.0);
-    verre += fin * (0.08 + 0.26 * haut * haut + 0.55 * rasant * max(-face, 0.0)) * (0.55 + 0.45 * x);
-    let ombre = 1.0 - 0.60 * smoothstep(0.16, -0.05, bord(p + vec2f(-0.02, 0.06)).d);
-    // Un noir plus profond que celui de la scène : c'est la nuit que cet écran se voit.
-    let fond = lumiere(p);
-    var c = mix(fond * fond / (fond + 0.005) * ombre, verre, smoothstep(px, -px, d));
+    // Presque partout, un seul des deux se voit : l'autre n'est pas calculé.
+    var c: f32;
+    if b.d >= px {
+        c = fond(p);
+    } else if b.d <= -px {
+        c = verre(p, b, px);
+    } else {
+        c = mix(fond(p), verre(p, b, px), smoothstep(px, -px, b.d));
+    }
     if u._a > 0.0 {
         // La date, sous l'heure, en lettres simples.
         let q = (p - plan(u.souris) - vec2f(0.0, -0.80 * u._a)) / u._a * vec2f(CHIFFRE, -CHIFFRE) * 1.55 + vec2f(CHAMP.x * 0.5, BANDE * 0.5);

@@ -51,10 +51,18 @@ pub fn is_on() -> bool {
 }
 /// Le lance, s'il n'est pas déjà là. `quietly` : sans qu'on l'ait demandé, donc sans rien faire que Windows prendrait pour un geste.
 pub fn start(quietly: bool) {
-    if STATE.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
+    if is_on() {
         return;
     }
     std::thread::spawn(move || {
+        // Le précédent finit peut-être de s'en aller.
+        let t = Instant::now();
+        while STATE.compare_exchange(0, 1, Relaxed, Relaxed).is_err() {
+            if is_on() || t.elapsed() > Duration::from_secs(3) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if let Err(e) = run(quietly) {
             crate::journal!("écran de veille : {e:#}");
         }
@@ -81,6 +89,9 @@ thread_local! {
 pub static SEEN: parking_lot::Mutex<(String, &str)> = parking_lot::Mutex::new((String::new(), ""));
 #[cfg(feature = "essai")]
 pub static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Essais : un dessin aussi fin qu'avec une vraie carte graphique, pour les photos.
+#[cfg(feature = "essai")]
+pub static SHARP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn cursor() -> POINT {
     let mut p = POINT::default();
@@ -101,6 +112,10 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_MOUSEMOVE => {
             let p = cursor();
+            #[cfg(feature = "essai")]
+            if let Some((from, born)) = FROM.get().filter(|f| f.0 != p) {
+                println!("        écran de veille : souris de {from:?} à {p:?}, {:?}", born.elapsed());
+            }
             if let Some((from, born)) = FROM.get() {
                 if born.elapsed() < GRACE {
                     FROM.set(Some((p, born)));
@@ -158,7 +173,10 @@ fn pace(window: HWND) -> u32 {
 impl Face {
     fn new(gpu: &Gpu, screen: &IDCompositionDevice, e: &ecrans::Ecran) -> Result<Face> {
         let (w, h) = ((e.all.right - e.all.left).max(8) as u32, (e.all.bottom - e.all.top).max(8) as u32);
-        let k = ((if gpu.soft { MODEST } else { MOST }) as f32 / w as f32).min(1.0);
+        let soft = gpu.soft;
+        #[cfg(feature = "essai")]
+        let soft = soft && !SHARP.load(Relaxed);
+        let k = ((if soft { MODEST } else { MOST }) as f32 / w as f32).min(1.0);
         let size = (((w as f32 * k).round() as u32).max(8), ((h as f32 * k).round() as u32).max(8));
         unsafe {
             let me = GetModuleHandleW(None)?;
@@ -250,8 +268,6 @@ fn run(quietly: bool) -> Result<()> {
         let screen: IDCompositionDevice = DCompositionCreateDevice(&gpu.device.cast::<IDXGIDevice>()?)?;
         let faces = ecrans::all().iter().map(|e| Face::new(&gpu, &screen, e)).collect::<Result<Vec<_>>>()?;
         let first = faces.first().context("aucun écran")?.window;
-        (WHY.set(None), FROM.set(Some((cursor(), Instant::now()))));
-
         // D'où l'on part : jamais deux fois la même image.
         let base = (now.unix % 36_000) as f32;
         let (mut said, mut before, mut melt) = (String::new(), vec![], None::<Instant>);
@@ -289,8 +305,10 @@ fn run(quietly: bool) -> Result<()> {
         } else {
             menu::front(first, false, false);
         }
-        SetCursor(None);
-        WHY.set(None);
+        // Remise au même endroit, la souris se rend compte que la fenêtre dessous a changé : elle disparaît, sans que ce soit un geste.
+        let p = cursor();
+        let _ = SetCursorPos(p.x, p.y);
+        (WHY.set(None), FROM.set(Some((p, shown))));
         WINDOW.store(first.0 as isize, Relaxed);
 
         let mut free = vec![false; faces.len()];
@@ -303,7 +321,10 @@ fn run(quietly: bool) -> Result<()> {
             if let (Some(why), None) = (WHY.get(), end) {
                 STATE.store(2, Relaxed);
                 #[cfg(feature = "essai")]
-                (SEEN.lock().1 = why);
+                {
+                    SEEN.lock().1 = why;
+                    println!("        écran de veille : il s'en va ({why}), {:?} après son arrivée", shown.elapsed());
+                }
                 let _ = why;
                 let k = (shown.elapsed().as_secs_f32() / COME).min(1.0);
                 for f in &faces {
@@ -311,12 +332,14 @@ fn run(quietly: bool) -> Result<()> {
                 }
                 screen.Commit()?;
                 // La fenêtre d'avant retrouve ses touches tout de suite, sans attendre la fin du fondu.
-                if faces.iter().any(|f| f.window == GetForegroundWindow()) && IsWindow(Some(was)).as_bool() && !IsIconic(was).as_bool() {
+                if faces.iter().any(|f| f.window == GetForegroundWindow()) && IsWindowVisible(was).as_bool() && !IsIconic(was).as_bool() {
                     let _ = SetForegroundWindow(was);
                 }
                 end = Some(Instant::now() + Duration::from_secs_f32(GO + 0.05));
             }
             if end.is_some_and(|e| Instant::now() >= e) {
+                #[cfg(feature = "essai")]
+                println!("        écran de veille : parti {:?} trop tard", end.map(|e| e.elapsed()).unwrap_or_default());
                 return Ok(());
             }
             let n = menu::moment();

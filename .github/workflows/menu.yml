@@ -15,9 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-rapide, os: windows-11-arm, quoi: rapide, partie: verre, bavarde: oui, effets: oui }
-          - { nom: arm-eveil, os: windows-11-arm, quoi: notifs, partie: eveil, effets: oui }
-          - { nom: x64-eveil, os: windows-latest, quoi: notifs, partie: eveil, effets: oui }
+          - { nom: arm-rapide, os: windows-11-arm, quoi: rapide, partie: secours, effets: oui }
+          - { nom: x64-rapide, os: windows-latest, quoi: rapide, partie: secours, effets: oui }
+          - { nom: arm-notifs, os: windows-11-arm, quoi: notifs, partie: secours, effets: oui }
+          - { nom: x64-notifs, os: windows-latest, quoi: notifs, partie: secours, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

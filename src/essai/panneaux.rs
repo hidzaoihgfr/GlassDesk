@@ -612,7 +612,23 @@ fn rescue() -> Result<()> {
     let (r, w) = look("151-de-nouveau-en-sombre", true);
     check(!ours(r) && apart(w, plain) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {plain:.0?} et {w:.0?}"));
     desk.close();
-    check(first.is_some() && panneaux::host(panneaux::TOASTS.file) == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host(panneaux::TOASTS.file)));
+    let still = panneaux::host(panneaux::TOASTS.file);
+
+    println!("--- frappe puis s'en va");
+    // Pendant qu'il dort, Windows garde la demande jusqu'à son réveil : ce GlassDesk ne sera plus là.
+    kill(&["ShellExperienceHost.exe"]);
+    pause(1500);
+    show_toast("Emma", "Tu dors ?", "");
+    until(12, || windows().is_empty());
+    let t = until(50, asleep);
+    let mut p = other()?;
+    pause(4000);
+    let _ = p.kill();
+    let _ = p.wait();
+    pause(1500);
+    let (r, c) = look("180-frappe-puis-parti", true);
+    check(!ours(r), &format!("un GlassDesk frappe pendant qu'il dort ({t:?}), puis s'en va, habillé {} : celui de Windows reste, liseré {theirs:.0} et {r:.0}, {c:.0?}", dressed()));
+    check(first.is_some() && still == first, &format!("jusque-là, le programme de Windows n'était jamais tombé : {first:?}, puis {still:?}"));
     Ok(())
 }
 

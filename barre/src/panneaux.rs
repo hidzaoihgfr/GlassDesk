@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering::{Relaxed, SeqCst}};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::{Relaxed, SeqCst}};
 use std::sync::OnceLock;
 use windows_core::{implement, w, IInspectable, Interface, Result, BSTR, PCWSTR};
 
@@ -42,6 +42,17 @@ const TOASTS: u8 = 1;
 const QUICK: u8 = 2;
 /// Le GlassDesk surveillé. 0 : aucun.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
+/// En a-t-on déjà surveillé un ?
+static WATCHED: AtomicBool = AtomicBool::new(false);
+/// Ce qui est allumé, tant qu'un GlassDesk est là. Windows garde parfois une demande d'entrée jusqu'à ce que ce programme soit prêt :
+/// celui qui l'avait faite a pu s'en aller entre-temps, avant même le premier morceau.
+fn on() -> u8 {
+    if WATCHED.load(SeqCst) && OWNER.load(SeqCst) == 0 {
+        0
+    } else {
+        ON.load(Relaxed)
+    }
+}
 
 /// L'arrondi du verre, celui des notifications rangées dessus, et celui des boutons.
 const ROUND: f64 = 14.0;
@@ -477,12 +488,12 @@ impl Watcher_Impl {
         }
         // Windows annonce parfois deux fois le même morceau, ou le déplace.
         if let Some(p) = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&e.Handle).cloned())) {
-            return p.set(ON.load(Relaxed));
+            return p.set(on());
         }
         let Ok(what) = self.find(e) else { return };
         let p = Rc::new(Piece { key: e.Handle, kind, part, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
-        p.set(ON.load(Relaxed));
+        p.set(on());
     }
 }
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
@@ -528,6 +539,7 @@ fn watch(owner: isize) {
     if owner == 0 || OWNER.swap(owner, SeqCst) == owner {
         return;
     }
+    WATCHED.store(true, SeqCst);
     let mut wait = HANDLE::default();
     let _ = unsafe { RegisterWaitForSingleObject(&mut wait, HANDLE(owner as *mut _), Some(gone), Some(owner as *const _), INFINITE, WT_EXECUTEONLYONCE) };
 }
@@ -604,7 +616,7 @@ fn sort(new: Option<AcrylicBrush>) {
 }
 /// Habille tous les morceaux de ce fil, ou les rend à Windows.
 fn apply() {
-    let on = ON.load(Relaxed);
+    let on = on();
     pieces().iter().for_each(|p| p.set(on));
     sort(None);
     let inks: Vec<(u8, Ink)> = HERE.with(|h| {

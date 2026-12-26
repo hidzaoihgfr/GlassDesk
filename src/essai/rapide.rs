@@ -279,5 +279,19 @@ fn rescue() -> Result<()> {
     close();
     check((r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("de nouveau en sombre, celui de Windows est intact : liseré {theirs:.0} et {r:.0}, fond {plain:.0?} et {d:.0?}"));
     desk.close();
+
+    // Un GlassDesk frappe pendant que ce programme n'est pas prêt, puis s'en va. Windows garde la demande pour la première ouverture.
+    let first = host(QUICK.file);
+    kill(&["ShellHost.exe"]);
+    until(20, || host(QUICK.file).is_some_and(|p| Some(p) != first));
+    pause(1500);
+    let mut p = std::process::Command::new(std::env::current_exe()?).arg("--essai-menu-seul").stdout(std::process::Stdio::null()).spawn()?;
+    pause(3000);
+    let _ = p.kill();
+    let _ = p.wait();
+    pause(1500);
+    let (r, _, d) = look("244-frappe-puis-parti");
+    check((r - theirs).abs() < 8.0 && apart(d, plain) < 6.0, &format!("un GlassDesk frappe puis s'en va, habillé {} : celui de Windows reste, liseré {r:.0}, fond {d:.0?}", inside()));
+    close();
     Ok(())
 }

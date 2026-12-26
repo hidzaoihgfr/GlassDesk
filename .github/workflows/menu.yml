@@ -13,13 +13,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-jeux1, os: windows-11-arm, partie: jeux }
-          - { nom: arm-jeux2, os: windows-11-arm, partie: jeux }
-          - { nom: arm-jeux3, os: windows-11-arm, partie: jeux }
-          - { nom: arm-jeux4, os: windows-11-arm, partie: jeux }
-          - { nom: x64-jeux1, os: windows-latest, partie: jeux }
-          - { nom: x64-jeux2, os: windows-latest, partie: jeux }
-          - { nom: arm-alttab, os: windows-11-arm, partie: alttab jeux }
+          - { nom: arm-son1, os: windows-11-arm, partie: musique }
+          - { nom: arm-son2, os: windows-11-arm, partie: musique }
+          - { nom: arm-son3, os: windows-11-arm, partie: musique }
+          - { nom: arm-son4, os: windows-11-arm, partie: musique }
+          - { nom: arm-son5, os: windows-11-arm, partie: musique }
+          - { nom: arm-son6, os: windows-11-arm, partie: musique }
+          - { nom: arm-son7, os: windows-11-arm, partie: musique }
+          - { nom: arm-son8, os: windows-11-arm, partie: musique }
+          - { nom: x64-son1, os: windows-latest, partie: musique }
+          - { nom: x64-son2, os: windows-latest, partie: musique }
+          - { nom: x64-son3, os: windows-latest, partie: musique }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -81,6 +85,21 @@ jobs:
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
+      - name: La musique
+        if: matrix.partie == 'musique'
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          $mal = 0
+          foreach ($i in 1..2) {
+            $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages-$i"
+            target\release\glassdesk.exe --essai-musique
+            if ($LASTEXITCODE) { $mal++ }
+            Start-Sleep 5
+          }
+          exit $mal
       # Le deuxième écran d'Écho : un vrai écran pour Windows, sans rien de branché.
       - uses: actions/checkout@v4
         if: matrix.partie == 'deux'

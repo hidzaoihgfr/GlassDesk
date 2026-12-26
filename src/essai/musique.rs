@@ -160,6 +160,55 @@ fn busy(pid: u32) -> f32 {
     [t[2], t[3]].iter().map(|f| (((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7) as f32).sum()
 }
 
+/// Les fils d'un programme : ce qu'ils ont déjà utilisé, en secondes, leur nom et les fenêtres qu'ils tiennent.
+fn threads(pid: u32) -> Vec<(u32, f32, String)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+    use windows::Win32::System::Threading::{GetThreadDescription, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> windows::core::BOOL {
+        let mut b = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
+        let to = unsafe { &mut *(to.0 as *mut Vec<String>) };
+        to.push(String::from_utf16_lossy(&b[..n]));
+        true.into()
+    }
+    let mut all = vec![];
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return all };
+        let mut e = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut more = Thread32First(s, &mut e).is_ok();
+        while more {
+            if e.th32OwnerProcessID == pid {
+                if let Ok(t) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, e.th32ThreadID) {
+                    let mut f = [FILETIME::default(); 4];
+                    let [a, b, c, d] = &mut f;
+                    let _ = GetThreadTimes(t, a, b, c, d);
+                    let name = GetThreadDescription(t).ok().and_then(|p| p.to_string().ok()).unwrap_or_default();
+                    let mut held: Vec<String> = vec![];
+                    let _ = EnumThreadWindows(e.th32ThreadID, Some(one), LPARAM(&mut held as *mut _ as isize));
+                    held.dedup();
+                    held.truncate(6);
+                    let _ = CloseHandle(t);
+                    all.push((e.th32ThreadID, [f[2], f[3]].iter().map(|f| (((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7) as f32).sum(), format!("« {name} » {}", held.join(" "))));
+                }
+            }
+            more = Thread32Next(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    all
+}
+/// Qui travaille dans ce programme, pendant ce temps-là ? Le fil de la barre, où nous vivons, porte la marque « ici ».
+fn workers(pid: u32, ms: u64) {
+    let home: Vec<u32> = barre::rooms().into_iter().map(|h| unsafe { GetWindowThreadProcessId(HWND(h as *mut _), None) }).collect();
+    let before = threads(pid);
+    pause(ms);
+    let mut all: Vec<(f32, u32, String)> = threads(pid).into_iter().map(|(id, t, n)| ((t - before.iter().find(|b| b.0 == id).map_or(0.0, |b| b.1)) * 100_000.0 / ms as f32, id, n)).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (load, id, name) in all.iter().filter(|a| a.0 > 0.2 || home.contains(&a.1)) {
+        println!("        fil {id}{} : {load:.1} % {name}", if home.contains(id) { " (ici)" } else { "" });
+    }
+}
+
 fn button(flags: MOUSE_EVENT_FLAGS, data: i32) {
     let mi = MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() };
     unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }], std::mem::size_of::<INPUT>() as i32) };
@@ -396,14 +445,30 @@ pub fn run() -> Result<()> {
     // Ce que cela demande au PC, la musique affichée et la souris ailleurs.
     // L'explorateur a parfois autre chose à faire : le plus calme de quatre moments est celui qui parle de nous.
     let used = || (busy(std::process::id()), barre::explorer().map(busy).unwrap_or_default());
-    let (mut a, mut b) = (f32::MAX, f32::MAX);
-    for _ in 0..4 {
-        let before = used();
-        pause(2500);
-        let after = used();
-        (a, b) = (a.min((after.0 - before.0) * 40.0), b.min((after.1 - before.1) * 40.0));
+    let calm = || {
+        let (mut a, mut b) = (f32::MAX, f32::MAX);
+        for _ in 0..4 {
+            let before = used();
+            pause(2500);
+            let after = used();
+            (a, b) = (a.min((after.0 - before.0) * 40.0), b.min((after.1 - before.1) * 40.0));
+        }
+        (a, b)
+    };
+    let (a, b) = calm();
+    let mut alone = 0.0;
+    if b > 3.0 {
+        // Nous, ou lui ? On regarde qui travaille, puis la même mesure, la barre rendue à Windows.
+        workers(shell.unwrap_or_default(), 5000);
+        let was = std::mem::replace(&mut shared.config.lock().look, Look::Plain);
+        desk.dress();
+        pause(2000);
+        alone = calm().1;
+        shared.config.lock().look = was;
+        desk.dress();
+        pause(2000);
     }
-    check(a < 4.0 && b < 8.0, &format!("musique affichée : GlassDesk {a:.1} % d'un cœur, l'explorateur {b:.1} %"));
+    check(a < 4.0 && b - alone < 8.0, &format!("musique affichée : GlassDesk {a:.1} % d'un cœur, l'explorateur {b:.1} %, dont {alone:.1} % sans nous"));
     // Une radio : ni pochette, ni artiste, ni durée.
     fake.radio("Radio en direct")?;
     pause(1500);

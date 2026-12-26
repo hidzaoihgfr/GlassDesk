@@ -106,26 +106,39 @@ fn close_panel() {
     until(4, || windows().is_empty());
     pause(500);
 }
-/// « Ne pas déranger » est allumé sur ces machines : aucune notification ne se montrerait.
+/// « Ne pas déranger » est allumé sur ces machines : aucune notification ne se montrerait. Le panneau à peine ouvert ne répond pas
+/// toujours du premier coup.
 fn loud() -> bool {
-    open_panel();
-    let mut ok = false;
+    (0..4).any(|_| hush_off())
+}
+fn hush_off() -> bool {
+    let shown = open_panel();
+    let (mut ok, mut seen) = (false, vec![]);
     for h in windows() {
-        for (name, id, _, e) in buttons(h) {
+        let all = buttons(h);
+        seen.push(format!("{} éléments", all.len()));
+        for (name, id, _, e) in all {
             if !id.contains("DoNotDisturb") && !name.to_lowercase().contains("do not disturb") {
                 continue;
             }
             let Ok(t) = unsafe { e.GetCurrentPattern(UIA_TogglePatternId) }.and_then(|p| p.cast::<IUIAutomationTogglePattern>()) else { continue };
             unsafe {
-                if t.CurrentToggleState() == Ok(ToggleState_On) {
+                let before = t.CurrentToggleState();
+                if before == Ok(ToggleState_On) {
                     let _ = t.Toggle();
-                    pause(700);
+                    until(3, || t.CurrentToggleState() == Ok(ToggleState_Off));
+                    pause(400);
                 }
-                ok |= t.CurrentToggleState() == Ok(ToggleState_Off);
+                let after = t.CurrentToggleState();
+                ok |= after == Ok(ToggleState_Off);
+                seen.push(format!("« {name} » {before:?} puis {after:?}"));
             }
         }
     }
     close_panel();
+    if !ok {
+        info(&format!("« Ne pas déranger » résiste : panneau en {shown:?}, {}", seen.join(", ")));
+    }
     ok
 }
 /// Une notification, et le temps qu'elle met à se montrer. Sur ces machines, le service de Windows qui les distribue tombe quand on
@@ -368,7 +381,6 @@ fn closely(name: &str, act: impl Fn()) {
         let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 80).encode_image(&strip);
     }
     pause(1200);
-    photo(&format!("{name}-ensuite"));
 }
 
 /// Endormi, ou pas encore lancé : GlassDesk doit l'habiller à son réveil, sans qu'on voie celui de Windows.

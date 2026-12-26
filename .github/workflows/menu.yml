@@ -16,12 +16,14 @@ jobs:
       matrix:
         include:
           - { nom: arm-cent-1, os: windows-11-arm, quoi: rapide, partie: cent }
-          - { nom: arm-cent-2, os: windows-11-arm, quoi: rapide, partie: cent }
-          - { nom: x64-cent-1, os: windows-latest, quoi: rapide, partie: cent }
-          - { nom: x64-cent-2, os: windows-latest, quoi: rapide, partie: cent }
           - { nom: arm-sans-1, os: windows-11-arm, quoi: rapide, partie: cent-sans }
+          - { nom: arm-cent-2, os: windows-11-arm, quoi: rapide, partie: cent }
           - { nom: arm-sans-2, os: windows-11-arm, quoi: rapide, partie: cent-sans }
+          - { nom: arm-cent-3, os: windows-11-arm, quoi: rapide, partie: cent }
+          - { nom: arm-sans-3, os: windows-11-arm, quoi: rapide, partie: cent-sans }
+          - { nom: x64-cent-1, os: windows-latest, quoi: rapide, partie: cent }
           - { nom: x64-sans-1, os: windows-latest, quoi: rapide, partie: cent-sans }
+          - { nom: x64-cent-2, os: windows-latest, quoi: rapide, partie: cent }
           - { nom: x64-sans-2, os: windows-latest, quoi: rapide, partie: cent-sans }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
@@ -82,7 +84,7 @@ jobs:
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
       - name: Les notifications
-        timeout-minutes: 16
+        timeout-minutes: 20
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8

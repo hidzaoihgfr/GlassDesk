@@ -14,9 +14,11 @@ Start-Process essai\publiee\GlassDesk.exe
 verifier "version publiée installée, barre habillée" (attendre 40 { (lignes "barre des tâches habillée") -ge 1 }) $v
 Start-Sleep 3
 # Les panneaux aussi : ouverts une fois, ces programmes de Windows sont habillés par la version publiée.
-function ouvrir($quoi) { Start-Process $quoi; Start-Sleep 3; $s = New-Object -ComObject WScript.Shell; $s.SendKeys("{ESC}"); Start-Sleep 1; $s.SendKeys("{ESC}"); Start-Sleep 1 }
+Add-Type -Namespace Win -Name Touches -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte touche, byte code, uint sens, System.UIntPtr plus);'
+function touche([byte]$k, [uint32]$sens) { [Win.Touches]::keybd_event($k, 0, $sens, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+function ouvrir([byte]$k) { touche 0x5B 0; touche $k 0; touche $k 2; touche 0x5B 2; Start-Sleep 3; 1..2 | ForEach-Object { touche 0x1B 0; touche 0x1B 2; Start-Sleep 1 } }
 function habilles($programme) { @((Get-Process $programme -ErrorAction SilentlyContinue).Modules.ModuleName | Where-Object { $_ -like "barre-*.dll" }) }
-ouvrir "ms-actioncenter:"; ouvrir "ms-actioncenter:controlcenter/&showFooter=true"
+ouvrir 0x4E; ouvrir 0x41 # Windows + N, puis Windows + A.
 "avant : notifications $(habilles ShellExperienceHost), son et Wi-Fi $(habilles ShellHost)"
 # Sans rien changer aux réglages : la barre reste habillée, sans relancer l'explorateur.
 $avant = @(Get-Process explorer).Id
@@ -26,7 +28,7 @@ verifier "sans relancer l'explorateur" (@($avant | Where-Object { Get-Process -I
 # Une version qui sait partir laisse tout de suite la place à celle-ci, dans le même explorateur.
 $neuve = (Get-ChildItem "$env:LOCALAPPDATA\GlassDesk\barre-*.dll" | Sort-Object LastWriteTime | Select-Object -Last 1).Name
 verifier "la nouvelle bibliothèque est entrée" ((attendre 15 { (Get-Process explorer).Modules.ModuleName -contains $neuve }) -or $v -in "v0.1.0", "v0.2.0") $neuve
-ouvrir "ms-actioncenter:"; ouvrir "ms-actioncenter:controlcenter/&showFooter=true"
+ouvrir 0x4E; ouvrir 0x41 # Windows + N, puis Windows + A.
 verifier "elle est aussi chez les notifications" ((habilles ShellExperienceHost) -contains $neuve) "$(habilles ShellExperienceHost)"
 verifier "et chez le son et le Wi-Fi" ((habilles ShellHost) -contains $neuve) "$(habilles ShellHost)"
 verifier "bon numéro de version" ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlassDesk").DisplayVersion -ne $v.TrimStart("v"))

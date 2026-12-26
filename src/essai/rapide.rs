@@ -1,7 +1,7 @@
 //! Le panneau du son et du Wi-Fi, sur un vrai Windows.
 use super::menu::*;
 use super::musique::{busy, Fake};
-use super::panneaux::{ask, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
+use super::panneaux::{ask, asleep, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
 use super::*;
 use crate::win::panneaux::{self, host, QUICK};
 use windows::core::Interface;
@@ -238,37 +238,44 @@ fn hundred(with: bool) -> Result<()> {
     let shared = settings(Look::Island, true);
     let desk = with.then(|| Desk::start(shared.clone()));
     pause(5000);
-    let (begun, mut slow, mut missed, mut n) = (Instant::now(), 0.0f32, 0, 0);
-    while begun.elapsed() < Duration::from_secs(330) {
-        let uri = ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "", "ms-actioncenter:controlcenter/wifi&showFooter=true"][n % 4];
-        n += 1;
-        if uri.is_empty() {
-            keys("win+a");
-        } else {
+    // Le panneau de l'heure, une fois : son programme est habillé, puis se rendort.
+    keys("win+n");
+    pause(2500);
+    keys("esc");
+    let (begun, mut slow, mut missed, mut n, mut slept) = (Instant::now(), 0.0f32, 0, 0, 0);
+    'all: while begun.elapsed() < Duration::from_secs(600) {
+        // Il s'endort, puis trois adresses de suite, au rythme de l'essai qui a bloqué.
+        if until(25, asleep).is_some() {
+            slept += 1;
+        }
+        for uri in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"] {
+            n += 1;
             let from = Instant::now();
             let mut p = std::process::Command::new("cmd").raw_arg(format!("/c start \"\" \"{uri}\"")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
-            let back = until(12, || p.try_wait().is_ok_and(|s| s.is_some()));
+            let back = until(15, || p.try_wait().is_ok_and(|s| s.is_some()));
             slow = slow.max(from.elapsed().as_secs_f32());
             if back.is_none() {
                 check(false, &format!("{uri} : bloqué à la {n}e fois, après {:.0?}, panneau visible {}, habillé {}", begun.elapsed(), panel().is_some(), inside()));
                 photo("250-bloque");
-                for name in ["cmd.exe", "ShellHost.exe", "explorer.exe", "sihost.exe", "ShellExperienceHost.exe"] {
+                for name in ["cmd.exe", "ShellExperienceHost.exe", "ShellHost.exe", "sihost.exe", "explorer.exe"] {
                     if let Some(pid) = if name == "cmd.exe" { Some(p.id()) } else { host(name) } {
                         stacks(name, pid);
                     }
                 }
                 let _ = p.kill();
-                break;
+                break 'all;
             }
+            if until(4, || panel().is_some()).is_none() {
+                missed += 1;
+            }
+            pause(1800);
+            photo("251-page");
+            let _ = panel().map(buttons);
+            close();
         }
-        if until(4, || panel().is_some()).is_none() {
-            missed += 1;
-        }
-        pause(350);
-        let _ = panel().map(buttons);
-        close();
     }
-    check(n > 60, &format!("GlassDesk {with} : ouvert {n} fois en {:.0?}, {missed} fois sans se montrer, la commande la plus lente en {slow:.1} s", begun.elapsed()));
+    info(&format!("endormi {slept} fois"));
+    check(n > 30, &format!("GlassDesk {with} : ouvert {n} fois en {:.0?}, {missed} fois sans se montrer, la commande la plus lente en {slow:.1} s", begun.elapsed()));
     if let Some(d) = desk {
         d.close();
     }

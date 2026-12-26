@@ -351,7 +351,7 @@ unsafe extern "system" fn hear(_: HWINEVENTHOOK, event: u32, h: HWND, object: i3
     }
 }
 /// Ce programme dort-il ?
-fn asleep() -> bool {
+pub(super) fn asleep() -> bool {
     let t = command("powershell -NoProfile -Command \"$t = (Get-Process ShellExperienceHost).Threads; $t.Count; ($t | Where-Object WaitReason -eq Suspended).Count\"");
     let n: Vec<u32> = t.split_whitespace().filter_map(|n| n.parse().ok()).collect();
     matches!(n[..], [all, still] if all > 0 && all == still)

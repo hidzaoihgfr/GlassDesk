@@ -364,6 +364,8 @@ impl Panel {
                 v.push(h);
             }
         }
+        // Au-delà, elles ne tiendraient plus à l'écran.
+        v.truncate(100);
         self.before = unsafe { GetForegroundWindow() };
         self.small = unsafe { IsIconic(self.before) }.as_bool();
         // Déjà dans l'une d'elles, on passe à la suivante. Depuis le bureau, on revient à la dernière.

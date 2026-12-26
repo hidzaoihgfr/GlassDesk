@@ -101,7 +101,9 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
                 ours
             }
         }
-        (_, false) | (VK_TAB, _) => false,
+        // Tab encore tenu une fois Alt relâché : ses répétitions n'iront pas dans la fenêtre qui arrive.
+        (VK_TAB, _) => KEPT.load(Relaxed) & bit != 0,
+        (_, false) => false,
         (VK_ESCAPE, _) => {
             ON.store(false, Relaxed);
             LINE.tell(QUIT, 0, 0)
@@ -111,6 +113,8 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
     };
     if ours {
         KEPT.fetch_or(bit, Relaxed);
+    } else {
+        KEPT.fetch_and(!bit, Relaxed);
     }
     ours
 }

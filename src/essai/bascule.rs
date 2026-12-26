@@ -330,6 +330,25 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     let heard = [b.news(), c.news()];
     check(!heard.iter().flatten().any(|t| t == "menu"), "et sans ouvrir de menu");
 
+    // Tab gardé un peu trop longtemps : la fenêtre qui arrive n'en reçoit rien.
+    (b.news(), c.news());
+    key(VK_LMENU, false);
+    pause(20);
+    key(VK_TAB, false);
+    pause(30);
+    key(VK_LMENU, true);
+    for _ in 0..4 {
+        pause(35);
+        key(VK_TAB, false);
+    }
+    key(VK_TAB, true);
+    pause(300);
+    let heard = [b.news(), c.news()];
+    check(!heard.iter().flatten().any(|t| t == "touche 0x9"), &format!("Tab encore tenu après Alt : rien dans la fenêtre qui arrive ({heard:?})"));
+    tap(VK_TAB);
+    pause(200);
+    check([b.news(), c.news()].iter().flatten().any(|t| t == "touche 0x9"), "et un vrai Tab, ensuite, y arrive bien");
+
     println!("--- la souris");
     a.come();
     b.come();

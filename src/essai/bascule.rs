@@ -195,6 +195,7 @@ pub fn run(part: &str) -> Result<()> {
         "vitrine" => showcase(&shared, &desk)?,
         _ => over_games()?,
     }
+    super::menu::prompt();
     desk.close();
     if part == "secours" {
         after()?;

@@ -614,14 +614,12 @@ impl IVisualTreeServiceCallback2_Impl for Watcher_Impl {
 
 /// Note dans un fichier tout ce que Windows annonce, pour les essais.
 #[cfg(feature = "essai")]
-pub(crate) fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
+fn note(link: &ParentChildRelation, e: &VisualElement, gone: bool) {
     use std::io::Write;
     static FILE: Mutex<Option<(std::fs::File, std::time::Instant)>> = Mutex::new(None);
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
     if f.is_none() {
-        // Chez les panneaux, tout est enfermé : l'essai a préparé ce fichier pour eux.
-        let new = if panneaux::is_here() { std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-arbre-panneaux.txt") } else { std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt") };
-        *f = new.ok().map(|f| (f, std::time::Instant::now()));
+        *f = std::fs::File::create("C:\\Users\\Public\\glassdesk-arbre.txt").ok().map(|f| (f, std::time::Instant::now()));
     }
     let Some((f, t)) = f.as_mut() else { return };
     let _ = writeln!(f, "{} {:?} {} {:x} dans {:x} {} #{}", t.elapsed().as_millis(), std::thread::current().id(), if gone { "-" } else { "+" }, e.Handle, link.Parent, *e.Type, *e.Name);

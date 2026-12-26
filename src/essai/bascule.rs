@@ -800,7 +800,7 @@ fn rights(h: HWND) -> u32 {
     }
 }
 /// Lance un programme avec les droits de tout le monde : ici, tout est lancé en administrateur.
-pub(super) fn low(what: &str) -> Result<()> {
+fn low(what: &str) -> Result<()> {
     use windows::core::PWSTR;
     use windows::Win32::Security::*;
     use windows::Win32::System::Threading::*;

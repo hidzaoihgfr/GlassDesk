@@ -357,9 +357,7 @@ impl Watcher_Impl {
     fn find(&self, e: &VisualElement) -> Result<DependencyObject> {
         unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast())
     }
-    fn seen(&self, _link: &ParentChildRelation, e: &VisualElement, gone: bool) {
-        #[cfg(feature = "essai")]
-        crate::note(_link, e, gone);
+    fn seen(&self, e: &VisualElement, gone: bool) {
         // Dès le premier morceau, quel qu'il soit : GlassDesk sait ainsi que cette bibliothèque est entrée.
         window();
         let Some(kind) = kind(&e.Name) else { return };
@@ -379,9 +377,9 @@ impl Watcher_Impl {
     }
 }
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
-    fn OnVisualTreeChange(&self, link: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
+    fn OnVisualTreeChange(&self, _: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
         if !crate::LEFT.load(Relaxed) {
-            safely(|| self.seen(link, e, how == Remove));
+            safely(|| self.seen(e, how == Remove));
         }
         Ok(())
     }

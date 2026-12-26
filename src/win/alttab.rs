@@ -41,8 +41,14 @@ pub const EAR: Ear = Ear {
 fn held(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
 }
-/// Le panneau est figé : Windows montre le sien, ou passe tout de suite à la fenêtre d'avant si Alt est déjà relâché.
-fn theirs() {
+/// Le menu ou la recherche de Windows est ouvert. Il ne laisse personne d'autre passer devant : seul l'Alt + Tab de Windows y arrive.
+fn is_theirs_open() -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) }.max(0) as usize;
+    b[..n].iter().copied().eq("Windows.UI.Core.CoreWindow".encode_utf16())
+}
+/// Le panneau ne peut pas répondre : Windows montre le sien, ou change tout de suite de fenêtre si Alt est déjà relâché.
+pub fn theirs() {
     ON.store(false, Relaxed);
     USED.store(false, Relaxed);
     if held(VK_MENU) {
@@ -80,7 +86,7 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
                 LINE.tell(STEP, back, 0)
             } else {
                 // Avec Ctrl ou la touche Windows, c'est un autre raccourci : Windows s'en occupe.
-                let plain = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN) && !economiseur::is_on();
+                let plain = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN) && !economiseur::is_on() && !is_theirs_open();
                 if !plain {
                     return false;
                 }

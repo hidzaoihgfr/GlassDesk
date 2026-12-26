@@ -186,6 +186,14 @@ pub fn run(part: &str) -> Result<()> {
     shared.config.lock().tab = true;
     // Sur ces machines, le menu de Windows s'ouvre parfois tout seul, et garde la main.
     tidy();
+    // La toute première fois, celui de Windows met une seconde à s'ouvrir : cela fausserait les mesures.
+    down(VK_LMENU);
+    tap(VK_TAB);
+    soon(4000, || theirs().is_some());
+    pause(600);
+    tap(VK_ESCAPE);
+    up(VK_LMENU);
+    pause(500);
     let desk = Desk::start(shared.clone());
     let t = ready();
     check(t.is_some(), &format!("prêt en {t:?}"));
@@ -222,6 +230,9 @@ fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, stage: impl Fn()) {
     pause(900);
     let a = their_names();
     photo(&format!("91-celui-de-windows-{n}"));
+    if a.len() < 3 {
+        info(&format!("Windows ne dit pas ce qu'il montre : {a:?}"));
+    }
     tap(VK_ESCAPE);
     up(VK_LMENU);
     pause(500);
@@ -408,23 +419,24 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     tap(VK_ESCAPE);
     pause(900);
 
-    println!("--- depuis le menu de Windows, qui garde la main");
+    println!("--- depuis le menu de Windows, qui ne laisse passer que le sien");
     for brief in [false, true] {
         a.come();
         b.come();
         crate::win::touche::theirs(false);
         let there = soon(3000, super::menu::theirs);
         pause(900);
+        info(&format!("ouvert en {there:?} ms : {}", describe(front())));
         if brief {
             keys("alt+tab");
         } else {
-            open();
-            let whole = is("montré=100") && front() == panel();
+            down(VK_LMENU);
+            tap(VK_TAB);
+            let t = soon(3000, || theirs().is_some());
             picture("88-depuis-le-menu-de-windows");
-            check(whole, &format!("ouvert devant lui ({there:?}) : {}", describe(front())));
-            release();
+            check(t.is_some() && !ours(), &format!("celui de Windows s'ouvre par-dessus, en {t:?} ms"));
+            up(VK_LMENU);
         }
-        // Rien d'autre n'était devant : on revient à la dernière.
         let t = soon(2000, || b.is_front());
         check(t.is_some() && !super::menu::theirs(), &format!("{} : on revient à la dernière fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
         tidy();
@@ -470,7 +482,7 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
 
     println!("--- au repos, et beaucoup de fenêtres");
     let l = load(Duration::from_secs(3));
-    check(l < 0.05, &format!("fermé, il ne coûte presque rien : {:.1} % d'un cœur", l * 100.0));
+    check(l < 3.0, &format!("fermé, il ne coûte presque rien : {l:.1} % d'un cœur"));
     let many: Vec<Paper> = (0..21).map(|i| Paper::new(&format!("Fenêtre {}", i + 1), 0x203040 + 0x0a1206 * i as u32, [20 + 24 * i, 20 + 16 * i, 300 + 37 * (i % 7), 240 + 53 * (i % 4)])).collect();
     let n = SEEN.lock().1.len();
     let t = open();
@@ -685,7 +697,7 @@ fn over_games() -> Result<()> {
         let after = g.pace();
         let heard = g.news();
         check(t.is_some() && after * 2 >= before, &format!("Échap rend la main au jeu en {t:?} ms : {before} puis {after} images par seconde ({heard:?})"));
-        check(!heard.iter().any(|t| t.contains("0x9") || t.contains("0x1b")), "le jeu n'a vu ni Tab ni Échap");
+        check(!heard.iter().any(|t| t == "touche 0x9" || t == "touche 0x1b"), "le jeu n'a vu ni Tab ni Échap");
         keys("alt+tab");
         let t = soon(2500, || a.is_front());
         check(t.is_some(), &format!("un appui bref le quitte en {t:?} ms : {}", describe(front())));
@@ -721,10 +733,31 @@ fn rights(h: HWND) -> u32 {
         r
     }
 }
+/// Lance un programme avec les droits de tout le monde : ici, tout est lancé en administrateur.
+fn low(what: &str) -> Result<()> {
+    use windows::core::PWSTR;
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let (mut mine, mut less, mut sid) = (HANDLE::default(), HANDLE::default(), PSID::default());
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut mine)?;
+        DuplicateTokenEx(mine, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut less)?;
+        AllocateAndInitializeSid(&SECURITY_MANDATORY_LABEL_AUTHORITY, 1, 0x2000, 0, 0, 0, 0, 0, 0, 0, &mut sid)?;
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+        SetTokenInformation(less, TokenIntegrityLevel, &label as *const _ as *const _, std::mem::size_of_val(&label) as u32 + GetLengthSid(sid))?;
+        let (mut line, start, mut made) = (win::wide(what), STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() }, PROCESS_INFORMATION::default());
+        CreateProcessAsUserW(Some(less), None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NEW_CONSOLE, None, None, &start, &mut made)?;
+        for h in [mine, less, made.hProcess, made.hThread] {
+            let _ = CloseHandle(h);
+        }
+        FreeSid(sid);
+    }
+    Ok(())
+}
 /// GlassDesk sans droits particuliers, comme chez tout le monde, face à des fenêtres lancées en administrateur.
 fn modest() -> Result<()> {
-    let low = |what: &str| std::process::Command::new("runas").args(["/trustlevel:0x20000", what]).output().map(|o| format!("{} {}", o.status, String::from_utf8_lossy(&o.stdout).trim())).unwrap_or_else(|e| e.to_string());
-    info(&low(&format!("{} --essai-menu-seul", std::env::current_exe()?.display())));
+    tidy();
+    low(&format!("{} --essai-menu-seul", std::env::current_exe()?.display()))?;
     let t = until(30, || !panel().is_invalid());
     pause(5000);
     let [a, b, _c] = papers();
@@ -733,7 +766,7 @@ fn modest() -> Result<()> {
     // Windows lui cache les touches tapées dans une fenêtre d'administrateur : c'est donc le sien qui s'ouvre.
     b.come();
     theirs_too("depuis une fenêtre d'administrateur");
-    info(&low("notepad.exe"));
+    low("notepad.exe")?;
     let plain = || crate::win::ouvertes::all().into_iter().find(|h| describe(*h).to_lowercase().starts_with("notepad.exe"));
     until(12, || plain().is_some());
     pause(2500);

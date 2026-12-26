@@ -426,7 +426,7 @@ impl Panel {
         unsafe { PeekMessageW(&mut MSG::default(), Some(self.glass), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
     }
     /// Passe devant, comme celui de Windows : un jeu relâche alors la souris, et le menu ouvert s'en va. Alt est tenu : surtout ne
-    /// pas le presser à la place de la personne. `false` : tant pis, le clavier est lu ailleurs.
+    /// pas le presser à la place de la personne.
     fn lead(&self, game: bool) -> bool {
         unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
         if menu::try_front(self.glass) {
@@ -470,7 +470,11 @@ impl Panel {
         if self.canvas.is_none() {
             return;
         }
-        let ahead = self.lead(game);
+        if !self.lead(game) {
+            // Quelque chose garde la main : celui de Windows, lui, passera devant.
+            self.hide();
+            return alttab::theirs();
+        }
         if self.b.back.is_none() || self.is_past() {
             let r = self.place;
             let back = self.camera.take(r).unwrap_or_else(|| behind(r, self.soft()));
@@ -481,10 +485,10 @@ impl Panel {
         self.draw();
         #[cfg(feature = "essai")]
         {
-            println!("        Alt + Tab ouvert en {:.1?} depuis Tab, {} fenêtres, devant : {ahead}", asked.elapsed(), self.b.windows.len());
+            println!("        Alt + Tab ouvert en {:.1?} depuis Tab, {} fenêtres", asked.elapsed(), self.b.windows.len());
             SEEN.lock().1.push(asked.elapsed().as_secs_f32() * 1000.0);
         }
-        let _ = (asked, ahead);
+        let _ = asked;
     }
     /// S'en va en douceur, ou d'un coup s'il ne s'est pas encore montré.
     fn close(&mut self) {
@@ -520,6 +524,16 @@ impl Panel {
         if unsafe { GetForegroundWindow() } == self.glass {
             // Windows a hésité : une deuxième demande, plus directe.
             let _ = unsafe { SetForegroundWindow(w) };
+        } else if !self.is_seen() && ouvertes::listed(self.before) != Some(w) {
+            // Un appui bref, et la fenêtre d'avant est toujours là : seul celui de Windows y arrivera.
+            let t = Instant::now();
+            while unsafe { GetForegroundWindow() } == self.before {
+                if t.elapsed() > Duration::from_millis(60) {
+                    alttab::theirs();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         self.close();
     }

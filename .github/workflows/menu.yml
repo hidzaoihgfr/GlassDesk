@@ -22,6 +22,7 @@ jobs:
           - { nom: x64-deux, os: windows-latest, partie: deux }
           - { nom: arm-modeste, os: windows-11-arm, partie: alttab modeste }
           - { nom: x64-modeste, os: windows-latest, partie: alttab modeste }
+          - { nom: arm-vitrine, os: windows-11-arm, partie: alttab vitrine }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

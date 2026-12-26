@@ -933,10 +933,10 @@ impl<'a> App<'a> {
                 let ui = &mut c[island as usize];
                 changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
                 changed |= switch(ui, &mut tab, "Alt + Tab en verre", "Éteint, celui de Windows revient");
-                changed |= switch(ui, &mut toasts, "Notifications en verre", "Avec le panneau de l'heure. Éteint, ceux de Windows reviennent");
                 if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
+                changed |= switch(ui, &mut toasts, "Notifications en verre", "Avec le panneau de l'heure, en bas à droite");
             });
             if changed {
                 let mut c = self.shared.config.lock();

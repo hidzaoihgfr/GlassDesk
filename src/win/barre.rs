@@ -150,29 +150,36 @@ type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWST
 /// Demande à Windows de charger la bibliothèque dans l'explorateur, avec son premier réglage.
 pub fn load(library: &Path, d: Dress) -> Result<()> {
     let pid = explorer().context("la barre des tâches n'est pas encore là")?;
-    attach(pid, library, &format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options))
+    if !attach(pid, library, &format!("{},{},{},{}", d.look, d.veil, std::process::id(), d.options))? {
+        bail!("refusé : l'explorateur ne répond pas");
+    }
+    Ok(())
 }
-/// La charge dans ce programme de Windows, avec ce premier réglage.
-pub fn attach(pid: u32, library: &Path, first: &str) -> Result<()> {
+/// La charge dans ce programme de Windows, avec ce premier réglage. `false` : il ne répond pas, trop jeune ou endormi.
+pub fn attach(pid: u32, library: &Path, first: &str) -> Result<bool> {
     let (path, first) = (wide(&library.to_string_lossy()), wide(first));
     unsafe {
         let m = LoadLibraryExW(w!("Windows.UI.Xaml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let f: Attach = std::mem::transmute(GetProcAddress(m, s!("InitializeXamlDiagnosticsEx")).context("ce Windows ne propose pas cette fonction")?);
-        let mut last = HRESULT(0);
+        let nobody = HRESULT::from_win32(ERROR_NOT_FOUND.0);
+        let mut last = nobody;
         for i in 1..=60 {
             let name = wide(&format!("VisualDiagConnection{i}"));
             last = f(PCWSTR(name.as_ptr()), pid, PCWSTR::null(), PCWSTR(path.as_ptr()), ID, PCWSTR(first.as_ptr()));
-            if last != HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+            if last != nobody {
                 #[cfg(feature = "essai")]
                 println!("        branché sur {i} : {:#010x}", last.0);
                 break;
             }
         }
+        if last == nobody {
+            return Ok(false);
+        }
         if last.is_err() {
             bail!("refusé : {:#010x} {}", last.0, last.message());
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// La barre est-elle dessinée ? Trop tôt, l'explorateur refuserait la bibliothèque, et pour de bon.

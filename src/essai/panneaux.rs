@@ -82,6 +82,7 @@ pub fn run(part: &str) -> Result<()> {
     }
     match part {
         "sonde" => probe(),
+        "eveil" => waking(),
         _ => glass(),
     }
 }
@@ -131,12 +132,19 @@ fn loud() -> bool {
     close_panel();
     ok
 }
-/// Une notification, et ce que l'écran montre à sa place une fois qu'elle est là.
+/// Une notification, et le temps qu'elle met à se montrer. Sur ces machines, le service de Windows qui les distribue tombe quand on
+/// touche à « Ne pas déranger », puis revient : il faut parfois la renvoyer.
 fn show_toast(title: &str, text: &str, more: &str) -> Option<Duration> {
-    if let Err(e) = toast(title, text, more) {
-        info(&format!("envoi : {e:#}"));
+    let mut t = None;
+    for _ in 0..4 {
+        if let Err(e) = toast(title, text, more) {
+            info(&format!("envoi : {e:#}"));
+        }
+        t = until(6, || !windows().is_empty());
+        if t.is_some() {
+            break;
+        }
     }
-    let t = until(6, || !windows().is_empty());
     pause(1100);
     t
 }
@@ -164,23 +172,22 @@ fn glass() -> Result<()> {
     let ok = loud();
     check(ok, "« Ne pas déranger » est éteint");
     let bare = photo("110-bureau");
+    let t = show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
+    let spot = windows().into_iter().map(place).next().unwrap_or_default();
+    let theirs_toast = photo("111-notification-de-windows");
+    until(12, || windows().is_empty());
     open_panel();
     let list = windows().into_iter().map(place).next().unwrap_or_default();
-    let theirs_panel = photo("111-panneau-de-windows");
+    let theirs_panel = photo("112-panneau-de-windows");
     close_panel();
-    let t = show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
-    let theirs_toast = photo("112-notification-de-windows");
-    let spot = windows().into_iter().map(place).next().unwrap_or_default();
     info(&format!("panneau {list:?}, notification {spot:?} en {t:?}"));
-    until(12, || windows().is_empty());
 
     let shared = settings(Look::Island, true);
     shared.config.lock().toasts = true;
     let desk = Desk::start(shared.clone());
-    let t = until(20, dressed);
     let host = panneaux::host();
-    check(t.is_some(), &format!("GlassDesk y est entré en {t:?}, programme {host:?}"));
     open_panel();
+    check(dressed(), &format!("GlassDesk y est entré, programme {host:?}"));
     let i = photo("113-panneau-en-verre");
     let (a, b, c) = (mean(&bare, list), mean(&theirs_panel, list), mean(&i, list));
     check(apart(c, b) > 6.0, &format!("le panneau est en verre : bureau {a:.0?}, celui de Windows {b:.0?}, le nôtre {c:.0?}"));
@@ -203,6 +210,19 @@ fn glass() -> Result<()> {
     mouse_to(list.left + 160, list.top + 170);
     pause(900);
     photo("116-sous-la-souris");
+    // Le calendrier entier, puis replié comme avant.
+    let fold = || {
+        for h in windows() {
+            if let Some((.., e)) = buttons(h).into_iter().find(|b| b.1 == "ExpandCollapseButton") {
+                let _ = unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() });
+            }
+        }
+        pause(1200);
+    };
+    fold();
+    photo("120-calendrier-entier");
+    dump("calendrier");
+    fold();
     close_panel();
 
     // L'interrupteur, puis GlassDesk fermé : ceux de Windows reviennent.
@@ -229,6 +249,136 @@ fn glass() -> Result<()> {
     pause(1200);
     same("119-glassdesk-ferme", "GlassDesk fermé");
     check(panneaux::host() == host, &format!("le programme de Windows n'est jamais tombé : {host:?}, puis {:?}", panneaux::host()));
+    Ok(())
+}
+
+// ---------------- Le réveil ----------------
+
+/// Ce que Windows annonce des fenêtres de ce programme.
+static HEARD: parking_lot::Mutex<Vec<(Instant, u32, String)>> = parking_lot::Mutex::new(vec![]);
+unsafe extern "system" fn hear(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object != OBJID_WINDOW.0 {
+        return;
+    }
+    let mut c = [0u16; 64];
+    GetClassNameW(h, &mut c);
+    if win::text(&c) == "Windows.UI.Core.CoreWindow" {
+        let now = Instant::now();
+        HEARD.lock().push((now, event, describe(h)));
+    }
+}
+/// Ce programme dort-il ?
+fn asleep() -> bool {
+    let t = command("powershell -NoProfile -Command \"$t = (Get-Process ShellExperienceHost).Threads; $t.Count; ($t | Where-Object WaitReason -eq Suspended).Count\"");
+    let n: Vec<u32> = t.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    matches!(n[..], [all, still] if all > 0 && all == still)
+}
+/// Regarde d'aussi près que possible ce qui se passe après ce geste : quand la fenêtre se montre, quand GlassDesk l'habille.
+fn closely(name: &str, act: impl Fn()) {
+    HEARD.lock().clear();
+    let from = Instant::now();
+    act();
+    let (mut seen, mut ours, mut shots) = (None, None, vec![]);
+    while from.elapsed() < Duration::from_millis(if seen.is_some() { 6000 } else { 9000 }) {
+        if seen.is_none() && !windows().is_empty() {
+            seen = Some(from.elapsed());
+        }
+        if ours.is_none() && dressed() {
+            ours = Some(from.elapsed());
+        }
+        if let Some(s) = seen {
+            // Des photos rapprochées pendant qu'elle arrive.
+            if shots.len() < 14 {
+                shots.push((from.elapsed(), screen()));
+            } else if ours.is_some() || from.elapsed() > s + Duration::from_secs(3) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    info(&format!("{name} : montré en {seen:?}, habillé en {ours:?}"));
+    for (t, e, w) in HEARD.lock().iter().filter(|(t, ..)| *t >= from) {
+        println!("réveil | {name} +{:.0?} {e:#06x} {w}", t.duration_since(from));
+    }
+    let _ = std::fs::create_dir_all("essai");
+    // Côte à côte, en petit : le coin en bas à droite, là où tout se passe.
+    let (w, h) = (300u32, 560u32);
+    let mut strip = image::RgbImage::new((w + 4) * shots.len().max(1) as u32, h);
+    for (n, (t, i)) in shots.iter().enumerate() {
+        println!("réveil | {name}, photo {n} à {t:.0?}");
+        let (x, y) = (i.width().saturating_sub(400), i.height().saturating_sub(746));
+        let part = image::imageops::crop_imm(i, x, y, 400.min(i.width()), 746.min(i.height())).to_image();
+        image::imageops::replace(&mut strip, &image::imageops::resize(&part, w, h, image::imageops::FilterType::Triangle), (n as u32 * (w + 4)) as i64, 0);
+    }
+    if let Ok(f) = std::fs::File::create(format!("essai/{name}.jpg")) {
+        let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(f, 80).encode_image(&strip);
+    }
+    pause(1200);
+    photo(&format!("{name}-ensuite"));
+}
+
+/// Endormi, ou pas encore lancé : GlassDesk doit l'habiller à son réveil, sans qu'on voie celui de Windows.
+fn waking() -> Result<()> {
+    command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d Messages /f"));
+    kill(&["wsl.exe"]);
+    tidy();
+    ready_files();
+    let ok = loud();
+    check(ok, "« Ne pas déranger » est éteint");
+    std::thread::spawn(|| unsafe {
+        let _hooks = [(1u32, 0x7fffu32), (0x8000, 0x8003), (0x8017, 0x8018)].map(|(a, b)| SetWinEventHook(a, b, None, Some(hear), 0, 0, WINEVENT_OUTOFCONTEXT));
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = DispatchMessageW(&m);
+        }
+    });
+    let t = show_toast("Emma", "On se retrouve à 20 h devant le cinéma ?", "");
+    info(&format!("notification de Windows en {t:?}"));
+    until(12, || windows().is_empty());
+
+    // Y entrer pendant qu'il dort.
+    let t = until(50, asleep);
+    info(&format!("endormi en {t:?}"));
+    let l = crate::win::barre::library()?;
+    panneaux::share(&l)?;
+    if let Some(p) = panneaux::host() {
+        let t = Instant::now();
+        let r = crate::win::barre::attach(p, &l, "0,0");
+        info(&format!("y entrer pendant qu'il dort : {r:?} en {:?}", t.elapsed()));
+    }
+
+    // GlassDesk attend son réveil.
+    let shared = settings(Look::Island, true);
+    shared.config.lock().toasts = true;
+    let desk = Desk::start(shared.clone());
+    pause(9000);
+    let t = until(30, asleep);
+    info(&format!("GlassDesk ouvert, il dort toujours : {t:?}, habillé {}", dressed()));
+    closely("130-reveil-panneau", || keys("win+n"));
+    check(dressed(), "réveillé par le panneau, il est habillé");
+    close_panel();
+
+    // Fermé d'un coup : Windows le relance pour la prochaine notification.
+    kill(&["ShellExperienceHost.exe"]);
+    pause(2500);
+    info(&format!("arrêté : {:?}", panneaux::host()));
+    closely("131-relance-notification", || drop(toast("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "")));
+    if !dressed() {
+        closely("132-relance-notification", || drop(toast("Lucas", "Regarde ce que j'ai trouvé pour ce soir !", "")));
+    }
+    check(dressed(), "relancé par une notification, il est habillé");
+    until(12, || windows().is_empty());
+    kill(&["ShellExperienceHost.exe"]);
+    pause(2500);
+    closely("133-relance-panneau", || keys("win+n"));
+    check(dressed(), "relancé par le panneau, il est habillé");
+    close_panel();
+    // La fois d'après, il est déjà habillé.
+    let t = until(50, asleep);
+    info(&format!("rendormi en {t:?}"));
+    closely("134-deja-habille", || drop(toast("Emma", "J'arrive dans dix minutes.", "")));
+    until(12, || windows().is_empty());
+    desk.close();
     Ok(())
 }
 

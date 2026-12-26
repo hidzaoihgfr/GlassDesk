@@ -2,7 +2,7 @@
 //! barre, Windows annonce chaque morceau : quelques fonds deviennent du verre, et tout le reste, ce qui est écrit compris, n'est ni
 //! lu ni touché. Éteint, ou si GlassDesk s'arrête, chaque morceau redevient comme Windows l'avait fait.
 use crate::liens::*;
-use crate::verre::{blur, Glass};
+use crate::verre::{deep_blur, rim, Glass};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -29,13 +29,19 @@ const LEAVE: u32 = WM_APP + 3;
 #[cfg(feature = "essai")]
 const DUMP: u32 = WM_APP + 30;
 
+/// Une erreur chez nous ne doit jamais emporter ce programme de Windows : au pire, il manque un peu de verre.
+fn safely(what: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(what));
+}
+
 static ON: AtomicBool = AtomicBool::new(false);
 /// Le GlassDesk surveillé.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 
-/// L'arrondi du verre, et celui des notifications rangées dessus.
+/// L'arrondi du verre, celui des notifications rangées dessus, et celui des boutons.
 const ROUND: f64 = 14.0;
 const TILE: f64 = 10.0;
+const BUTTON: f64 = 8.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -45,6 +51,8 @@ enum Kind {
     Tile,
     /// Un fond opaque, posé par-dessus : il s'efface.
     Clear,
+    /// Un bouton : ses coins et son liseré, comme le reste. Ses couleurs quand on le survole restent celles de Windows.
+    Button,
     /// Ce qui entoure une notification qui arrive, ses textes compris : toujours sombre, même si Windows est en clair.
     Dark,
 }
@@ -58,6 +66,8 @@ fn kind(name: &BSTR) -> Option<Kind> {
         Some(Kind::Tile)
     } else if any(&["RevealGrid", "RevealGrid2"]) {
         Some(Kind::Dark)
+    } else if any(&["VerbButton", "ClearAll", "DoNotDisturbButton", "SeeMoreLessButton", "ExpandCollapseButton", "DecreaseTimeButton", "IncreaseTimeButton", "StartButton", "StopButton"]) {
+        Some(Kind::Button)
     } else if any(&["CalendarHeaderMinimizedOverlay", "CalendarControlScrollViewer", "FocusGrid"]) {
         Some(Kind::Clear)
     } else {
@@ -67,14 +77,63 @@ fn kind(name: &BSTR) -> Option<Kind> {
 
 /// Un morceau, avec ce qu'il faudra rendre à Windows.
 struct Piece {
+    key: u64,
     kind: Kind,
     what: DependencyObject,
     /// Chaque chose changée, et ce que c'était. `None` : Windows n'avait rien mis lui-même.
     was: RefCell<Vec<(DependencyProperty, Option<IInspectable>)>>,
     pane: RefCell<Option<Pane>>,
+    /// Le fond posé par GlassDesk, et de quoi savoir si Windows remet le sien.
+    ink: RefCell<Option<Brush>>,
+    spy: Cell<Option<i64>>,
     on: Cell<bool>,
 }
 impl Piece {
+    /// Où cet élément range son fond.
+    fn ground(&self) -> Result<DependencyProperty> {
+        if self.what.cast::<Border>().is_ok() {
+            Border::BackgroundProperty()
+        } else if self.what.cast::<Panel>().is_ok() {
+            Panel::BackgroundProperty()
+        } else {
+            Control::BackgroundProperty()
+        }
+    }
+    /// Pose ce fond, et guette : Windows remet parfois le sien, au moment de montrer une notification.
+    fn paint(&self, ink: Brush) -> Result<()> {
+        let p = self.ground()?;
+        self.keep(p.clone())?;
+        if let Ok(mut i) = self.ink.try_borrow_mut() {
+            *i = Some(ink.clone());
+        }
+        self.what.SetValue(&p, &ink)?;
+        let key = self.key;
+        let back = DependencyPropertyChangedCallback::new(move |_, _| {
+            safely(|| {
+                let p = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&key).cloned()));
+                if let Some(p) = p {
+                    let _ = p.repaint();
+                }
+            });
+            Ok(())
+        });
+        self.spy.set(Some(self.what.RegisterPropertyChangedCallback(&p, &back)?));
+        Ok(())
+    }
+    /// Windows vient de changer ce fond : c'est celui-là qu'il faudra lui rendre, et le nôtre revient aussitôt.
+    fn repaint(&self) -> Result<()> {
+        let Some(ink) = self.ink.try_borrow().ok().and_then(|i| i.clone()).filter(|_| self.on.get()) else { return Ok(()) };
+        let p = self.ground()?;
+        let now = self.what.ReadLocalValue(&p)?;
+        if now.cast::<Brush>().is_ok_and(|b| b == ink) {
+            return Ok(());
+        }
+        let now = (now != DependencyProperty::UnsetValue()?).then_some(now);
+        if let Ok(mut w) = self.was.try_borrow_mut() {
+            w.iter_mut().filter(|(q, _)| *q == p).for_each(|(_, old)| *old = now.clone());
+        }
+        self.what.SetValue(&p, &ink)
+    }
     /// Retient ce qu'il y avait là, la première fois.
     fn keep(&self, p: DependencyProperty) -> Result<()> {
         let old = self.what.ReadLocalValue(&p)?;
@@ -98,34 +157,36 @@ impl Piece {
         if self.kind == Kind::Dark {
             return Ok(());
         }
-        let round = |r: f64| CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r };
-        let ink = match self.kind {
-            Kind::Glass => blur(0.18, 200)?,
-            Kind::Tile => white(0.07)?.cast()?,
-            _ => white(0.0)?.cast()?,
+        if self.kind != Kind::Button {
+            self.paint(match self.kind {
+                Kind::Glass => deep_blur()?,
+                Kind::Tile => white(0.075)?.cast()?,
+                _ => white(0.0)?.cast()?,
+            })?;
+        }
+        let (r, edge) = match self.kind {
+            Kind::Glass => (ROUND, white(0.0)?.cast()?),
+            Kind::Tile => (TILE, rim(0.55)?),
+            Kind::Button => (BUTTON, rim(0.60)?),
+            _ => return Ok(()),
         };
-        let r = round(if self.kind == Kind::Glass { ROUND } else { TILE });
+        let (corner, line) = if self.what.cast::<Border>().is_ok() {
+            (Border::CornerRadiusProperty()?, Border::BorderBrushProperty()?)
+        } else if self.what.cast::<Grid>().is_ok() {
+            (Grid::CornerRadiusProperty()?, Grid::BorderBrushProperty()?)
+        } else {
+            (Control::CornerRadiusProperty()?, Control::BorderBrushProperty()?)
+        };
+        self.keep(corner)?;
+        self.keep(line.clone())?;
+        self.what.SetValue(&line, &edge)?;
+        let r = CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r };
         if let Ok(b) = self.what.cast::<Border>() {
-            self.keep(Border::BackgroundProperty()?)?;
-            b.SetBackground(&ink)?;
-            if self.kind != Kind::Clear {
-                self.keep(Border::CornerRadiusProperty()?)?;
-                self.keep(Border::BorderBrushProperty()?)?;
-                b.SetCornerRadius(r)?;
-                b.SetBorderBrush(&white(if self.kind == Kind::Tile { 0.10 } else { 0.0 })?)?;
-            }
+            b.SetCornerRadius(r)?;
         } else if let Ok(g) = self.what.cast::<Grid>() {
-            self.keep(Panel::BackgroundProperty()?)?;
-            g.cast::<Panel>()?.SetBackground(&ink)?;
-            if self.kind != Kind::Clear {
-                self.keep(Grid::CornerRadiusProperty()?)?;
-                self.keep(Grid::BorderBrushProperty()?)?;
-                g.SetCornerRadius(r)?;
-                g.SetBorderBrush(&white(if self.kind == Kind::Tile { 0.10 } else { 0.0 })?)?;
-            }
-        } else if let Ok(c) = self.what.cast::<Control>() {
-            self.keep(Control::BackgroundProperty()?)?;
-            c.SetBackground(&ink)?;
+            g.SetCornerRadius(r)?;
+        } else {
+            self.what.cast::<Control>()?.SetCornerRadius(r)?;
         }
         if self.kind == Kind::Glass {
             let new = Pane::new(&self.what)?;
@@ -139,6 +200,10 @@ impl Piece {
         if !self.on.replace(false) {
             return;
         }
+        if let (Some(s), Ok(p)) = (self.spy.take(), self.ground()) {
+            let _ = self.what.UnregisterPropertyChangedCallback(&p, s);
+        }
+        let _ink = self.ink.try_borrow_mut().ok().and_then(|mut i| i.take());
         let pane = self.pane.try_borrow_mut().ok().and_then(|mut p| p.take());
         if let Some(p) = pane {
             p.end();
@@ -169,7 +234,7 @@ struct Pane {
     room: Option<Panel>,
     /// Là où la souris l'éclaire.
     over: UIElement,
-    hooks: [i64; 2],
+    hooks: [i64; 3],
 }
 impl Pane {
     fn new(on: &DependencyObject) -> Result<Pane> {
@@ -192,22 +257,31 @@ impl Pane {
             // Le fond d'une notification : ses textes sont à côté de lui, dans le même parent.
             None => (on.cast()?, VisualTreeHelper::GetParent(on)?.cast()?),
         };
-        let glass = Glass::new(&ElementCompositionPreview::GetElementVisual(&host)?.Compositor()?, ROUND as f32)?;
+        let glass = Glass::new(&ElementCompositionPreview::GetElementVisual(&host)?.Compositor()?, ROUND as f32, 1.35)?;
         ElementCompositionPreview::SetElementChildVisual(&host, &glass.root)?;
-        glass.follow(&host, &over)?;
-        let light = |lit: bool| {
-            let halo = glass.halo();
-            PointerEventHandler::new(move |_, _| {
-                let _ = crate::verre::light_up(&halo, lit);
+        glass.follow(&host)?;
+        // `lit` : la lumière s'allume, s'éteint, ou suit seulement la souris.
+        let mouse = |lit: Option<bool>| {
+            let (halo, aim) = (glass.halo(), glass.aim());
+            PointerEventHandler::new(move |on, e| {
+                if let (Some(Ok(on)), Some(e)) = (on.as_ref().map(|o| o.cast::<UIElement>()), e.as_ref()) {
+                    if let Ok(p) = e.GetCurrentPoint(&on).and_then(|p| p.Position()) {
+                        aim(p);
+                    }
+                }
+                if let Some(lit) = lit {
+                    let _ = crate::verre::light_up(&halo, lit);
+                }
                 Ok(())
             })
         };
-        let hooks = [over.PointerEntered(&light(true))?, over.PointerExited(&light(false))?];
+        let hooks = [over.PointerEntered(&mouse(Some(true)))?, over.PointerExited(&mouse(Some(false)))?, over.PointerMoved(&mouse(None))?];
         Ok(Pane { _glass: glass, host, room, over, hooks })
     }
     fn end(&self) {
         let _ = self.over.RemovePointerEntered(self.hooks[0]);
         let _ = self.over.RemovePointerExited(self.hooks[1]);
+        let _ = self.over.RemovePointerMoved(self.hooks[2]);
         let _ = ElementCompositionPreview::SetElementChildVisual(&self.host, None);
         if let Some(all) = self.room.as_ref().and_then(|p| p.Children().ok()) {
             let mut at = 0;
@@ -240,15 +314,20 @@ impl Watcher_Impl {
     fn seen(&self, _link: &ParentChildRelation, e: &VisualElement, gone: bool) {
         #[cfg(feature = "essai")]
         crate::note(_link, e, gone);
+        // Dès le premier morceau, quel qu'il soit : GlassDesk sait ainsi que cette bibliothèque est entrée.
+        window();
         let Some(kind) = kind(&e.Name) else { return };
         if gone {
             // Lâché hors de l'emprunt : cela peut rappeler cette bibliothèque.
             let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&e.Handle)));
             return;
         }
-        window();
+        // Windows annonce parfois deux fois le même morceau, ou le déplace.
+        if let Some(p) = HERE.with(|h| h.try_borrow().ok().and_then(|h| h.pieces.get(&e.Handle).cloned())) {
+            return p.set(ON.load(Relaxed));
+        }
         let Ok(what) = self.find(e) else { return };
-        let p = Rc::new(Piece { kind, what, was: RefCell::default(), pane: RefCell::default(), on: Cell::new(false) });
+        let p = Rc::new(Piece { key: e.Handle, kind, what, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), spy: Cell::new(None), on: Cell::new(false) });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
         p.set(ON.load(Relaxed));
     }
@@ -256,7 +335,7 @@ impl Watcher_Impl {
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, link: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
         if !crate::LEFT.load(Relaxed) {
-            self.seen(link, e, how == Remove);
+            safely(|| self.seen(link, e, how == Remove));
         }
         Ok(())
     }
@@ -287,6 +366,7 @@ fn tell_all(msg: u32, w: usize, l: isize) {
 fn watch(owner: isize) {
     unsafe extern "system" fn gone(at: *mut c_void, _: bool) {
         tell_all(GONE, 0, at as isize);
+        let _ = CloseHandle(HANDLE(at));
     }
     if owner == 0 || OWNER.swap(owner, Relaxed) == owner {
         return;
@@ -320,6 +400,14 @@ fn apply() {
 }
 
 unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let known = [SET, GONE, LEAVE].contains(&msg) || cfg!(feature = "essai") && msg == WM_APP + 30;
+    if !known {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    safely(|| hear(hwnd, msg, wp, lp));
+    LRESULT(1)
+}
+fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     match msg {
         SET => {
             ON.store(wp.0 != 0, Relaxed);
@@ -336,14 +424,14 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             ON.store(false, Relaxed);
             apply();
             crate::LEFT.store(true, Relaxed);
+            crate::unlink();
             let _old = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut *h)).ok());
-            let _ = DestroyWindow(hwnd);
+            let _ = unsafe { DestroyWindow(hwnd) };
         }
         #[cfg(feature = "essai")]
         DUMP => dump(),
-        _ => return DefWindowProcW(hwnd, msg, wp, lp),
+        _ => {}
     }
-    LRESULT(1)
 }
 
 // ---------------- Essais : de quoi ces panneaux sont faits ----------------

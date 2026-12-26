@@ -18,6 +18,28 @@ pub fn blur(tint: f64, plain: u8) -> Result<Brush> {
     b.cast()
 }
 
+/// Le même flou pour tout un panneau : les couleurs de derrière passent, assombries juste ce qu'il faut pour bien lire.
+pub fn deep_blur() -> Result<Brush> {
+    let b = blur(0.34, 236)?;
+    // Sans cela, Windows y ajoute de lui-même un gris presque opaque.
+    b.cast::<DependencyObject>()?.SetValue(&AcrylicBrush::TintLuminosityOpacityProperty()?, &PropertyValue::CreateDouble(0.0)?)?;
+    Ok(b)
+}
+/// Un liseré qui prend la lumière en haut à gauche, et la rend un peu en bas à droite. `force` : de 0 à 1.
+pub fn rim(force: f32) -> Result<Brush> {
+    let b = LinearGradientBrush::new()?;
+    b.SetStartPoint(Point { X: 0.0, Y: 0.0 })?;
+    b.SetEndPoint(Point { X: 0.35, Y: 1.0 })?;
+    let g: GradientBrush = b.cast()?;
+    for (at, a) in [(0.0, 0.46), (0.5, 0.10), (1.0, 0.24)] {
+        let s = GradientStop::new()?;
+        s.SetOffset(at)?;
+        s.SetColor(color(a * force, 255))?;
+        g.GradientStops()?.Append(&s)?;
+    }
+    b.cast()
+}
+
 /// Le dessin du verre, sous les icônes, par le compositeur de Windows.
 pub struct Glass {
     pub root: ContainerVisual,
@@ -40,8 +62,8 @@ fn vec2(x: f32, y: f32) -> Vector2 {
 }
 
 impl Glass {
-    /// `corner` : l'arrondi de ses coins.
-    pub fn new(c: &Compositor, corner: f32) -> Result<Glass> {
+    /// `corner` : l'arrondi de ses coins. `shine` : la force de son liseré, 1 pour la barre.
+    pub fn new(c: &Compositor, corner: f32, shine: f32) -> Result<Glass> {
         let (full, line) = (c.CreateRoundedRectangleGeometry()?, c.CreateRoundedRectangleGeometry()?);
         full.SetCornerRadius(vec2(corner, corner))?;
         line.SetCornerRadius(vec2(corner - 0.5, corner - 0.5))?;
@@ -83,7 +105,7 @@ impl Glass {
         let (tint, stops) = slope(&[(0.0, color(0.34, 12)), (1.0, color(0.46, 6))])?;
         fill(&body, &tint.cast()?)?;
         fill(&body, &slope(&[(0.0, color(0.17, 255)), (0.55, color(0.055, 255)), (1.0, color(0.075, 255))])?.0.cast()?)?;
-        stroke(&body, &slope(&[(0.0, color(0.46, 255)), (0.45, color(0.10, 255)), (1.0, color(0.24, 255))])?.0.cast()?, 1.0)?;
+        stroke(&body, &slope(&[(0.0, color(0.46 * shine, 255)), (0.45, color(0.10 * shine, 255)), (1.0, color(0.24 * shine, 255))])?.0.cast()?, 1.0)?;
         // Le halo et le liseré éclairé, là où passe la souris.
         let light = round(130.0, 80.0, &[(0.0, color(0.36, 255)), (0.42, color(0.12, 255)), (1.0, color(0.0, 255))])?;
         let edge = round(110.0, 90.0, &[(0.0, color(0.95, 255)), (0.35, color(0.45, 255)), (1.0, color(0.0, 255))])?;
@@ -117,27 +139,29 @@ impl Glass {
         self.halo.SetOpacity(glow)
     }
 
-    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Sa lumière suit la souris au-dessus de `over`. Tout
-    /// se passe dans le compositeur : il n'y a rien à faire à chaque image.
-    pub fn follow(&self, on: &UIElement, over: &UIElement) -> Result<()> {
+    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Tout se passe dans le compositeur : il n'y a rien à
+    /// faire à chaque image.
+    pub fn follow(&self, on: &UIElement) -> Result<()> {
         let c = self.root.Compositor()?;
         let host: CompositionObject = ElementCompositionPreview::GetElementVisual(on)?.cast()?;
-        let mouse: CompositionObject = ElementCompositionPreview::GetPointerPositionPropertySet(over)?.cast()?;
         let tie = |what: CompositionObject, name: &str, how: &str| -> Result<()> {
             let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(how))?;
             let a: CompositionAnimation = e.cast()?;
             a.SetReferenceParameter(&HSTRING::from("host"), &host)?;
-            a.SetReferenceParameter(&HSTRING::from("mouse"), &mouse)?;
             what.StartAnimation(&HSTRING::from(name), &a)
         };
         for v in [self.root.cast()?, self.body.cast()?, self.halo.cast()?, self.full.cast()?] {
             tie(v, "Size", "host.Size")?;
         }
-        tie(self.line.cast()?, "Size", "host.Size - Vector2(1, 1)")?;
-        for b in [&self.light, &self.edge] {
-            tie(b.cast()?, "EllipseCenter", "Vector2(mouse.Position.X, mouse.Position.Y)")?;
+        tie(self.line.cast()?, "Size", "host.Size - Vector2(1, 1)")
+    }
+    /// De quoi amener la lumière sous la souris.
+    pub fn aim(&self) -> impl Fn(Point) + 'static {
+        let (light, edge) = (self.light.clone(), self.edge.clone());
+        move |p| {
+            let _ = light.SetEllipseCenter(vec2(p.X, p.Y));
+            let _ = edge.SetEllipseCenter(vec2(p.X, p.Y));
         }
-        Ok(())
     }
     /// La lumière de la souris, à allumer ou à éteindre.
     pub fn halo(&self) -> ShapeVisual {

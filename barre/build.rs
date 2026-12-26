@@ -37,6 +37,12 @@ Windows.Win32.UI.WindowsAndMessaging.KillTimer
 Windows.UI.Color
 Windows.UI.Xaml.DependencyObject
 Windows.UI.Xaml.DependencyProperty
+Windows.UI.Xaml.DependencyPropertyChangedCallback
+Windows.Foundation.PropertyValue
+Windows.UI.Xaml.Media.GradientBrush
+Windows.UI.Xaml.Media.GradientStop
+Windows.UI.Xaml.Media.GradientStopCollection
+Windows.UI.Xaml.Media.LinearGradientBrush
 Windows.UI.Xaml.UIElement
 Windows.UI.Xaml.FrameworkElement
 Windows.UI.Xaml.Media.XamlCompositionBrushBase

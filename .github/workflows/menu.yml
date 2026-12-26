@@ -15,10 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-verre, os: windows-11-arm, partie: verre, bavarde: oui }
-          - { nom: arm-flou, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
-          - { nom: x64-verre, os: windows-latest, partie: verre, bavarde: oui }
-          - { nom: x64-flou, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
+          - { nom: arm-verre, os: windows-11-arm, partie: verre, bavarde: oui, effets: oui }
+          - { nom: arm-eveil, os: windows-11-arm, partie: eveil, effets: oui }
+          - { nom: x64-verre, os: windows-latest, partie: verre, bavarde: oui, effets: oui }
+          - { nom: x64-eveil, os: windows-latest, partie: eveil, effets: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

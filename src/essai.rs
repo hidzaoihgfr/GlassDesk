@@ -599,10 +599,22 @@ fn desk() -> Result<()> {
     let t = until(15, || desk.overall() == Status::Playing);
     check(t.is_some(), &format!("fond montré en {t:?} : {:?}", desk.overall()));
     pause(5000);
-    let i = photo("2-route-transparente");
-    let (bar, above) = bar_and_above(&i);
-    check(apart(bar, above) < 30.0, &format!("on voit le fond à travers la barre : barre {bar:.0?}, au-dessus {above:.0?}"));
+    // Une machine toute neuve ouvre parfois elle-même le menu de Windows.
+    menu::tidy();
+    // Comme juste au-dessus, et plus du tout comme celle de Windows. La route bouge, et ses phares passent parfois pile à cet
+    // endroit : une des photos suffit.
     let (was, _) = bar_and_above(&before);
+    let through = |(bar, above): ([f32; 3], [f32; 3])| apart(bar, above) < 30.0 && apart(bar, was) > 8.0;
+    let mut i = photo("2-route-transparente");
+    for _ in 0..6 {
+        if through(bar_and_above(&i)) {
+            break;
+        }
+        pause(400);
+        i = photo("2-route-transparente");
+    }
+    let (bar, above) = bar_and_above(&i);
+    check(through((bar, above)), &format!("on voit le fond à travers la barre : barre {bar:.0?}, au-dessus {above:.0?}"));
     println!("        la barre de Windows était {was:.0?}");
 
     {

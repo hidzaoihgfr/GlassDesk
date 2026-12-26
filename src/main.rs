@@ -3,6 +3,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod app;
+mod bascule;
 mod chiffres;
 mod config;
 #[cfg(all(windows, feature = "essai"))]
@@ -12,6 +13,7 @@ mod journal;
 mod maj;
 mod menu;
 mod morceau;
+mod polices;
 mod systeme;
 mod ui;
 mod verre;
@@ -38,7 +40,11 @@ fn main() {
     if let Some(code) = task(&args) {
         std::process::exit(code);
     }
-    // Le menu seul, sur la machine de développement.
+    // Alt + Tab ou le menu seuls, sur la machine de développement.
+    #[cfg(not(windows))]
+    if let Ok(what) = std::env::var("GLASSDESK_BASCULE") {
+        return bascule::apercu::run(&what);
+    }
     #[cfg(not(windows))]
     if let Ok(what) = std::env::var("GLASSDESK_MENU") {
         return menu::apercu::run(&what);

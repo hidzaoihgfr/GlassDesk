@@ -173,8 +173,12 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 TITLE => w.picture_until = Some(Instant::now() + Duration::from_secs(8)),
                 LIST => {
                     w.followed.clear();
-                    // Une liste toute neuve peut s'annoncer elle-même : inutile de la vérifier aussitôt.
-                    if w.manager.as_ref().is_none_or(|m| m.3.elapsed() > DOUBT) {
+                    // Une liste toute neuve peut s'annoncer elle-même : elle n'est vérifiée qu'une fois, et seulement s'il s'y trouve
+                    // un lecteur. Il vient peut-être d'arriver, juste à ce moment-là.
+                    let fresh = w.manager.as_ref().is_some_and(|m| m.3.elapsed() <= DOUBT);
+                    let lonely = || w.manager.as_ref().is_none_or(|m| m.0.GetSessions().and_then(|s| s.Size()).unwrap_or(0) == 0);
+                    if !fresh || !w.twice && !lonely() {
+                        w.twice = fresh;
                         w.doubt = Some(Instant::now() + DOUBT);
                         SetTimer(Some(h), AGAIN, DOUBT.as_millis() as u32 + 50, None);
                     }
@@ -247,6 +251,8 @@ struct Worker {
     manager: Option<(Manager, i64, i64, Instant)>,
     /// À vérifier à partir de ce moment, si rien ne joue.
     doubt: Option<Instant>,
+    /// La vérification prévue est déjà celle d'une liste toute neuve : la prochaine attendra.
+    twice: bool,
     followed: Vec<Followed>,
     /// Le menu Démarrer montre aussi la musique, et ce qu'il en sait déjà.
     menu: bool,
@@ -266,7 +272,7 @@ struct Worker {
 
 impl Worker {
     fn new(me: isize, shared: Arc<Shared>) -> Worker {
-        Worker { me, shared, soon: None, often: false, manager: None, doubt: None, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
+        Worker { me, shared, soon: None, often: false, manager: None, doubt: None, twice: false, followed: vec![], menu: false, doors: vec![], told: None, picture: None, shown: None, picture_until: None, heard: None, wheel: 0, gain: None }
     }
 
     /// Ce que Windows dit des lecteurs se périme parfois. S'il relance le service qui tient leur liste, l'ancienne reste telle quelle :

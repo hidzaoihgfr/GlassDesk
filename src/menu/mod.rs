@@ -135,7 +135,7 @@ impl Slide {
     }
 }
 /// Rejoint une valeur en ralentissant.
-fn ease(ctx: &Context, a: &mut f32, to: f32, speed: f32) {
+pub fn ease(ctx: &Context, a: &mut f32, to: f32, speed: f32) {
     if (to - *a).abs() < 0.3 {
         *a = to;
     } else {
@@ -194,7 +194,7 @@ pub fn font(size: f32, bold: bool) -> FontId {
     FontId::new(size, if bold { FontFamily::Name("gras".into()) } else { FontFamily::Proportional })
 }
 /// Un texte sur une ligne, coupé s'il est trop long.
-fn line(ui: &Ui, t: &str, size: f32, bold: bool, ink: Color32, most: f32) -> Arc<Galley> {
+pub fn line(ui: &Ui, t: &str, size: f32, bold: bool, ink: Color32, most: f32) -> Arc<Galley> {
     let mut j = LayoutJob::simple_singleline(t.into(), font(size, bold), ink);
     j.wrap = TextWrapping { max_width: most, max_rows: 1, break_anywhere: true, ..Default::default() };
     ui.painter().layout_job(j)
@@ -215,6 +215,21 @@ fn tile(ui: &Ui, r: Rect, round: f32, k: f32) {
         ui.painter().rect_filled(r, round, white(0.105 * k));
         ui.painter().add(verre::rim(r, round, 1.15 * k));
     }
+}
+
+/// La plaque de verre : ce qu'il y a derrière, assombri, puis la lumière.
+pub fn plate(p: &egui::Painter, back: Option<&TextureHandle>, window: Rect, r: Rect, round: f32, dark: f32) {
+    p.add(verre::shadow(r, round, window, 0.50));
+    match back {
+        Some(t) => {
+            let uv = Rect::from_min_max(((r.min - window.min) / window.size()).to_pos2(), ((r.max - window.min) / window.size()).to_pos2());
+            let k = (255.0 * dark) as u8;
+            p.add(egui::epaint::RectShape::filled(r, round, Color32::from_rgb(k, k, k.saturating_add(2))).with_texture(t.id(), uv));
+            p.rect_filled(r, round, Color32::from_rgba_unmultiplied(24, 24, 28, 100));
+        }
+        None => drop(p.rect_filled(r, round, Color32::from_rgb(30, 31, 35))),
+    }
+    p.extend(verre::sheet(r, round));
 }
 
 /// Un des boutons d'arrêt. Sans `power` : l'écran de veille.
@@ -257,20 +272,8 @@ impl Menu {
         format!("recherche={} toutes={} ville={} question={:?} choix={} liste={:.0} déplace={}", self.query, self.all, self.town, self.asking, self.context.is_some(), self.list.at.max(self.pins.at), self.drag.is_some())
     }
 
-    /// La plaque de verre : ce qu'il y a derrière, assombri, puis la lumière.
     fn plate(&self, ui: &Ui, window: Rect, r: Rect, round: f32, dark: f32) {
-        let p = ui.painter();
-        p.add(verre::shadow(r, round, window, 0.50));
-        match &self.back {
-            Some(t) => {
-                let uv = Rect::from_min_max(((r.min - window.min) / window.size()).to_pos2(), ((r.max - window.min) / window.size()).to_pos2());
-                let k = (255.0 * dark) as u8;
-                p.add(egui::epaint::RectShape::filled(r, round, Color32::from_rgb(k, k, k.saturating_add(2))).with_texture(t.id(), uv));
-                p.rect_filled(r, round, Color32::from_rgba_unmultiplied(24, 24, 28, 100));
-            }
-            None => drop(p.rect_filled(r, round, Color32::from_rgb(30, 31, 35))),
-        }
-        p.extend(verre::sheet(r, round));
+        plate(ui.painter(), self.back.as_ref(), window, r, round, dark);
     }
 
     fn icon(&mut self, ctx: &Context, a: &App) -> Option<TextureHandle> {

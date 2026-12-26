@@ -18,7 +18,7 @@ const BACK: Color32 = Color32::from_rgb(8, 9, 11);
 /// Texte sur le verre blanc.
 const INK: Color32 = Color32::from_rgb(10, 11, 14);
 const LINE: Color32 = Color32::from_rgb(44, 45, 50);
-const TEXT: Color32 = Color32::from_rgb(244, 245, 247);
+pub const TEXT: Color32 = Color32::from_rgb(244, 245, 247);
 const SOFT: Color32 = Color32::from_rgb(160, 162, 168);
 const WARN: Color32 = Color32::from_rgb(255, 210, 122);
 
@@ -143,17 +143,7 @@ fn icon() -> egui::IconData {
 
 /// Les polices et les couleurs de toutes les fenêtres.
 pub fn style(ctx: &egui::Context) {
-    // Police de Windows, si elle est là.
-    let mut fonts = egui::FontDefinitions::default();
-    for (name, file, family) in [("segoe", "segoeui.ttf", FontFamily::Proportional), ("segoe-gras", "seguisb.ttf", FontFamily::Name("gras".into()))] {
-        let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-        let list = fonts.families.entry(family).or_insert(base);
-        if let Ok(b) = std::fs::read(format!("C:\\Windows\\Fonts\\{file}")) {
-            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(b)));
-            list.insert(0, name.into());
-        }
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(crate::polices::all());
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
@@ -886,9 +876,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut over) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut over) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -942,13 +932,14 @@ impl<'a> App<'a> {
                 }
                 let ui = &mut c[island as usize];
                 changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
-                if menu {
+                changed |= switch(ui, &mut tab, "Alt + Tab en verre", "Éteint, celui de Windows revient");
+                if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
             });
             if changed {
                 let mut c = self.shared.config.lock();
-                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.over) = (look, veil, side, grow, music, menu, over);
+                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over) = (look, veil, side, grow, music, menu, tab, over);
                 c.save();
                 drop(c);
                 self.desk.dress();
@@ -1004,17 +995,22 @@ impl<'a> App<'a> {
     /// Après une mise à jour : ce qui a changé.
     fn fresh(&mut self, ui: &mut Ui) -> bool {
         let v = env!("CARGO_PKG_VERSION");
-        if self.shared.config.lock().news == v {
-            return false;
-        }
-        let all = crate::maj::news(v);
+        let all = crate::maj::news(&self.shared.config.lock().news, v);
         if all.is_empty() {
             return false;
         }
-        ui.label(bold(format!("Nouveautés de la {v}"), 16.0));
-        for l in all {
-            ui.label(soft(format!("•  {l}")));
-        }
+        // Le bouton reste toujours en vue.
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 52.0).max(60.0)).show(ui, |ui| {
+            for (i, (v, lines)) in all.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.label(bold(format!("Nouveautés de la {v}"), 16.0));
+                for l in lines {
+                    ui.label(soft(format!("•  {l}")));
+                }
+            }
+        });
         ui.add_space(4.0);
         if primary(ui, "Compris", true) {
             let mut c = self.shared.config.lock();

@@ -1,4 +1,5 @@
 //! Essais sur un vrai Windows, avec sa vraie barre des tâches et son vrai bureau. Jamais dans une version donnée à quelqu'un.
+mod bascule;
 mod menu;
 mod musique;
 mod repos;
@@ -307,6 +308,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-ecrans" => screens(),
         "--essai-menu" => menu::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-repos" => repos::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-alttab" => bascule::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-usure" => menu::wear(),
         "--essai-departs" => menu::starts(),
         "--essai-lecteur" => menu::player(std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0), &std::env::args().nth(3).unwrap_or_default()),
@@ -503,6 +505,7 @@ fn screens() -> Result<()> {
     }
     menu::follows(&all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
     repos::two();
+    bascule::two(&shared, &desk, &all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
 
     // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
     shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));
@@ -596,10 +599,24 @@ fn desk() -> Result<()> {
     let t = until(15, || desk.overall() == Status::Playing);
     check(t.is_some(), &format!("fond montré en {t:?} : {:?}", desk.overall()));
     pause(5000);
-    let i = photo("2-route-transparente");
-    let (bar, above) = bar_and_above(&i);
-    check(apart(bar, above) < 30.0, &format!("on voit le fond à travers la barre : barre {bar:.0?}, au-dessus {above:.0?}"));
+    // Une machine toute neuve ouvre parfois elle-même le menu de Windows.
+    menu::tidy();
+    // Comme juste au-dessus, et plus du tout comme celle de Windows. La route bouge, et ses phares passent parfois pile à cet
+    // endroit : une des photos suffit.
     let (was, _) = bar_and_above(&before);
+    let through = |(bar, above): ([f32; 3], [f32; 3])| apart(bar, above) < 30.0 && apart(bar, was) > 8.0;
+    let mut i = photo("2-route-transparente");
+    for _ in 0..8 {
+        let (bar, above) = bar_and_above(&i);
+        println!("        barre {bar:.0?}, au-dessus {above:.0?}");
+        if through((bar, above)) {
+            break;
+        }
+        pause(500);
+        i = photo("2-route-transparente");
+    }
+    let (bar, above) = bar_and_above(&i);
+    check(through((bar, above)), &format!("on voit le fond à travers la barre : barre {bar:.0?}, au-dessus {above:.0?}"));
     println!("        la barre de Windows était {was:.0?}");
 
     {
@@ -617,6 +634,9 @@ fn desk() -> Result<()> {
     pause(1500);
     photo("10-ilot");
     let apps: Vec<_> = ["charmap.exe", "notepad.exe", "mspaint.exe"].iter().filter_map(|a| std::process::Command::new(a).spawn().ok()).collect();
+    // La première fois, le Bloc-notes met parfois plus de dix secondes à s'ouvrir : la barre bougerait au milieu des photos.
+    let t = until(30, || menu::shown().iter().any(|w| w.to_lowercase().starts_with("notepad.exe")));
+    println!("        le Bloc-notes est là en {t:?}");
     pause(4500);
     mouse((-90, -22), (30, -22));
     pause(700);

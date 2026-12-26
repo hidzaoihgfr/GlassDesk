@@ -31,9 +31,9 @@ use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result,
 const ID: GUID = GUID::from_u128(0x6d3f1a52_9c0e_4b7e_a1d4_5b0c7e2f8a31);
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskBarre7");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskBarre8");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskBarre9");
 /// Nouveau réglage : l'aspect (premier octet), le voile (deuxième) et les options (troisième), puis le numéro du programme GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Un GlassDesk vient de se fermer.
@@ -44,10 +44,11 @@ const LEAVE: u32 = WM_APP + 3;
 const VOLUME: u32 = WM_APP + 4;
 /// Amener une fenêtre devant : celle du lecteur, après un clic sur la pochette.
 const FRONT: u32 = WM_APP + 6;
-/// Les minuteries : morceaux en attente, avancée de la musique, et volume à effacer.
+/// Les minuteries : morceaux en attente, avancée de la musique, volume à effacer, et bouton Démarrer à retrouver.
 const WAIT: usize = 1;
 const BEAT: usize = 2;
 const HUSH: usize = 3;
+const SEEK: usize = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 struct State {
@@ -218,7 +219,7 @@ impl Piece {
             }
             old.iter().for_each(|d| d.end());
         }
-        with_door(self.key, |d| d.measure());
+        with_door(self.key, |d| d.measure(false));
     }
 
     /// Fait apparaître l'îlot, ou le retire.
@@ -264,10 +265,24 @@ pub(crate) fn with_door(key: u64, f: impl FnOnce(&Door)) {
     }
 }
 
-/// Tous les îlots de ce fil, un par écran.
+/// Regarde de nouveau où est le bouton Démarrer, dans ce temps-là. `again` : une fois de plus, de moins en moins souvent, et pas
+/// sans fin. Renvoie combien de fois de suite.
+pub(crate) fn seek(ms: u32, again: bool) -> u32 {
+    thread_local!(static TRIES: Cell<u32> = const { Cell::new(0) });
+    let n = if again { TRIES.get() + 1 } else { 0 };
+    TRIES.set(n);
+    if n < 12 {
+        let _ = unsafe { SetTimer(Some(window()), SEEK, ms + 60 * n, None) };
+    }
+    n
+}
+
+/// Les barres de ce fil, une par écran.
+fn bars() -> Vec<u64> {
+    HERE.with(|h| h.try_borrow().map(|h| h.pieces.iter().filter(|(_, p)| p.kind == Kind::Fill).map(|(k, _)| *k).collect()).unwrap_or_default())
+}
 fn each_island(f: impl Fn(&Island)) {
-    let all: Vec<u64> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.iter().filter(|(_, p)| p.kind == Kind::Fill).map(|(k, _)| *k).collect()).unwrap_or_default());
-    all.into_iter().for_each(|k| with_island(k, &f));
+    bars().into_iter().for_each(|k| with_island(k, &f));
 }
 
 /// Ce morceau est-il à habiller ? `None` : trop tôt pour le dire, Windows n'a pas fini de le construire.
@@ -427,6 +442,11 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = KillTimer(Some(hwnd), HUSH);
             musique::set_volume(None);
             each_island(|i| i.run());
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == SEEK => {
+            let _ = KillTimer(Some(hwnd), SEEK);
+            bars().into_iter().for_each(|k| with_door(k, |d| d.measure(true)));
             LRESULT(0)
         }
         WM_TIMER if wp.0 == BEAT => {

@@ -51,8 +51,11 @@ pub(super) fn describe(h: HWND) -> String {
 pub(super) fn front() -> HWND {
     unsafe { GetForegroundWindow() }
 }
-/// Les fenêtres vraiment affichées.
+/// Les fenêtres vraiment affichées, et leur description.
 pub(super) fn shown() -> Vec<String> {
+    visible().into_iter().map(describe).collect()
+}
+pub(super) fn visible() -> Vec<HWND> {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
         let mut hidden = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4);
@@ -65,7 +68,7 @@ pub(super) fn shown() -> Vec<String> {
     unsafe {
         let _ = EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize));
     }
-    v.into_iter().map(describe).collect()
+    v
 }
 /// Le menu de Windows est-il ouvert ?
 pub(super) fn theirs() -> bool {
@@ -115,7 +118,7 @@ pub(super) fn start_button() -> Option<(i32, i32)> {
 pub(super) fn send(i: INPUT) {
     unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
 }
-fn key(vk: VIRTUAL_KEY, up: bool) {
+pub(super) fn key(vk: VIRTUAL_KEY, up: bool) {
     let mut f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
     if matches!(vk, VK_LWIN | VK_RWIN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
         f |= KEYEVENTF_EXTENDEDKEY;
@@ -129,10 +132,13 @@ pub(super) fn keys(s: &str) {
         "win" => VK_LWIN,
         "maj" => VK_SHIFT,
         "ctrl" => VK_CONTROL,
+        "alt" => VK_LMENU,
         "esc" => VK_ESCAPE,
         "entrée" => VK_RETURN,
         "tab" => VK_TAB,
         "bas" => VK_DOWN,
+        "haut" => VK_UP,
+        "gauche" => VK_LEFT,
         "droite" => VK_RIGHT,
         "retour" => VK_BACK,
         k => VIRTUAL_KEY(k.to_uppercase().bytes().next().unwrap_or(b'A') as u16),
@@ -190,7 +196,24 @@ pub(super) fn at(x: f32, y: f32) -> (i32, i32) {
 }
 pub(super) fn press(x: f32, y: f32, right: bool) {
     let (x, y) = at(x, y);
+    // Jamais ailleurs que sur notre menu : à la même place, celui de Windows a son vrai bouton pour éteindre.
+    let on = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    if on != window() {
+        return info(&format!("pas de clic en {x}, {y} : ce n'est pas notre menu, c'est {}", describe(on)));
+    }
     click(x, y, right);
+}
+/// Windows n'attend pas : aucune touche ne doit être retenue longtemps, même sur un PC à fond.
+pub(super) fn prompt() {
+    let most = crate::win::clavier::TRACE.lock().1;
+    check(most < 200, &format!("aucune touche n'attend GlassDesk : {most} ms au plus"));
+}
+/// Le menu ne s'est pas ouvert comme prévu : tout ce qui aide à comprendre.
+fn why(name: &str) {
+    info(&format!("devant : {} ; celui de Windows ouvert : {}, le nôtre : {}, prêt : {}", describe(front()), theirs(), ours(), crate::win::touche::LINE.ready.load(Ordering::Relaxed)));
+    info(&format!("à l'écran : {}", shown().join(" | ")));
+    crate::win::clavier::TRACE.lock().0.iter().rev().take(24).rev().for_each(|t| println!("          . {t}"));
+    photo(name);
 }
 /// Le milieu d'une épinglée.
 fn pin(i: usize) -> (f32, f32) {
@@ -367,7 +390,7 @@ pub fn alone() -> Result<()> {
 }
 
 /// Agrandit tout, comme dans les paramètres de Windows : 0 pour 100 %, 1 pour 125 %, 2 pour 150 %.
-fn zoom(step: i32) -> bool {
+pub(super) fn zoom(step: i32) -> bool {
     use windows::Win32::Devices::Display::*;
     #[repr(C)]
     struct Get {
@@ -573,7 +596,7 @@ impl Game {
         self.news()
     }
     /// Combien d'images par seconde en ce moment.
-    fn pace(&self) -> u32 {
+    pub fn pace(&self) -> u32 {
         let n = self.images.load(Ordering::Relaxed);
         pause(1000);
         self.images.load(Ordering::Relaxed) - n
@@ -591,7 +614,7 @@ pub(super) fn bar_is_seen() -> bool {
     describe(at).contains("Shell_TrayWnd")
 }
 /// La souris est-elle libre, et visible ?
-fn mouse_is_free() -> bool {
+pub(super) fn mouse_is_free() -> bool {
     let (mut r, mut c) = (RECT::default(), CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() });
     unsafe {
         let _ = GetClipCursor(&mut r);
@@ -868,13 +891,78 @@ pub fn run(part: &str) -> Result<()> {
         desk.close();
         return Ok(());
     }
+    if part == "bouton" {
+        moving(&shared, &desk);
+        desk.close();
+        return Ok(());
+    }
+    if part == "debut" {
+        for i in 0..4 {
+            let n = SEEN.lock().1.len();
+            keys("win");
+            let ok = soon(1500, ours).is_some();
+            pause(500);
+            let both = theirs();
+            check(ok && ours() && !both, &format!("ouverture {i} : le nôtre {ok}, puis {}, celui de Windows {both}, {} dessinées", ours(), SEEN.lock().1.len() - n));
+            if !ok || !ours() || both {
+                why(&format!("61-raté-{i}"));
+            }
+            tidy();
+            pause(700);
+        }
+        prompt();
+        desk.close();
+        return Ok(());
+    }
     if part != "secours" {
         gestures(&shared, start);
     }
     if part != "gestes" {
         rescue(&shared, desk)?;
     }
+    prompt();
     Ok(())
+}
+
+/// Une application qui s'ouvre ou se ferme décale toute la barre. Le bouton Démarrer, déplacé, est-il encore à nous ?
+fn moving(shared: &Shared, desk: &Desk) {
+    let looks = [Look::Island, Look::Clear, Look::Plain];
+    let (mut wrong, mut moves, mut extra, n) = (vec![], 0, None, 60);
+    for i in 0..n {
+        if i % 20 == 0 {
+            shared.config.lock().look = looks[i / 20 % 3];
+            desk.dress();
+            pause(1500);
+        }
+        let from = start_button();
+        extra = match extra.take() {
+            Some(h) => {
+                finish(h);
+                None
+            }
+            None => Some(fake(WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW, 420, 300)),
+        };
+        let wait = [90, 200, 350, 600, 1000][i % 5];
+        pause(wait);
+        let Some((x, y)) = start_button() else { continue };
+        moves += (from != Some((x, y))) as u32;
+        // Droit dessus, sans passer par le reste de la barre : la survoler la ferait se redessiner.
+        mouse_to(x, y);
+        pause(30);
+        button(MOUSEEVENTF_LEFTDOWN, 0);
+        pause(40);
+        button(MOUSEEVENTF_LEFTUP, 0);
+        let mine = soon(1500, ours).is_some();
+        if !mine || theirs() {
+            wrong.push((i, wait, x));
+            photo(&format!("79-bouton-manque-{i}"));
+        }
+        mouse_to(520, 300);
+        tidy();
+        pause(250);
+    }
+    extra.into_iter().for_each(finish);
+    check(wrong.is_empty() && moves > n as u32 / 2, &format!("la barre a bougé {moves} fois sur {n} : le bouton a manqué {} fois {wrong:?}", wrong.len()));
 }
 
 /// Ouvrir, chercher, ranger, et tout ce que Windows doit continuer à faire.
@@ -1072,7 +1160,12 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
-    open();
+    if !open() || !ours() || theirs() {
+        check(false, "le menu ne s'est pas ouvert comme prévu");
+        why("61-raté");
+        tidy();
+        open();
+    }
     picture("68-musique-et-meteo");
     // Les boutons sont juste à gauche du trait, lui-même à gauche de l'arrêt.
     let (off, tracks) = crate::menu::buttons(stock().sleep);
@@ -1110,6 +1203,11 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     pause(900);
     check(asked && t.is_some(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
 
+    if std::env::var_os("GLASSDESK_COURT").is_some() {
+        prompt();
+        desk.close();
+        return Ok(());
+    }
     println!("--- le bouton Démarrer");
     tidy();
     for look in [Look::Island, Look::Clear, Look::Plain] {
@@ -1285,6 +1383,9 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     theirs_too("GlassDesk planté");
 
     // En dernier : sur ces machines, Windows pose ensuite une question qui reste devant tout le reste.
+    if std::env::var_os("GLASSDESK_SANS_CAPTURE").is_some() {
+        return Ok(());
+    }
     println!("--- Windows + Maj + S");
     let desk = Desk::start(shared.clone());
     until(8, || WATCHING.load(Ordering::Relaxed));

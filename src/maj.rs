@@ -21,9 +21,11 @@ pub fn ready() -> Option<String> {
     READY.lock().clone()
 }
 
-/// Nouveautés d'une version, une par ligne. Écrites dans NOUVEAUTES.md.
-pub fn news(version: &str) -> Vec<&'static str> {
-    include_str!("../NOUVEAUTES.md").split("\n## ").find(|p| p.starts_with(&format!("{version} | "))).map(|p| p.lines().filter_map(|l| l.strip_prefix("- ")).collect()).unwrap_or_default()
+/// Nouveautés jusqu'à cette version, écrites dans NOUVEAUTES.md, la plus récente d'abord. `seen` : la dernière déjà lue. Une mise à
+/// jour en saute parfois : trois au plus, une par ligne.
+pub fn news(seen: &str, version: &str) -> Vec<(&'static str, Vec<&'static str>)> {
+    let one = |p: &'static str| Some((p.split_once(" | ")?.0, p.lines().filter_map(|l| l.strip_prefix("- ")).collect()));
+    include_str!("../NOUVEAUTES.md").split("\n## ").filter_map(one).filter(|(v, _)| newer(v, seen) && !newer(v, version)).take(3).collect()
 }
 
 /// « 1.10.0 » est plus récente que « 1.9.2 ».
@@ -259,6 +261,12 @@ mod tests {
     /// Chaque version explique ce qu'elle change.
     #[test]
     fn tells_what_is_new() {
-        assert!(!news(env!("CARGO_PKG_VERSION")).is_empty());
+        let mine = env!("CARGO_PKG_VERSION");
+        assert!(news("0.0.1", mine).first().is_some_and(|(v, l)| *v == mine && !l.is_empty()));
+        assert!(news(mine, mine).is_empty());
+        // Deux versions d'un coup : les deux se lisent, la plus récente d'abord. Celles d'après, pas encore.
+        let two: Vec<&str> = news("0.5.0", "0.6.0").iter().map(|n| n.0).collect();
+        assert_eq!(two, ["0.6.0", "0.5.1"]);
+        assert_eq!(news("", mine).len(), 3);
     }
 }

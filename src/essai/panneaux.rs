@@ -79,7 +79,6 @@ pub fn run(part: &str) -> Result<()> {
     match part {
         "eveil" => waking(),
         "secours" => rescue(),
-        "memoire" => swell(),
         _ => glass(),
     }
 }
@@ -569,65 +568,6 @@ fn rescue() -> Result<()> {
     check(!ours(r) && apart(w, plain) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {plain:.0?} et {w:.0?}"));
     desk.close();
     check(first.is_some() && panneaux::host() == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host()));
-    Ok(())
-}
-
-/// Provisoire : combien ce programme grossit, notification après notification, avec et sans GlassDesk.
-fn swell() -> Result<()> {
-    ready();
-    loud();
-    let all = ToastNotificationManager::History()?;
-    let flood = |n: usize| {
-        for i in 0..n {
-            let _ = toast(["Emma", "Lucas", "Banque"][i % 3], &format!("Message numéro {i}"), if i % 2 == 1 { "<actions><action content='Répondre' arguments='a'/></actions>" } else { "" });
-            until(4, || !windows().is_empty());
-            pause(350);
-            let _ = all.ClearWithId(&HSTRING::from(NAME));
-            until(4, || windows().is_empty());
-        }
-        weight()
-    };
-    let kb = || command("powershell -NoProfile -Command \"[int]((Get-Process ShellExperienceHost).PrivateMemorySize64 / 1KB); (Get-Process ShellExperienceHost).HandleCount\"").replace("\r\n", " Ko, poignées ");
-    let leave = || {
-        let mut last = None;
-        while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux1"), None) } {
-            if h.is_invalid() {
-                break;
-            }
-            let _ = unsafe { PostMessageW(Some(h), WM_APP + 3, WPARAM(0), LPARAM(0)) };
-            last = Some(h);
-        }
-    };
-    let turn = |what: &str, n: usize| {
-        for i in 1..=n {
-            flood(16);
-            println!("mémoire | {what}, {} : {}", i * 16, kb());
-        }
-    };
-    flood(8);
-    println!("mémoire | départ : {}", kb());
-    turn("Windows seul", 1);
-    for round in 1..=2 {
-        let shared = settings(Look::Island, true);
-        shared.config.lock().toasts = true;
-        let desk = Desk::start(shared.clone());
-        pause(3000);
-        open_panel();
-        close_panel();
-        println!("mémoire | tour {round}, GlassDesk entré {} : {}", dressed(), kb());
-        turn("GlassDesk", 1);
-        dump("trace");
-        turn("GlassDesk", 2);
-        dump("trace");
-        desk.close();
-        pause(800);
-        leave();
-        open_panel();
-        close_panel();
-        pause(2500);
-        println!("mémoire | tour {round}, sorti {} : {}", !dressed(), kb());
-        turn("sorti", 2);
-    }
     Ok(())
 }
 

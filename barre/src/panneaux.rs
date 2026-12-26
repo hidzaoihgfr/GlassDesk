@@ -431,8 +431,6 @@ impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
         if !crate::LEFT.load(Relaxed) {
             safely(|| self.seen(e, how == Remove));
         }
-        #[cfg(feature = "essai")]
-        traces::sample(e);
         crate::free_texts(e);
         Ok(())
     }
@@ -567,63 +565,6 @@ fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
     }
 }
 
-// ---------------- Provisoire : qui libère les textes de chaque annonce ? ----------------
-#[cfg(feature = "essai")]
-mod traces {
-    use super::*;
-    use std::sync::Mutex;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetProcessHeap() -> *mut c_void;
-        fn HeapValidate(heap: *mut c_void, flags: u32, mem: *const c_void) -> i32;
-        fn IsBadReadPtr(at: *const c_void, n: usize) -> i32;
-    }
-    /// D'où il vient, où il est, et ce qu'il disait.
-    static ALL: Mutex<Vec<(&'static str, usize, Vec<u16>)>> = Mutex::new(vec![]);
-    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    fn add(all: &mut Vec<(&'static str, usize, Vec<u16>)>, what: &'static str, b: &BSTR) {
-        if b.len() > 0 {
-            all.push((what, b.as_ptr() as usize, b.to_vec()));
-        }
-    }
-    pub fn sample(e: &VisualElement) {
-        let n = SEEN.fetch_add(1, Relaxed);
-        let Ok(mut all) = ALL.lock() else { return };
-        // Les premières, que nous ne libérons jamais, et des témoins : des textes à nous, libérés aussitôt ou gardés.
-        if crate::TEXTS.load(Relaxed) == 0 && n < 400 {
-            add(&mut all, "type", &e.Type);
-            add(&mut all, "nom", &e.Name);
-            add(&mut all, "fichier", &e.SrcInfo.FileName);
-            add(&mut all, "empreinte", &e.SrcInfo.Hash);
-            let own = BSTR::from_wide(&e.Type);
-            all.push(("témoin libéré", own.as_ptr() as usize, own.to_vec()));
-            drop(own);
-            let kept = std::mem::ManuallyDrop::new(BSTR::from_wide(&e.Type));
-            all.push(("témoin gardé", kept.as_ptr() as usize, kept.to_vec()));
-        }
-    }
-    pub fn report(out: &mut String) {
-        let Ok(all) = ALL.lock() else { return };
-        *out += &format!("annonces : {}, textes à nous : {}\r\n", SEEN.load(Relaxed), crate::TEXTS.load(Relaxed));
-        for what in ["type", "nom", "fichier", "empreinte", "témoin libéré", "témoin gardé"] {
-            let (mut n, mut same, mut valid) = (0, 0, 0);
-            for (_, at, text) in all.iter().filter(|a| a.0 == what) {
-                n += 1;
-                unsafe {
-                    let bytes = text.len() * 2;
-                    if IsBadReadPtr((*at - 8) as *const _, bytes + 10) == 0 {
-                        let now = std::slice::from_raw_parts(*at as *const u16, text.len());
-                        let len = *((*at - 4) as *const u32) as usize;
-                        same += (now == &text[..] && len == bytes) as usize;
-                        valid += (HeapValidate(GetProcessHeap(), 0, (*at - 8) as *const _) != 0) as usize;
-                    }
-                }
-            }
-            *out += &format!("traces de {what} : {n} suivies, {same} intactes, {valid} encore réservées\r\n");
-        }
-    }
-}
-
 // ---------------- Essais : de quoi ces panneaux sont faits ----------------
 
 #[cfg(feature = "essai")]
@@ -643,7 +584,6 @@ fn dump() {
         }
     }
     let mut t = format!("=== fil {:?}, {} racines, {} morceaux, {} flous\r\n", std::thread::current().id(), tops.len(), pieces().len(), HERE.with(|h| h.borrow().blurs.len()));
-    traces::report(&mut t);
     // Ce que Windows avait mis.
     for p in HERE.with(|h| h.borrow().pieces.values().cloned().collect::<Vec<_>>()) {
         let name = p.what.cast::<FrameworkElement>().and_then(|f| f.Name()).map(|n| n.to_string()).unwrap_or_default();

@@ -15,8 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-memoire, os: windows-11-arm, partie: memoire, bavarde: oui }
-          - { nom: x64-memoire, os: windows-latest, partie: memoire, bavarde: oui }
           - { nom: x64-verre, os: windows-latest, partie: verre, effets: oui }
           - { nom: arm-verre, os: windows-11-arm, partie: verre, effets: oui }
     name: ${{ matrix.nom }}

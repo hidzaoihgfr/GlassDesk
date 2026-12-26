@@ -16,23 +16,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-debut1, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut2, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut3, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut4, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut5, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut6, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut7, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut8, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut9, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut10, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut11, os: windows-11-arm, partie: debut }
-          - { nom: arm-debut12, os: windows-11-arm, partie: debut }
-          - { nom: arm-charge1, os: windows-11-arm, partie: debut, charge: oui }
-          - { nom: arm-charge2, os: windows-11-arm, partie: debut, charge: oui }
-          - { nom: arm-charge3, os: windows-11-arm, partie: debut, charge: oui }
-          - { nom: arm-charge4, os: windows-11-arm, partie: debut, charge: oui }
-          - { nom: arm-charge5, os: windows-11-arm, partie: debut, charge: oui }
+          - { nom: arm-charge1, os: windows-11-arm, partie: debut, charge: '4' }
+          - { nom: arm-charge2, os: windows-11-arm, partie: debut, charge: '8' }
+          - { nom: arm-charge3, os: windows-11-arm, partie: debut, charge: '4' }
+          - { nom: arm-charge4, os: windows-11-arm, partie: debut, charge: '8' }
+          - { nom: arm-charge5, os: windows-11-arm, partie: debut, charge: '4' }
+          - { nom: arm-charge6, os: windows-11-arm, partie: debut, charge: '8' }
+          - { nom: arm-charge7, os: windows-11-arm, partie: debut, charge: '4' }
+          - { nom: arm-charge8, os: windows-11-arm, partie: debut, charge: '8' }
+          - { nom: arm-frais1, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
+          - { nom: arm-frais2, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
+          - { nom: arm-frais3, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
+          - { nom: arm-frais4, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
+          - { nom: arm-frais5, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
+          - { nom: arm-frais6, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
+          - { nom: x64-charge1, os: windows-latest, partie: debut, charge: '8' }
+          - { nom: x64-charge2, os: windows-latest, partie: debut, charge: '8' }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -50,7 +49,7 @@ jobs:
       - name: Compiler
         shell: pwsh
         run: |
-          if ("${{ matrix.charge }}") { $env:CARGO_PROFILE_RELEASE_STRIP = "none"; $env:CARGO_PROFILE_RELEASE_DEBUG = "line-tables-only" }
+          if ("${{ matrix.nom }}" -like "x64-charge*" -or "${{ matrix.nom }}" -in "arm-charge7", "arm-charge8") { $env:CARGO_PROFILE_RELEASE_STRIP = "none"; $env:CARGO_PROFILE_RELEASE_DEBUG = "line-tables-only" }
           cargo build --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
@@ -104,7 +103,7 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          if ("${{ matrix.charge }}") { 1..4 | ForEach-Object { Start-Process pwsh -ArgumentList "-NoProfile", "-Command", "while (`$true) { }" -WindowStyle Hidden } }
+          if ("${{ matrix.charge }}") { 1..[int]"${{ matrix.charge }}" | ForEach-Object { Start-Process pwsh -ArgumentList "-NoProfile", "-Command", "while (`$true) { }" -WindowStyle Hidden } }
           $mal = 0
           $env:GLASSDESK_COURT = "oui"
           $w = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\glassdesk.exe"
@@ -120,7 +119,7 @@ jobs:
               (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
             }
             "=== tour $tour"
-            target\release\glassdesk.exe --essai-menu $(if ("${{ matrix.charge }}") { "debut" } else { "secours" })
+            target\release\glassdesk.exe --essai-menu $(if ("${{ matrix.secours }}") { "secours" } else { "debut" })
             $c = $LASTEXITCODE; "tour $tour : code $('0x{0:X8}' -f $c)"
             Get-ChildItem C:\pannes\*.dmp | ForEach-Object {
               "### panne $($_.Name)"

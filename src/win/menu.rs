@@ -24,7 +24,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, INFINITE, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -302,7 +302,7 @@ pub(super) fn front(h: HWND, key: bool, game: bool) -> usize {
         {
             let mut b = [0u16; 64];
             let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) }.max(0) as usize;
-            clavier::TRACE.lock().push(format!("devant refusé : « {} » garde la main, raccourci {} en {:.0?}", String::from_utf16_lossy(&b[..n]), if m.message == WM_HOTKEY { "reçu" } else { "jamais reçu" }, t.elapsed()));
+            clavier::trace(format!("devant refusé : « {} » garde la main, raccourci {} en {:.0?}", String::from_utf16_lossy(&b[..n]), if m.message == WM_HOTKEY { "reçu" } else { "jamais reçu" }, t.elapsed()));
         }
         if try_front(h) {
             return 2;
@@ -603,6 +603,8 @@ impl Face {
         match w {
             Word::Stop => return false,
             Word::Asked(what, n) => {
+                // S'il met trop longtemps à le savoir, Windows s'en est chargé entre-temps.
+                let theirs = what == 0 && !self.is_seen() && touche::is_theirs_open();
                 if !touche::LINE.take(n) {
                     return true;
                 }
@@ -614,6 +616,8 @@ impl Face {
                         self.close(false, false);
                         touche::theirs(true);
                     }
+                    // Celui de Windows est déjà là : la touche le referme.
+                    0 if theirs => touche::theirs(false),
                     _ if self.is_seen() => self.close(true, false),
                     // Ce clic a peut-être déjà fermé le menu, en passant devant lui.
                     1 if self.closed.is_some_and(|c| c.elapsed() < Duration::from_millis(500)) => {}
@@ -1004,10 +1008,8 @@ enum Work {
 
 /// Tient la liste des applications à jour, sans jamais faire attendre le menu.
 fn keep_apps(shared: Arc<Shared>, jobs: Receiver<Work>) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // Jamais en basse priorité : sur un PC à fond, ce fil resterait en pause des secondes en tenant la liste, et le menu l'attendrait.
     let mut last: Option<Instant> = None;
     let mut told = false;
     // À l'ouverture de Windows, tout n'est pas encore là : on regarde de nouveau une minute plus tard, puis à chaque ouverture du menu.

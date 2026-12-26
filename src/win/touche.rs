@@ -63,8 +63,14 @@ fn ask(what: usize) -> bool {
     WHAT.store(what, Relaxed);
     LINE.ask(menu::ASK, what, 400)
 }
-/// Le menu de Windows est-il déjà ouvert ? La touche le referme alors, comme d'habitude.
-fn is_theirs_open() -> bool {
+/// Le menu de Windows est-il déjà ouvert ? La touche le referme alors, comme d'habitude. Un PC surchargé met parfois des secondes
+/// à le dire : jamais depuis le fil du clavier.
+pub fn is_theirs_open() -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) }.max(0) as usize;
+    if !b[..n].iter().copied().eq("Windows.UI.Core.CoreWindow".encode_utf16()) {
+        return false;
+    }
     let belongs = |h: HWND, to: &[&str]| {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -105,16 +111,9 @@ unsafe extern "system" fn on_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
 }
 
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    #[cfg(feature = "essai")]
-    let r = {
-        let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
-        let age = || windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(k.time);
-        let (a, r) = (age(), key(code, w, l));
-        super::clavier::TRACE.lock().push(format!("touche {:x} {} {}: âge {a} puis {} ms, {}", k.vkCode, if w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN { "bas" } else { "haut" }, if k.dwExtraInfo == MARK { "(la nôtre) " } else { "" }, age(), if r.0 == 1 { "gardée" } else { "passée" }));
-        r
-    };
-    #[cfg(not(feature = "essai"))]
     let r = key(code, w, l);
+    #[cfg(feature = "essai")]
+    super::clavier::noted("menu", w, l, r);
     r
 }
 unsafe fn key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -138,7 +137,7 @@ unsafe fn key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             LINE.tell(menu::SOON, 0, 0);
                         }
                     }
-                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && (HUSH.swap(false, Relaxed) || !is_theirs_open() && ask(0)) {
+                } else if HELD.swap(false, Relaxed) && ALONE.load(Relaxed) && (HUSH.swap(false, Relaxed) || !LINE.is_late(k.time) && ask(0)) {
                     // Une touche qui n'existe pas s'intercale : Windows croit à un raccourci, et n'ouvre pas son menu.
                     press(&[(NOTHING, false), (NOTHING, true), (VIRTUAL_KEY(k.vkCode as u16), true)]);
                     return LRESULT(1);

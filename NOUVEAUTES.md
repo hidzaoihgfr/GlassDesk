@@ -5,7 +5,7 @@
 - Tab avance, Maj + Tab recule, les flèches et la souris marchent aussi. Échap annule.
 - Il s'ouvre aussi par-dessus les jeux.
 - Un interrupteur, avec la barre des tâches, rend celui de Windows, qui revient aussi tout seul au moindre souci.
-- Le bouton Démarrer ouvre toujours le menu en verre, même juste après avoir ouvert ou fermé une application.
+- Le menu Démarrer s'ouvre du premier coup, même juste après avoir ouvert une application, ou quand le PC est très occupé.
 
 ## 0.6.0 | 2026-12-26
 - Un écran de veille en verre : l'heure en grand, en gouttes de verre, et la date, sur un fond noir et blanc qui bouge doucement.

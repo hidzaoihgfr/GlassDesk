@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -780,10 +780,8 @@ impl Drop for Switcher {
 
 /// Va chercher les icônes, sans jamais faire attendre le panneau.
 fn keep_icons(asked: Receiver<Vec<isize>>) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
+    // Jamais en basse priorité : sur un PC à fond, le panneau l'attendrait.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     while let Ok(all) = asked.recv() {
         let had = polices::version();
         all.iter().for_each(|id| polices::prepare(&ouvertes::name(HWND(*id as *mut _))));

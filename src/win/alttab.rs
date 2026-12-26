@@ -58,8 +58,8 @@ pub fn theirs() {
     }
 }
 
-/// `true` : cette touche est pour nous, personne d'autre ne la verra.
-fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
+/// `true` : cette touche, pressée à cette heure-là, est pour nous : personne d'autre ne la verra.
+fn keep(k: VIRTUAL_KEY, down: bool, alt: bool, pressed: u32) -> bool {
     if matches!(k, VK_MENU | VK_LMENU | VK_RMENU) {
         if down || !USED.swap(false, Relaxed) {
             return false;
@@ -86,7 +86,7 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
                 LINE.tell(STEP, back, 0)
             } else {
                 // Avec Ctrl ou la touche Windows, c'est un autre raccourci : Windows s'en occupe.
-                let plain = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN) && !economiseur::is_on() && !is_theirs_open();
+                let plain = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN) && !economiseur::is_on() && !is_theirs_open() && !LINE.is_late(pressed);
                 if !plain {
                     return false;
                 }
@@ -123,7 +123,10 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
         let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-        if k.dwExtraInfo != MARK && keep(VIRTUAL_KEY(k.vkCode as u16), down, k.flags.contains(LLKHF_ALTDOWN)) {
+        let ours = k.dwExtraInfo != MARK && keep(VIRTUAL_KEY(k.vkCode as u16), down, k.flags.contains(LLKHF_ALTDOWN), k.time);
+        #[cfg(feature = "essai")]
+        super::clavier::noted("alt+tab", w, l, LRESULT(ours as isize));
+        if ours {
             return LRESULT(1);
         }
     }

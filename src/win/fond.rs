@@ -387,8 +387,8 @@ fn run(orders: Receiver<Order>, bell: Bell, board: Arc<Board>) {
     if let Err(e) = super::init_thread() {
         crate::journal!("fond : {e:#}");
     }
+    // Jamais en basse priorité : sur un PC à fond, il resterait en pause des secondes en tenant de la mémoire que le menu attend.
     let timer = unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).or_else(|_| CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0)).ok()
     };
     let mut s = Show {

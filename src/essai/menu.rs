@@ -203,11 +203,16 @@ pub(super) fn press(x: f32, y: f32, right: bool) {
     }
     click(x, y, right);
 }
+/// Windows n'attend pas : aucune touche ne doit être retenue longtemps, même sur un PC à fond.
+pub(super) fn prompt() {
+    let most = crate::win::clavier::TRACE.lock().1;
+    check(most < 200, &format!("aucune touche n'attend GlassDesk : {most} ms au plus"));
+}
 /// Le menu ne s'est pas ouvert comme prévu : tout ce qui aide à comprendre.
 fn why(name: &str) {
     info(&format!("devant : {} ; celui de Windows ouvert : {}, le nôtre : {}, prêt : {}", describe(front()), theirs(), ours(), crate::win::touche::LINE.ready.load(Ordering::Relaxed)));
     info(&format!("à l'écran : {}", shown().join(" | ")));
-    crate::win::clavier::TRACE.lock().iter().rev().take(16).rev().for_each(|t| println!("          . {t}"));
+    crate::win::clavier::TRACE.lock().0.iter().rev().take(24).rev().for_each(|t| println!("          . {t}"));
     photo(name);
 }
 /// Le milieu d'une épinglée.
@@ -893,7 +898,6 @@ pub fn run(part: &str) -> Result<()> {
     }
     if part == "debut" {
         for i in 0..4 {
-            crate::win::clavier::TRACE.lock().clear();
             let n = SEEN.lock().1.len();
             keys("win");
             let ok = soon(1500, ours).is_some();
@@ -906,6 +910,7 @@ pub fn run(part: &str) -> Result<()> {
             tidy();
             pause(700);
         }
+        prompt();
         desk.close();
         return Ok(());
     }
@@ -915,6 +920,7 @@ pub fn run(part: &str) -> Result<()> {
     if part != "gestes" {
         rescue(&shared, desk)?;
     }
+    prompt();
     Ok(())
 }
 
@@ -1154,7 +1160,6 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     check(t.is_some(), &format!("la musique arrive dans le menu en {t:?}"));
     let t = until(12, || stock().weather.is_some());
     check(t.is_some(), &format!("la météo de Lyon, en {t:?} : {:?}", stock().weather));
-    crate::win::clavier::TRACE.lock().clear();
     if !open() || !ours() || theirs() {
         check(false, "le menu ne s'est pas ouvert comme prévu");
         why("61-raté");
@@ -1199,6 +1204,7 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     check(asked && t.is_some(), "redémarrer demande confirmation, puis Windows accepte (demande annulée aussitôt)");
 
     if std::env::var_os("GLASSDESK_COURT").is_some() {
+        prompt();
         desk.close();
         return Ok(());
     }

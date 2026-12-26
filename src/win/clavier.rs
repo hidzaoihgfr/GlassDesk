@@ -1,5 +1,9 @@
 //! Un fil qui guette le clavier, et rien d'autre : il répond toujours tout de suite. Windows lui montre chaque touche avant
 //! tout le monde. Il en garde quelques-unes, laisse passer les autres telles quelles, et ne retient rien.
+//!
+//! Il ne demande jamais rien à un autre programme, pas même son nom, ni de mémoire, ni rien qu'un autre fil puisse tenir : sur un PC
+//! surchargé, la réponse prend parfois des secondes. Windows, lui, n'attend pas : il s'occupe alors de la touche, et finit par
+//! oublier ce fil.
 use super::veille;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::channel;
@@ -26,33 +30,56 @@ pub static OVER: AtomicBool = AtomicBool::new(true);
 const LOOK: usize = 1;
 const CHECK: usize = 2;
 
-/// Essais : ce que le fil du clavier a vu et fait, pour comprendre un raté.
+/// Essais : ce que les fils du clavier ont vu et fait, pour comprendre un raté, et la plus longue attente d'une touche, en millisecondes.
 #[cfg(feature = "essai")]
-pub static TRACE: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(vec![]);
+pub static TRACE: parking_lot::Mutex<(Vec<String>, u32)> = parking_lot::Mutex::new((vec![], 0));
+#[cfg(feature = "essai")]
+pub fn trace(what: String) {
+    let mut t = TRACE.lock();
+    if t.0.len() > 300 {
+        t.0.drain(..200);
+    }
+    t.0.push(what);
+}
+/// Essais : cette touche est passée par ce fil. `r` : 1 s'il l'a gardée.
+#[cfg(feature = "essai")]
+pub fn noted(who: &str, w: WPARAM, l: LPARAM, r: LRESULT) {
+    let k = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
+    let spent = unsafe { GetTickCount() }.wrapping_sub(k.time) as i32;
+    let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    trace(format!("{who} : touche {:x} {}{}, {} en {spent} ms", k.vkCode, if down { "pressée" } else { "relâchée" }, if k.dwExtraInfo == MARK { " par nous" } else { "" }, if r.0 == 1 { "gardée" } else { "passée" }));
+    let mut t = TRACE.lock();
+    t.1 = t.1.max(spent.clamp(0, 60_000) as u32);
+}
 
-/// Presse et relâche des touches, à la place de la personne.
+/// Presse et relâche des touches, à la place de la personne. Sans demander de mémoire : un autre fil pourrait la faire attendre.
 pub fn press(keys: &[(VIRTUAL_KEY, bool)]) {
-    let v: Vec<INPUT> = keys
-        .iter()
-        .map(|(k, up)| {
-            let mut f = if *up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
-            if matches!(*k, VK_LWIN | VK_RWIN | VK_RMENU) {
-                f |= KEYEVENTF_EXTENDEDKEY;
-            }
-            // La place d'Alt sur le clavier : des jeux ne regardent qu'elle.
-            let place = if matches!(*k, VK_LMENU | VK_RMENU) { 0x38 } else { 0 };
-            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, wScan: place, dwFlags: f, dwExtraInfo: MARK, ..Default::default() } } }
-        })
-        .collect();
-    let _n = unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) };
+    let mut all = [INPUT::default(); 8];
+    let n = keys.len().min(all.len());
+    for (to, (k, up)) in all.iter_mut().zip(keys) {
+        let mut f = if *up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+        if matches!(*k, VK_LWIN | VK_RWIN | VK_RMENU) {
+            f |= KEYEVENTF_EXTENDEDKEY;
+        }
+        // La place d'Alt sur le clavier : des jeux ne regardent qu'elle.
+        let place = if matches!(*k, VK_LMENU | VK_RMENU) { 0x38 } else { 0 };
+        *to = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, wScan: place, dwFlags: f, dwExtraInfo: MARK, ..Default::default() } } };
+    }
+    let _n = unsafe { SendInput(&all[..n], std::mem::size_of::<INPUT>() as i32) };
     #[cfg(feature = "essai")]
-    TRACE.lock().push(format!("envoyé {_n} sur {}", v.len()));
+    trace(format!("envoyé {_n} sur {n}"));
 }
 
 /// Le fil d'une fenêtre travaille depuis trop longtemps. Les deux heures viennent d'une horloge grossière : `since` peut même
 /// être un peu plus tard que `now`.
 fn is_stuck(since: u32, now: u32) -> bool {
     since != 0 && now.wrapping_sub(since) as i32 > 700
+}
+
+/// Cette touche a-t-elle été pressée il y a trop longtemps ? Windows s'en est alors déjà occupé. Au-delà d'une minute, c'est un
+/// programme qui presse des touches avec une heure à lui : elle ne veut rien dire.
+fn is_old(pressed: u32, now: u32) -> bool {
+    (250..60_000).contains(&now.wrapping_sub(pressed))
 }
 
 /// Ce que le fil du clavier demande à une de nos fenêtres. Chaque demande a un numéro : on sait ainsi si la dernière a été reçue.
@@ -69,10 +96,20 @@ pub struct Line {
     asked: AtomicU32,
     taken: AtomicU32,
     dropped: AtomicU32,
+    /// Une touche est arrivée trop tard : Windows a pu oublier ce fil.
+    late: AtomicBool,
 }
 impl Line {
     pub const fn new() -> Line {
-        Line { window: AtomicIsize::new(0), mine: AtomicIsize::new(0), ready: AtomicBool::new(false), busy: AtomicU32::new(0), asked: AtomicU32::new(0), taken: AtomicU32::new(0), dropped: AtomicU32::new(0) }
+        Line { window: AtomicIsize::new(0), mine: AtomicIsize::new(0), ready: AtomicBool::new(false), busy: AtomicU32::new(0), asked: AtomicU32::new(0), taken: AtomicU32::new(0), dropped: AtomicU32::new(0), late: AtomicBool::new(false) }
+    }
+    /// Trop tard pour cette touche, pressée à cette heure-là ? Elle reste alors à Windows.
+    pub fn is_late(&self, pressed: u32) -> bool {
+        let late = is_old(pressed, unsafe { GetTickCount() });
+        if late {
+            self.late.store(true, Relaxed);
+        }
+        late
     }
     pub fn tell(&self, message: u32, w: usize, l: isize) -> bool {
         unsafe { PostMessageW(Some(HWND(self.window.load(Relaxed) as *mut _)), message, WPARAM(w), LPARAM(l)) }.is_ok()
@@ -169,10 +206,14 @@ impl Guard {
                 // Au réveil du PC, Windows a pu oublier ce fil : on se représente.
                 let slept = now.wrapping_sub(std::mem::replace(&mut seen, now)) > 5000;
                 let full = !OVER.load(Relaxed) && veille::is_full();
-                if full || slept {
+                let late = ear.line.late.swap(false, Relaxed);
+                if full || slept || late {
                     if let Some(h) = hook.take() {
                         let _ = UnhookWindowsHookEx(h);
-                        (ear.forget)();
+                        // Trop lent une fois, il se représente aussitôt : ce qui est tenu l'est encore.
+                        if full || slept {
+                            (ear.forget)();
+                        }
                     }
                 }
                 if !full && hook.is_none() {
@@ -230,6 +271,16 @@ mod tests {
         assert!(is_stuck(1_001, 2_000));
         // Cette horloge repart de zéro tous les quarante-neuf jours.
         assert!(!is_stuck(u32::MAX, 100) && is_stuck(u32::MAX, 900));
+    }
+
+    #[test]
+    fn knows_an_old_key() {
+        assert!(!is_old(1000, 1000) && !is_old(1000, 1200) && is_old(1000, 1300) && is_old(1000, 4200));
+        // L'horloge de Windows avance par à-coups : une touche semble parfois venir du futur.
+        assert!(!is_old(1016, 1000));
+        // Une heure qui ne veut rien dire.
+        assert!(!is_old(0, 5_000_000));
+        assert!(is_old(u32::MAX - 100, 300));
     }
 
     #[test]

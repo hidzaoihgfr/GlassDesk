@@ -511,6 +511,7 @@ fn screens() -> Result<()> {
     repos::two();
     bascule::two(&shared, &desk, &all.iter().map(|s| (s.name.clone(), s.at)).collect::<Vec<_>>());
     panneaux::two();
+    rapide::two();
 
     // Un autre sur celui d'Écho. Les deux bougent, et le premier n'a pas changé.
     shared.config.lock().choose(Some(&all[1].key), Some(Choice::Scene("soie".into())));

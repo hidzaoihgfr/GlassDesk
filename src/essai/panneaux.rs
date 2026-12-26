@@ -636,16 +636,21 @@ pub fn two() {
 
 /// De quoi ces panneaux sont faits, si la bibliothèque est la bavarde : construite avec `--features essai`, elle le note.
 pub(super) fn dump(what: &str) {
+    ask(what, 0);
+}
+/// La même bibliothèque réveille ce que ces machines n'ont pas : le curseur du volume, et un interrupteur comme celui du Wi-Fi.
+/// `false` : ce n'est pas la bavarde.
+pub(super) fn ask(what: &str, how: usize) -> bool {
     let _ = std::fs::write(TREE, "");
     let mut last = None;
     while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
         if h.is_invalid() {
             break;
         }
-        let _ = unsafe { SendMessageTimeoutW(h, WM_APP + 30, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None) };
+        let _ = unsafe { SendMessageTimeoutW(h, WM_APP + 30, WPARAM(how), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None) };
         last = Some(h);
     }
-    for l in std::fs::read_to_string(TREE).unwrap_or_default().lines() {
-        println!("{what} | {l}");
-    }
+    let all = std::fs::read_to_string(TREE).unwrap_or_default();
+    all.lines().for_each(|l| println!("{what} | {l}"));
+    !all.is_empty()
 }

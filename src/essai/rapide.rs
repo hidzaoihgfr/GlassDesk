@@ -1,7 +1,7 @@
 //! Le panneau du son et du Wi-Fi, sur un vrai Windows.
 use super::menu::*;
 use super::musique::Fake;
-use super::panneaux::{bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
+use super::panneaux::{ask, bright, buttons, command, dump, mean, ready, rim, shines, watch_closely};
 use super::*;
 use crate::win::panneaux::{host, QUICK};
 use windows::core::Interface;
@@ -46,10 +46,11 @@ fn piece(id: &str) -> Option<(RECT, IUIAutomationElement)> {
 fn invoke(e: &IUIAutomationElement) -> bool {
     unsafe { e.GetCurrentPattern(UIA_InvokePatternId) }.and_then(|p| p.cast::<IUIAutomationInvokePattern>()).and_then(|p| unsafe { p.Invoke() }).is_ok()
 }
-/// Un grand bouton allumé.
-fn lit() -> Option<RECT> {
-    let on = |e: &IUIAutomationElement| unsafe { e.GetCurrentPattern(UIA_TogglePatternId) }.and_then(|p| p.cast::<IUIAutomationTogglePattern>()).and_then(|t| unsafe { t.CurrentToggleState() }) == Ok(ToggleState_On);
-    buttons(panel()?).into_iter().find(|b| b.1.starts_with("Microsoft.QuickAction.") && b.2.right - b.2.left > 60 && on(&b.3)).map(|b| b.2)
+/// La couleur du plus clair des grands boutons : celui qui est allumé, s'il y en a un.
+fn lit(i: &image::RgbImage) -> Option<[f32; 3]> {
+    let all = buttons(panel()?);
+    let big = all.iter().filter(|b| b.1.starts_with("Microsoft.QuickAction.") && b.2.right - b.2.left > 60);
+    big.map(|b| hue(i, b.2)).max_by(|a, b| a.iter().sum::<f32>().total_cmp(&b.iter().sum()))
 }
 /// Sa couleur, à gauche de l'icône.
 fn hue(i: &image::RgbImage, r: RECT) -> [f32; 3] {
@@ -65,7 +66,7 @@ fn look(name: &str) -> (f32, Option<[f32; 3]>, [f32; 3]) {
     let i = photo(name);
     let r = piece("ControlCenterRegion").map(|p| p.0).unwrap_or_default();
     let bottom = RECT { left: r.left + 20, top: r.bottom - 40, right: r.left + 200, bottom: r.bottom - 10 };
-    (rim(&i, r.left, r.top), lit().map(|l| hue(&i, l)), mean(&i, bottom))
+    (rim(&i, r.left, r.top), lit(&i).filter(|c| is_white(*c) || c[2] > c[0] + 60.0), mean(&i, bottom))
 }
 
 pub fn run(part: &str) -> Result<()> {
@@ -78,6 +79,8 @@ pub fn run(part: &str) -> Result<()> {
 
 fn glass() -> Result<()> {
     ready();
+    // La première fois, il découvre encore l'écran : le bouton « Caster » ne s'allume qu'ensuite.
+    look("200-celui-de-windows");
     let (theirs, blue, dark) = look("200-celui-de-windows");
     info(&format!("celui de Windows : liseré {theirs:.0}, bouton allumé {blue:.0?}, fond {dark:.0?}"));
     dump("vide");
@@ -112,6 +115,11 @@ fn glass() -> Result<()> {
     check(shines(ours, theirs), &format!("le panneau est en verre : liseré {theirs:.0} puis {ours:.0}, fond {dark:.0?} puis {glass:.0?}"));
     check(blue.is_none() || white.is_some_and(is_white), &format!("un bouton allumé est blanc : {blue:.0?} puis {white:.0?}"));
     dump("rapide");
+    if ask("réveil", 1) {
+        pause(900);
+        photo("217-curseur-et-interrupteur");
+        // Fermé et rouvert, tout redevient normal, sauf l'interrupteur d'essai.
+    }
     // La lumière suit la souris.
     if let Some((r, _)) = piece("ControlCenterRegion") {
         let (x, y) = (r.left + 170, r.bottom - 24);
@@ -187,6 +195,18 @@ fn glass() -> Result<()> {
     back("216-glassdesk-ferme", "GlassDesk fermé");
     check(first.is_some() && host(QUICK.file) == first, &format!("ce programme n'est jamais tombé : {first:?}, puis {:?}", host(QUICK.file)));
     Ok(())
+}
+
+/// Avec deux écrans, il est en verre là où Windows le montre.
+pub fn two() {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // Les photos commencent au coin du premier des écrans.
+    let (x, y) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+    let t = open();
+    let i = photo("155-deux-ecrans-son-et-wifi");
+    let r = piece("ControlCenterRegion").map(|p| rim(&i, p.0.left - x, p.0.top - y));
+    check(inside() && r.is_some_and(|r| shines(r, 0.0)), &format!("deux écrans : le son et le Wi-Fi en verre, en {t:?}, liseré {r:.0?}"));
+    close();
 }
 
 fn rescue() -> Result<()> {

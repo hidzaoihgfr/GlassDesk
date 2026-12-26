@@ -60,6 +60,9 @@ Windows.UI.Xaml.Controls.CalendarView
 Windows.UI.Xaml.Application
 Windows.UI.Xaml.ResourceDictionary
 Windows.UI.Xaml.Style
+Windows.UI.Xaml.Controls.Primitives.RangeBase
+Windows.UI.Xaml.Controls.ToggleSwitch
+Windows.UI.Xaml.Controls.StackPanel
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border

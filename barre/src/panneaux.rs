@@ -454,9 +454,6 @@ struct Here {
     blurs: Vec<Blur>,
     /// Ses couleurs passées en blanc, pareil.
     inks: Vec<(u8, Ink)>,
-    /// Provisoire : quelques morceaux au hasard, pour remonter jusqu'aux racines.
-    #[cfg(feature = "essai")]
-    samples: Vec<DependencyObject>,
 }
 // Jamais libéré à la fin du fil : à ce moment-là, l'affichage de Windows n'est déjà plus là pour reprendre ses objets.
 thread_local!(static HERE: RefCell<ManuallyDrop<Here>> = RefCell::default());
@@ -490,16 +487,6 @@ impl Watcher_Impl {
 }
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, _: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
-        #[cfg(feature = "essai")]
-        safely(|| {
-            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if how != Remove && N.fetch_add(1, Relaxed) % 6 == 0 {
-                window();
-                if let Ok(d) = self.find(e) {
-                    HERE.with(|h| h.borrow_mut().samples.push(d));
-                }
-            }
-        });
         if !crate::LEFT.load(Relaxed) {
             safely(|| self.seen(e, how == Remove));
         }
@@ -658,7 +645,9 @@ fn hear(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         #[cfg(feature = "essai")]
-        DUMP => dump(),
+        DUMP if wp.0 == 0 => dump(),
+        #[cfg(feature = "essai")]
+        DUMP => rouse(),
         _ => {}
     }
 }
@@ -672,10 +661,8 @@ fn dump() {
     use std::io::Write;
     // Les racines : tout en haut, au-dessus des morceaux connus.
     let mut tops: Vec<DependencyObject> = vec![];
-    let mut from: Vec<DependencyObject> = pieces().iter().map(|p| p.what.clone()).collect();
-    from.extend(HERE.with(|h| h.borrow().samples.clone()));
-    for d in from {
-        let mut at = d;
+    for p in pieces() {
+        let mut at = p.what.clone();
         while let Ok(up) = VisualTreeHelper::GetParent(&at) {
             at = up;
         }
@@ -699,6 +686,43 @@ fn dump() {
             tree(d, &u, 0, &mut t);
         }
     }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-panneaux.txt") {
+        let _ = f.write_all(t.as_bytes());
+    }
+}
+/// Ces machines n'ont ni son ni Wi-Fi : le curseur du volume se réveille quand même, et un interrupteur comme celui de la page Wi-Fi
+/// se montre à côté, avec le style que Windows lui oublie.
+#[cfg(feature = "essai")]
+fn rouse() {
+    use std::io::Write;
+    let mut t = String::new();
+    for p in pieces().iter().filter(|p| p.kind == Kind::Tint) {
+        let mut at = p.what.clone();
+        while let Ok(up) = VisualTreeHelper::GetParent(&at) {
+            if let Ok(r) = up.cast::<RangeBase>() {
+                let done = r.cast::<Control>().and_then(|c| c.SetIsEnabled(true)).and_then(|_| up.SetValue(&RangeBase::ValueProperty()?, &PropertyValue::CreateDouble(62.0)?));
+                t += &format!("curseur réveillé : {done:?}\r\n");
+                break;
+            }
+            at = up;
+        }
+    }
+    // À la place du curseur, dans sa case.
+    let show = || -> Result<String> {
+        let Some(p) = pieces().into_iter().find(|p| p.kind == Kind::Glass && p.what.cast::<Grid>().is_ok()) else { return Ok("aucune plaque".into()) };
+        let s = ToggleSwitch::new()?;
+        s.SetIsOn(true)?;
+        let d: DependencyObject = s.cast()?;
+        let new = Piece { key: 0, kind: Kind::Switch, part: QUICK, what: d, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) };
+        let styled = new.straighten();
+        let f: FrameworkElement = s.cast()?;
+        f.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+        f.SetVerticalAlignment(VerticalAlignment::Bottom)?;
+        f.SetMargin(Thickness { Left: 16.0, Top: 0.0, Right: 0.0, Bottom: 8.0 })?;
+        p.what.cast::<Panel>()?.Children()?.Append(&s)?;
+        Ok(format!("style : {styled:?}, présent {}", f.Style().is_ok()))
+    };
+    t += &format!("interrupteur d'essai : {:?}\r\n", show());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-panneaux.txt") {
         let _ = f.write_all(t.as_bytes());
     }

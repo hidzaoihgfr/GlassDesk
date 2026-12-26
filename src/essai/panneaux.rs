@@ -79,6 +79,7 @@ pub fn run(part: &str) -> Result<()> {
     match part {
         "eveil" => waking(),
         "secours" => rescue(),
+        "memoire" => swell(),
         _ => glass(),
     }
 }
@@ -554,6 +555,47 @@ fn rescue() -> Result<()> {
     check(!ours(r) && apart(w, plain) < 5.0, &format!("de nouveau en sombre, celui de Windows est intact : {plain:.0?} et {w:.0?}"));
     desk.close();
     check(first.is_some() && panneaux::host() == first, &format!("le programme de Windows n'est jamais tombé : {first:?}, puis {:?}", panneaux::host()));
+    Ok(())
+}
+
+/// Provisoire : combien ce programme grossit, notification après notification, avec et sans GlassDesk.
+fn swell() -> Result<()> {
+    ready();
+    loud();
+    let all = ToastNotificationManager::History()?;
+    let flood = |n: usize| {
+        for i in 0..n {
+            let _ = toast(["Emma", "Lucas", "Banque"][i % 3], &format!("Message numéro {i}"), if i % 2 == 1 { "<actions><action content='Répondre' arguments='a'/></actions>" } else { "" });
+            until(4, || !windows().is_empty());
+            pause(350);
+            let _ = all.ClearWithId(&HSTRING::from(NAME));
+            until(4, || windows().is_empty());
+        }
+        weight()
+    };
+    let kb = || command("powershell -NoProfile -Command \"[int]((Get-Process ShellExperienceHost).PrivateMemorySize64 / 1KB); (Get-Process ShellExperienceHost).HandleCount\"").replace("\r\n", " Ko, poignées ");
+    flood(8);
+    println!("mémoire | Windows seul, départ : {}", kb());
+    for i in 1..=3 {
+        flood(16);
+        println!("mémoire | Windows seul, {} : {}", i * 16, kb());
+    }
+    let shared = settings(Look::Island, true);
+    shared.config.lock().toasts = true;
+    let desk = Desk::start(shared.clone());
+    pause(3000);
+    open_panel();
+    close_panel();
+    flood(8);
+    println!("mémoire | GlassDesk, départ : {}", kb());
+    for i in 1..=6 {
+        flood(16);
+        println!("mémoire | GlassDesk, {} : {}", i * 16, kb());
+    }
+    desk.close();
+    pause(1500);
+    flood(4);
+    println!("mémoire | GlassDesk fermé : {}", kb());
     Ok(())
 }
 

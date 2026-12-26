@@ -149,6 +149,11 @@ impl Windows {
         let under = make(UNDER, w!("Aperçus de GlassDesk"), None)?;
         // Le verre appartient à celle des aperçus : il reste toujours juste au-dessus.
         let glass = make(CLASS, w!("Alt + Tab de GlassDesk"), Some(under)).inspect_err(|_| drop(DestroyWindow(under)))?;
+        for (id, with) in [(1, MOD_ALT), (2, MOD_ALT | MOD_SHIFT)] {
+            if let Err(e) = RegisterHotKey(Some(glass), id, with, clavier::NOTHING.0 as u32) {
+                crate::journal!("Alt + Tab, raccourci : {e}");
+            }
+        }
         let front = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_front), 0, 0, WINEVENT_OUTOFCONTEXT);
         Ok(Windows { glass, under, front })
     }
@@ -383,10 +388,12 @@ impl Panel {
         if let Some(Err(e)) = self.canvas.as_mut().map(|c| c.resize(((r.right - r.left).max(8) as u32, (r.bottom - r.top).max(8) as u32))) {
             return self.lost(e);
         }
-        let px = |v: f32| ((v + AROUND) * self.scale).round() as i32;
-        for (t, v) in self.views.iter().zip(&self.b.layout.views) {
+        for ((t, v), w) in self.views.iter().zip(&self.b.layout.views).zip(&self.b.windows) {
             if let Some(t) = t {
-                t.place(RECT { left: px(v.min.x), top: px(v.min.y), right: px(v.max.x), bottom: px(v.max.y) });
+                // Un peu plus grand que le trou, sans se déformer : le bureau ne se voit jamais entre les deux.
+                let (c, hole) = ((v.center() + vec2(AROUND, AROUND)) * self.scale, v.size() * self.scale + vec2(2.0, 2.0));
+                let half = w.size * (hole.x / w.size.x).max(hole.y / w.size.y) / 2.0;
+                t.place(RECT { left: (c.x - half.x).floor() as i32, top: (c.y - half.y).floor() as i32, right: (c.x + half.x).ceil() as i32, bottom: (c.y + half.y).ceil() as i32 });
             }
         }
     }
@@ -398,6 +405,25 @@ impl Panel {
     fn is_past(&self) -> bool {
         self.left.is_none_or(|l| l.elapsed() > Duration::from_millis(250))
     }
+    /// Notre raccourci est-il arrivé ? Il donne le droit de passer devant, ou d'y mettre une autre fenêtre.
+    fn is_allowed(&self) -> bool {
+        unsafe { PeekMessageW(&mut MSG::default(), Some(self.glass), WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool()
+    }
+    /// Passe devant, comme celui de Windows : un jeu relâche alors la souris, et le menu ouvert s'en va. Alt est tenu : surtout ne
+    /// pas le presser à la place de la personne. `false` : tant pis, le clavier est lu ailleurs.
+    fn lead(&self, game: bool) -> bool {
+        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
+        if menu::try_front(self.glass) {
+            return true;
+        }
+        clavier::press(&[(clavier::NOTHING, false), (clavier::NOTHING, true)]);
+        let t = Instant::now();
+        while !self.is_allowed() && t.elapsed() < Duration::from_millis(25) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Un jeu reste chez lui : on ne se mêle jamais de son clavier.
+        menu::try_front(self.glass) || !game && menu::front_quietly(self.glass)
+    }
     /// Un premier Tab. Tout se prépare ; le panneau se montrera si Alt reste tenu.
     fn begin(&mut self, back: bool) {
         if self.phase != Phase::Hidden {
@@ -405,6 +431,8 @@ impl Panel {
             self.hide();
         }
         self.events.clear();
+        #[cfg(feature = "essai")]
+        SEEN.lock().0.clear();
         self.list(back);
         if self.b.windows.is_empty() {
             // Rien d'ouvert : rien à montrer.
@@ -429,10 +457,7 @@ impl Panel {
         if self.canvas.is_none() {
             return;
         }
-        // Devant, comme celui de Windows : un jeu relâche alors la souris. Sinon tant pis, le clavier est lu ailleurs. Alt est
-        // tenu : surtout ne pas le presser à la place de la personne.
-        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
-        let ahead = if game { menu::try_front(self.glass) } else { menu::front_quietly(self.glass) };
+        let ahead = self.lead(game);
         if self.b.back.is_none() || self.is_past() {
             let back = self.camera.take(r).unwrap_or_else(|| behind(r, self.soft()));
             self.b.back = Some(self.ctx.load_texture("derrière", back, TextureOptions::LINEAR));
@@ -458,19 +483,25 @@ impl Panel {
         }
     }
     /// Alt est relâché, ou une fenêtre a été cliquée : on y va.
-    fn go(&mut self) {
+    fn go(&mut self, released: bool) {
         let Some(w) = self.b.windows.get(self.b.chosen).map(|w| HWND(w.id as *mut _)).filter(|_| self.is_seen() || matches!(self.phase, Phase::Waiting(_))) else {
             return self.close();
         };
-        // Le relâchement d'Alt est pour ce qui est encore devant, jamais pour la fenêtre qui arrive.
-        let t = Instant::now();
-        while unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } < 0 && t.elapsed() < Duration::from_millis(15) {
+        // Le relâchement d'Alt est pour ce qui est encore devant, jamais pour la fenêtre qui arrive. Notre raccourci l'accompagne.
+        let (t, mut allowed) = (Instant::now(), false);
+        while released && t.elapsed() < Duration::from_millis(25) {
+            allowed |= self.is_allowed();
+            if allowed && unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } >= 0 {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
         if unsafe { !IsWindow(Some(w)).as_bool() } {
             return self.quit();
         }
-        unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
+        if !allowed {
+            unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) };
+        }
         ouvertes::go(w);
         if unsafe { GetForegroundWindow() } == self.glass {
             // Windows a hésité : une deuxième demande, plus directe.
@@ -505,7 +536,7 @@ impl Panel {
                     self.next = Some(Instant::now());
                 }
             }
-            Word::Go => self.go(),
+            Word::Go => self.go(true),
             Word::Quit => self.quit(),
             Word::News => {
                 let known = ICONS.lock();
@@ -656,12 +687,12 @@ impl Panel {
         {
             let names: Vec<&str> = self.b.windows.iter().map(|w| w.name.as_str()).collect();
             let mut seen = SEEN.lock();
-            seen.0 = format!("montré={:.0} choix={} parmi {names:?}", shown * 100.0, self.b.windows.get(self.b.chosen).map_or("rien", |w| w.name.as_str()));
+            seen.0 = format!("montré={:.0} choix={} parmi {}", shown * 100.0, self.b.windows.get(self.b.chosen).map_or("rien", |w| w.name.as_str()), names.join(" | "));
             seen.2 = self.b.layout.tiles.iter().map(|t| (self.place.left + ((t.center().x + AROUND) * s) as i32, self.place.top + ((t.center().y + AROUND) * s) as i32)).collect();
         }
         if let Some(i) = clicked.filter(|_| self.is_seen()) {
             self.b.chosen = i;
-            self.go();
+            self.go(false);
         }
     }
 }

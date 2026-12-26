@@ -14,7 +14,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Nos propres touches, pour les reconnaître au passage.
 pub const MARK: usize = 0x474c4153;
 /// Une touche qui n'existe sur aucun clavier. Glissée au milieu, elle empêche Windows de croire qu'une touche a été pressée seule.
+/// Avec la touche Windows ou Alt, elle forme aussi un raccourci réservé à nos fenêtres : Windows laisse toujours passer devant
+/// celle dont on vient de presser le raccourci.
 pub const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// Une autre qui n'existe pas non plus, sans raccourci.
+pub const QUIET: VIRTUAL_KEY = VIRTUAL_KEY(0x97);
 /// Guetter aussi pendant un jeu, ou autre chose en plein écran ? Sinon, plus rien n'est écouté tant qu'il est devant.
 pub static OVER: AtomicBool = AtomicBool::new(true);
 

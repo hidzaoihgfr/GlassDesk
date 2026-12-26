@@ -20,6 +20,8 @@ jobs:
           - { nom: arm-jeux, os: windows-11-arm, partie: alttab jeux }
           - { nom: x64-jeux, os: windows-latest, partie: alttab jeux }
           - { nom: x64-deux, os: windows-latest, partie: deux }
+          - { nom: arm-modeste, os: windows-11-arm, partie: alttab modeste }
+          - { nom: x64-modeste, os: windows-latest, partie: alttab modeste }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

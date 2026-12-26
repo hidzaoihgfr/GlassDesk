@@ -1,7 +1,7 @@
 //! Alt + Tab : les touches. Ne comptent que Tab avec Alt puis, tant que le panneau est là, Échap, les flèches, et Alt qui se
 //! relâche. Toutes les autres passent, telles quelles, et rien n'est gardé.
 use super::bascule::{ASK, GO, QUIT, STEP};
-use super::clavier::{plain, press, Ear, Line, MARK, NOTHING};
+use super::clavier::{plain, press, Ear, Line, MARK, NOTHING, QUIET};
 use super::economiseur;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use windows::core::w;
@@ -61,7 +61,8 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         if ON.swap(false, Relaxed) {
             LINE.tell(GO, 0, 0);
         }
-        press(&[(NOTHING, false), (NOTHING, true), (k, true)]);
+        // Le raccourci en dernier : il donne au panneau le droit de choisir qui passe devant.
+        press(&[(QUIET, false), (QUIET, true), (NOTHING, false), (NOTHING, true), (k, true)]);
         return true;
     }
     let Some(i) = OURS.iter().position(|o| *o == k) else { return false };
@@ -73,7 +74,7 @@ fn keep(k: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         (VK_TAB, on) if alt => {
             let back = held(VK_SHIFT) as usize;
             // Alt + Maj, pressées seules, changent la langue du clavier : une touche de plus, et Windows n'y pense plus.
-            let alone = || if back == 1 { press(&[(NOTHING, false), (NOTHING, true)]) };
+            let alone = || if back == 1 { press(&[(QUIET, false), (QUIET, true)]) };
             if on {
                 alone();
                 LINE.tell(STEP, back, 0)

@@ -110,7 +110,16 @@ fn their_names() -> Vec<String> {
             (0..all.Length()?).map(|i| Ok(all.GetElement(i)?.CurrentName()?.to_string())).collect()
         }
     };
-    read().unwrap_or_else(|e| vec![e.to_string()])
+    // Il met un moment à se décrire.
+    let mut v = vec![];
+    for _ in 0..6 {
+        v = read().unwrap_or_else(|e| vec![e.to_string()]);
+        if v.len() > 1 {
+            break;
+        }
+        pause(250);
+    }
+    v
 }
 fn state() -> String {
     SEEN.lock().0.clone()
@@ -123,9 +132,7 @@ fn chosen(name: &str) -> bool {
     is(&format!("choix={name} "))
 }
 fn our_names() -> Vec<String> {
-    let s = state();
-    let Some((_, l)) = s.split_once("parmi [") else { return vec![] };
-    l.trim_end_matches(']').split("\", \"").map(|n| n.trim_matches('"').to_string()).collect()
+    state().split_once(" parmi ").map(|(_, l)| l.split(" | ").map(String::from).collect()).unwrap_or_default()
 }
 fn down(k: VIRTUAL_KEY) {
     key(k, false);
@@ -172,8 +179,13 @@ fn theirs_too(when: &str) {
 pub fn run(part: &str) -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     kill(&["wsl.exe"]);
+    if part == "modeste" {
+        return modest();
+    }
     let shared = settings(Look::Island, true);
     shared.config.lock().tab = true;
+    // Sur ces machines, le menu de Windows s'ouvre parfois tout seul, et garde la main.
+    tidy();
     let desk = Desk::start(shared.clone());
     let t = ready();
     check(t.is_some(), &format!("prêt en {t:?}"));
@@ -218,13 +230,15 @@ fn compare(shared: &Shared, desk: &Desk, what: &str, n: u8, stage: impl Fn()) {
     let up = open();
     is("montré=100");
     let b = our_names();
-    photo(&format!("92-le-notre-{n}"));
+    picture(&format!("92-le-notre-{n}"));
     tap(VK_ESCAPE);
     release();
+    // Les fenêtres de la machine, ouvertes avant GlassDesk, ne comptent pas : il n'a pas pu les voir passer.
+    let mine = |v: Vec<String>| v.into_iter().filter(|n| ["Alpha", "Bravo", "Charlie", "Dessus", "Outil", "Cachée", "Fille"].iter().any(|k| n.starts_with(k))).collect::<Vec<_>>();
+    let (a, b) = (mine(a), mine(b));
     info(&format!("Windows : {a:?}"));
     info(&format!("GlassDesk : {b:?}, {}", state().split(" parmi").next().unwrap_or_default()));
-    let same = a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.starts_with(b.as_str()) || b.starts_with(a.as_str()));
-    check(up.is_some() && !b.is_empty() && (same || a.is_empty()), &format!("{what} : les mêmes {} fenêtres, dans le même ordre", b.len()));
+    check(up.is_some() && a == b && a.len() >= 3, &format!("{what} : les mêmes {} fenêtres, dans le même ordre", b.len()));
 }
 
 fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
@@ -232,7 +246,8 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     println!("--- les gestes");
     mouse_to(700, 600);
     let t = open();
-    check(t.is_some() && is("montré=100") && front() == panel(), &format!("Alt + Tab : ouvert en {t:?} ms, devant tout ({:?} ms depuis Tab, d'après lui)", SEEN.lock().1.last()));
+    let whole = is("montré=100");
+    check(t.is_some() && whole && front() == panel(), &format!("Alt + Tab : ouvert en {t:?} ms, devant tout ({:?} ms depuis Tab, d'après lui)", SEEN.lock().1.last()));
     check(chosen("Bravo") && our_names().first().is_some_and(|n| n == "Charlie"), &format!("la fenêtre d'avant est déjà choisie : {}", state()));
     pause(500);
     photo("90-alt-tab");
@@ -255,6 +270,16 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     check(t.is_some() && soon(1500, || b.is_front()).is_some(), &format!("Alt relâché : Bravo est devant, le panneau parti en {t:?} ms"));
     let heard = [a.news(), b.news(), c.news()];
     check(heard.iter().all(|h| !h.iter().any(|t| t == "menu" || ["0x58", "0x59", "0x5a"].iter().any(|k| t.contains(k)))), &format!("aucune touche n'est allée ailleurs, aucun menu ne s'est ouvert : {heard:?}"));
+
+    // Pour être sûr que ces fenêtres le diraient.
+    b.news();
+    tap(VK_LMENU);
+    pause(250);
+    let heard = b.news();
+    tap(VK_ESCAPE);
+    pause(150);
+    check(heard.iter().any(|t| t == "menu"), &format!("Alt tout seul, lui, ouvre bien leur menu : {heard:?}"));
+    b.news();
 
     println!("--- Échap");
     open();
@@ -328,12 +353,14 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
 
     println!("--- les cas délicats");
     unsafe {
+        a.come();
         c.come();
         let _ = ShowWindow(c.window(), SW_MAXIMIZE);
         pause(500);
         let _ = ShowWindow(c.window(), SW_MINIMIZE);
-        pause(700);
-        a.come();
+        // Windows met alors devant celle d'avant.
+        soon(1500, || a.is_front());
+        pause(500);
         open();
         check(chosen("Charlie"), "réduite, elle garde sa place dans la liste");
         photo("94-une-fenetre-reduite");
@@ -374,13 +401,33 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     check(t.is_some() && !ours(), "Ctrl + Alt + Tab");
     tap(VK_ESCAPE);
     pause(600);
-    let had = shown();
     keys("win+tab");
-    let new = || shown().into_iter().filter(|s| !had.contains(s) && s.starts_with("explorer.exe")).collect::<Vec<_>>();
-    let t = soon(3000, || !new().is_empty());
-    check(t.is_some() && !ours(), &format!("Windows + Tab : {:?}", new()));
+    let t = soon(3500, || describe(front()).starts_with("explorer.exe / Xaml"));
+    check(t.is_some() && !ours(), &format!("Windows + Tab, en {t:?} ms : {}", describe(front())));
     tap(VK_ESCAPE);
     pause(900);
+
+    println!("--- depuis le menu de Windows, qui garde la main");
+    for brief in [false, true] {
+        a.come();
+        b.come();
+        crate::win::touche::theirs(false);
+        let there = soon(3000, super::menu::theirs);
+        pause(900);
+        if brief {
+            keys("alt+tab");
+        } else {
+            open();
+            let whole = is("montré=100") && front() == panel();
+            picture("88-depuis-le-menu-de-windows");
+            check(whole, &format!("ouvert devant lui ({there:?}) : {}", describe(front())));
+            release();
+        }
+        // Rien d'autre n'était devant : on revient à la dernière.
+        let t = soon(2000, || b.is_front());
+        check(t.is_some() && !super::menu::theirs(), &format!("{} : on revient à la dernière fenêtre, en {t:?} ms : {}", if brief { "un appui bref" } else { "Alt relâché" }, describe(front())));
+        tidy();
+    }
 
     println!("--- le menu Démarrer ouvert, puis l'écran de veille");
     b.come();
@@ -614,6 +661,80 @@ fn over_games() -> Result<()> {
         drop(g);
         pause(1500);
     }
+    Ok(())
+}
+
+/// Les droits du programme à qui est cette fenêtre : 0x2000 pour tout le monde, 0x3000 pour un administrateur.
+fn rights(h: HWND) -> u32 {
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::*;
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+        let (mut token, mut b, mut n) = (HANDLE::default(), [0u8; 256], 0);
+        let ok = OpenProcessToken(p, TOKEN_QUERY, &mut token).is_ok() && GetTokenInformation(token, TokenIntegrityLevel, Some(b.as_mut_ptr() as *mut _), 256, &mut n).is_ok();
+        let r = if ok {
+            let sid = (*(b.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+            *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) as u32 - 1)
+        } else {
+            0
+        };
+        let _ = CloseHandle(token);
+        let _ = CloseHandle(p);
+        r
+    }
+}
+/// GlassDesk sans droits particuliers, comme chez tout le monde, face à des fenêtres lancées en administrateur.
+fn modest() -> Result<()> {
+    let low = |what: &str| std::process::Command::new("runas").args(["/trustlevel:0x20000", what]).output().map(|o| format!("{} {}", o.status, String::from_utf8_lossy(&o.stdout).trim())).unwrap_or_else(|e| e.to_string());
+    info(&low(&format!("{} --essai-menu-seul", std::env::current_exe()?.display())));
+    let t = until(30, || !panel().is_invalid());
+    pause(5000);
+    let [a, b, _c] = papers();
+    let mine = rights(a.window());
+    check(t.is_some() && rights(panel()) == 0x2000 && mine >= 0x3000, &format!("GlassDesk en {t:?}, avec les droits de tout le monde : {:#x}, face à {mine:#x}", rights(panel())));
+    // Windows lui cache les touches tapées dans une fenêtre d'administrateur : c'est donc le sien qui s'ouvre.
+    b.come();
+    theirs_too("depuis une fenêtre d'administrateur");
+    info(&low("notepad.exe"));
+    let plain = || crate::win::ouvertes::all().into_iter().find(|h| describe(*h).to_lowercase().starts_with("notepad.exe"));
+    until(12, || plain().is_some());
+    pause(2500);
+    let Some(n) = plain() else { return Err(anyhow::anyhow!("le bloc-notes ne s'est pas ouvert")) };
+    let come = || {
+        unsafe { SwitchToThisWindow(n, true) };
+        soon(1500, || front() == n);
+        pause(500);
+    };
+    come();
+    info(&format!("devant : {}, droits {:#x}", describe(front()), rights(front())));
+    let t = open();
+    pause(1200);
+    photo("89-droits-ordinaires");
+    let ours_up = ours();
+    release();
+    check(t.is_some() && ours_up && soon(1500, || b.is_front()).is_some(), &format!("depuis une fenêtre ordinaire, le nôtre, en {t:?} ms, et il va dans une fenêtre d'administrateur : {}", describe(front())));
+    // Réduite, elle aussi.
+    unsafe {
+        let _ = ShowWindow(b.window(), SW_MINIMIZE);
+    }
+    pause(600);
+    b.come();
+    unsafe {
+        let _ = ShowWindow(b.window(), SW_MINIMIZE);
+    }
+    pause(700);
+    come();
+    let up_ = open();
+    pause(900);
+    release();
+    let back = soon(2000, || b.is_front() && !unsafe { IsIconic(b.window()) }.as_bool());
+    check(up_.is_some() && back.is_some(), &format!("et même réduite, elle revient : {back:?} ms, devant {}", describe(front())));
+    kill(&["notepad.exe"]);
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(panel(), Some(&mut pid)) };
+    let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
     Ok(())
 }
 

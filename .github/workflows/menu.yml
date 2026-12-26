@@ -13,16 +13,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-bouton1, os: windows-11-arm, partie: bouton }
-          - { nom: arm-bouton2, os: windows-11-arm, partie: bouton }
-          - { nom: x64-bouton1, os: windows-latest, partie: bouton }
-          - { nom: arm-departs, os: windows-11-arm, partie: departs }
-          - { nom: x64-departs, os: windows-latest, partie: departs }
+          - { nom: arm-neuf1, os: windows-11-arm, partie: jeux }
+          - { nom: arm-neuf2, os: windows-11-arm, partie: jeux }
+          - { nom: arm-vieux1, os: windows-11-arm, partie: jeux, vieux: oui }
+          - { nom: arm-vieux2, os: windows-11-arm, partie: jeux, vieux: oui }
+          - { nom: x64-neuf1, os: windows-latest, partie: jeux }
+          - { nom: x64-neuf2, os: windows-latest, partie: jeux }
+          - { nom: x64-vieux1, os: windows-latest, partie: jeux, vieux: oui }
+          - { nom: x64-vieux2, os: windows-latest, partie: jeux, vieux: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Avec la barre d'avant
+        if: matrix.vieux == 'oui'
+        shell: pwsh
+        run: |
+          git fetch -q --depth=1 origin 3c51c778a8c9bddfecd29795e044bc31f2cb95d8
+          git checkout -q FETCH_HEAD -- barre/src src/win/barre.rs
+          Select-String "GlassDeskBarre" barre/src/lib.rs
       - name: Outils vidéo de Windows
         if: startsWith(matrix.nom, 'x64')
         shell: pwsh

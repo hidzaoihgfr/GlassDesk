@@ -5,6 +5,7 @@ pub mod barre;
 pub mod bureau;
 pub mod carte;
 pub mod depot;
+pub mod dessus;
 pub mod ecrans;
 pub mod fenetres;
 pub mod fond;

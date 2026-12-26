@@ -1,7 +1,7 @@
 //! Le menu Démarrer en verre, côté Windows : sa fenêtre, toujours prête, ce qui la remplit, et ce qu'il fait.
 //! Une seule règle : tout ce que Windows dit à la fenêtre est noté, puis lu l'un après l'autre par le même fil.
 use super::peintre::Canvas;
-use super::{applis, arret, reseau, touche, veille, zone};
+use super::{applis, arret, dessus, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
 use crate::menu::temps::Now;
@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThread, Get
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{ITaskbarList2, SHAppBarMessage, TaskbarList, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
+use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("GlassDeskMenu");
@@ -382,24 +382,6 @@ fn is_shell(h: HWND) -> bool {
     matches!(String::from_utf16_lossy(&b[..n]).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "")
 }
 
-/// Un jeu cache la barre des tâches, même quand il n'est plus devant. Dire à Windows qu'il n'est plus en plein écran la fait revenir ;
-/// dès que ce jeu reprend la main, Windows la renvoie derrière de lui-même. Le jeu, lui, n'en sait rien.
-fn show_bar(game: HWND) {
-    let game = game.0 as isize;
-    std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let say = || -> Result<()> {
-            let list: ITaskbarList2 = CoCreateInstance(&TaskbarList, None, CLSCTX_ALL)?;
-            list.HrInit()?;
-            Ok(list.MarkFullscreenWindow(HWND(game as *mut _), false)?)
-        };
-        if let Err(e) = say() {
-            crate::journal!("menu Démarrer, la barre par-dessus un jeu : {e:#}");
-        }
-        CoUninitialize();
-    });
-}
-
 // ---------------- Le menu ----------------
 
 #[derive(Clone, Copy, PartialEq)]
@@ -563,7 +545,7 @@ impl Face {
             self.phase = Phase::Opening(Instant::now());
             (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
             if self.lead(false, game).is_some() && game {
-                show_bar(before);
+                dessus::show(before);
             }
             return;
         }
@@ -583,7 +565,7 @@ impl Face {
         }
         // Comme avec le menu de Windows, la barre des tâches revient par-dessus le jeu.
         if game {
-            show_bar(before);
+            dessus::show(before);
         }
         self.menu.reset();
         // Fermé à l'instant, et encore à l'écran peut-être : il se photographierait lui-même. Ce qu'il y a derrière n'a pas changé.
@@ -637,6 +619,7 @@ impl Face {
             let _ = ShowWindow(self.h, SW_HIDE);
         }
         self.left = Some(Instant::now());
+        dessus::look();
     }
 
     fn hear(&mut self, w: Word) -> bool {

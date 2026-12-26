@@ -1,6 +1,6 @@
 //! La touche Windows, quand elle est pressée seule. Les autres touches ne servent qu'à savoir si elle fait partie d'un
 //! raccourci : elles passent toutes, telles quelles, et rien n'est gardé.
-use super::{menu, veille};
+use super::{dessus, menu, veille};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use windows::core::{w, PCWSTR};
@@ -220,6 +220,7 @@ impl Guard {
                     *hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), me, 0).ok();
                 }
                 WATCHING.store(hook.is_some(), Relaxed);
+                dessus::look();
             };
             look(&mut hook);
             SetTimer(Some(mine), LOOK, 250, None);
@@ -238,6 +239,7 @@ impl Guard {
                 let _ = UnhookWindowsHookEx(h);
             }
             WATCHING.store(false, Relaxed);
+            dessus::leave();
         });
         Guard { thread: made.recv().unwrap_or_default(), join: Some(join) }
     }

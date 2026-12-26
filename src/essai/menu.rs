@@ -565,6 +565,12 @@ impl Game {
     fn news(&self) -> Vec<String> {
         std::mem::take(&mut *self.heard.lock())
     }
+    /// La même chose, une fois ceci arrivé. Ces machines sont lentes.
+    fn news_with(&self, what: &str) -> Vec<String> {
+        soon(1500, || self.heard.lock().iter().any(|t| t == what));
+        pause(150);
+        self.news()
+    }
     /// Combien d'images par seconde en ce moment.
     fn pace(&self) -> u32 {
         let n = self.images.load(Ordering::Relaxed);
@@ -591,90 +597,6 @@ fn mouse_is_free() -> bool {
         let _ = GetCursorInfo(&mut c);
         r.right - r.left >= GetSystemMetrics(SM_CXVIRTUALSCREEN) && c.flags == CURSOR_SHOWING
     }
-}
-
-/// Comment la barre repart-elle derrière le jeu ? Plusieurs façons, à plusieurs vitesses.
-pub fn bar_after_game() -> Result<()> {
-    use windows::Win32::UI::Shell::*;
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let desk = Desk::start(settings(Look::Island, true));
-    until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
-    pause(2500);
-    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }?;
-    let top = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
-    let watch = |ms: u64| {
-        let (t, mut last, mut v) = (Instant::now(), None, vec![]);
-        while t.elapsed() < Duration::from_millis(ms) {
-            let now = (bar_is_seen(), top(tray));
-            if last != Some(now) {
-                v.push((t.elapsed().as_millis(), now.0, now.1));
-                last = Some(now);
-            }
-            pause(4);
-        }
-        v
-    };
-    let list: ITaskbarList2 = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_ALL)? };
-    unsafe { list.HrInit()? };
-    for way in ["rien", "faux à 90 ms", "faux à 300 ms", "vrai à 90 ms", "vrai puis faux à 90 ms", "faux deux fois, 90 et 400 ms"] {
-        let g = Game::start(Kind::Borderless)?;
-        soon(3000, || g.is_front());
-        pause(1200);
-        let h = HWND(g.window as *mut _);
-        let mark = |on: bool| unsafe { drop(list.MarkFullscreenWindow(h, on)) };
-        for (i, stay) in [0u64, 0, 100, 100, 300, 300, 900].into_iter().enumerate() {
-            keys("win");
-            soon(1500, ours);
-            pause(stay);
-            let up = bar_is_seen();
-            keys(if i % 2 == 0 { "win" } else { "esc" });
-            soon(1500, || g.is_front());
-            let t = Instant::now();
-            let mut v = watch(90);
-            match way {
-                "faux à 90 ms" => mark(false),
-                "vrai à 90 ms" => mark(true),
-                "vrai puis faux à 90 ms" => {
-                    mark(true);
-                    mark(false);
-                }
-                "faux à 300 ms" => {
-                    v.extend(watch(210));
-                    mark(false);
-                }
-                "faux deux fois, 90 et 400 ms" => {
-                    mark(false);
-                    v.extend(watch(310));
-                    mark(false);
-                }
-                _ => {}
-            }
-            let at = t.elapsed().as_millis();
-            v.extend(watch(1100).into_iter().map(|(t, a, b)| (t + at, a, b)));
-            println!("RETOUR {way} : resté {stay} ms, barre pendant {up} ; {v:?} ; jeu devant {} ; à la fin {}", g.is_front(), if bar_is_seen() { "BARRE DEVANT" } else { "bien rangée" });
-        }
-        // Le même jeu passe en fenêtre : la barre doit revenir, et rester.
-        let before = bar_is_seen();
-        unsafe {
-            SetWindowLongPtrW(h, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
-            let _ = SetWindowPos(h, None, 60, 60, 700, 500, SWP_NOZORDER | SWP_FRAMECHANGED);
-        }
-        pause(200);
-        click(300, 300, false);
-        let v = watch(1500);
-        println!("FENÊTRE après « {way} » : barre avant {before}, ensuite {v:?}, jeu devant {}", g.is_front());
-        // Puis de nouveau en plein écran.
-        unsafe {
-            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
-            let _ = SetWindowPos(h, None, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
-        }
-        let v = watch(1500);
-        println!("PLEIN ÉCRAN à nouveau : {v:?}, jeu devant {}", g.is_front());
-        drop(g);
-        pause(900);
-    }
-    desk.close();
-    Ok(())
 }
 
 /// Par-dessus de vrais jeux : il s'ouvre, prend les touches, puis rend tout comme il l'a trouvé.
@@ -750,7 +672,8 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         }
         let times = SEEN.lock().1.clone();
         check(opened == 5 && closed == 5 && back == 5, &format!("par-dessus le jeu, ouvert {opened} fois sur 5, refermé {closed} fois, et le jeu revient devant {back} fois ; en {:?} ms", times.iter().map(|t| t.round()).collect::<Vec<_>>()));
-        check(!bar_is_seen(), "le jeu revenu, la barre n'est pas restée devant lui");
+        let low = soon(1500, || !bar_is_seen());
+        check(low.is_some(), &format!("le jeu revenu, la barre repart derrière lui en {low:?} ms"));
         info(&format!("le jeu a vu : {:?}", g.news()));
 
         keys("win");
@@ -765,8 +688,7 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         keys("esc");
         soon(1500, || g.is_front());
         keys("a");
-        pause(300);
-        let n = g.news();
+        let n = g.news_with("touche 0x41");
         check(n.iter().any(|t| t == "touche 0x41"), &format!("et le jeu les retrouve ensuite : {n:?}"));
 
         keys("win");
@@ -776,8 +698,7 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         click(60, 200, false);
         let gone = soon(1500, || !ours()).is_some();
         let again = soon(1500, || g.is_front()).is_some();
-        pause(200);
-        let n = g.news();
+        let n = g.news_with("clic");
         check(gone && again && n.iter().filter(|t| *t == "clic").count() == 1, &format!("un clic sur le jeu referme le menu, et le jeu le reçoit une fois : {n:?}"));
         check(g.pace() > 0 && !bar_is_seen(), "le jeu tourne toujours, sans la barre par-dessus");
 
@@ -790,8 +711,7 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         let gone = soon(1500, || !ours()).is_some();
         let again = soon(1500, || g.is_front()).is_some();
         let low = soon(1500, || !bar_is_seen());
-        pause(200);
-        let n = g.news();
+        let n = g.news_with("clic");
         check(gone && again && low.is_some() && n.iter().filter(|t| *t == "clic").count() == 1, &format!("juste au bord aussi, et la barre repart en {low:?} ms : {n:?}"));
 
         // Un clic sur la barre : elle reste, jusqu'au retour dans le jeu.
@@ -807,7 +727,8 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         click(60, 200, false);
         let again = soon(1500, || g.is_front()).is_some();
         let low = soon(2500, || !bar_is_seen());
-        check(gone && kept && again && low.is_some(), &format!("un clic sur la barre la garde devant ({kept}), un clic dans le jeu la renvoie derrière en {low:?} ms"));
+        // Un jeu toujours au-dessus des autres fenêtres l'est aussi de la barre.
+        check(gone && (kept || kind == Kind::Above) && again && low.is_some(), &format!("un clic sur la barre la garde devant ({kept}), un clic dans le jeu la renvoie derrière en {low:?} ms"));
 
         // Une application lancée depuis le menu passe devant le jeu.
         if kind == Kind::Borderless {
@@ -833,6 +754,40 @@ fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     pause(1500);
     check(open(), "les jeux fermés, il s'ouvre comme d'habitude");
     tidy();
+
+    println!("--- un jeu qui passe en fenêtre, puis GlassDesk fermé");
+    let g = Game::start(Kind::Borderless)?;
+    soon(3000, || g.is_front());
+    pause(1000);
+    let h = HWND(g.window as *mut _);
+    keys("win");
+    soon(1500, ours);
+    pause(400);
+    keys("esc");
+    soon(1500, || g.is_front());
+    let low = soon(1500, || !bar_is_seen());
+    unsafe {
+        SetWindowLongPtrW(h, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
+        let _ = SetWindowPos(h, None, 60, 60, 700, 500, SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+    let up = soon(2500, bar_is_seen);
+    pause(900);
+    check(low.is_some() && up.is_some() && bar_is_seen(), &format!("le jeu mis en fenêtre, la barre est là en {up:?} ms, et y reste"));
+    unsafe {
+        SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+        let _ = SetWindowPos(h, None, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
+    }
+    let low = soon(2500, || !bar_is_seen());
+    check(low.is_some(), &format!("de nouveau en plein écran, elle repart en {low:?} ms"));
+    // Fermé alors que son menu est ouvert par-dessus le jeu.
+    keys("win");
+    soon(1500, ours);
+    pause(500);
+    desk.close();
+    pause(300);
+    click(60, 200, false);
+    let low = soon(2500, || !bar_is_seen());
+    check(g.is_front() && low.is_some(), &format!("GlassDesk fermé à ce moment-là, la barre repart aussi en {low:?} ms"));
     Ok(())
 }
 fn finish(h: isize) {

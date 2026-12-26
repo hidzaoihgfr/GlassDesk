@@ -13,8 +13,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-barre, os: windows-11-arm, partie: barre }
-          - { nom: x64-barre, os: windows-latest, partie: barre }
+          - { nom: arm-jeux, os: windows-11-arm, partie: jeux }
+          - { nom: arm-jeux2, os: windows-11-arm, partie: jeux }
+          - { nom: x64-jeux, os: windows-latest, partie: jeux }
+          - { nom: arm-secours, os: windows-11-arm, partie: secours }
+          - { nom: arm-gestes, os: windows-11-arm, partie: gestes }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -69,7 +72,7 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
-          if ("${{ matrix.partie }}" -eq "barre") { target\release\glassdesk.exe --essai-barre-jeu } else { target\release\glassdesk.exe --essai-menu ${{ matrix.partie }} }
+          target\release\glassdesk.exe --essai-menu ${{ matrix.partie }}
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c

@@ -13,26 +13,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-neuf1, os: windows-11-arm, partie: jeux }
-          - { nom: arm-neuf2, os: windows-11-arm, partie: jeux }
-          - { nom: arm-vieux1, os: windows-11-arm, partie: jeux, vieux: oui }
-          - { nom: arm-vieux2, os: windows-11-arm, partie: jeux, vieux: oui }
-          - { nom: x64-neuf1, os: windows-latest, partie: jeux }
-          - { nom: x64-neuf2, os: windows-latest, partie: jeux }
-          - { nom: x64-vieux1, os: windows-latest, partie: jeux, vieux: oui }
-          - { nom: x64-vieux2, os: windows-latest, partie: jeux, vieux: oui }
+          - { nom: arm-jeux1, os: windows-11-arm, partie: jeux }
+          - { nom: arm-jeux2, os: windows-11-arm, partie: jeux }
+          - { nom: arm-jeux3, os: windows-11-arm, partie: jeux }
+          - { nom: arm-jeux4, os: windows-11-arm, partie: jeux }
+          - { nom: x64-jeux1, os: windows-latest, partie: jeux }
+          - { nom: x64-jeux2, os: windows-latest, partie: jeux }
+          - { nom: arm-alttab, os: windows-11-arm, partie: alttab jeux }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Avec la barre d'avant
-        if: matrix.vieux == 'oui'
-        shell: pwsh
-        run: |
-          git fetch -q --depth=1 origin 3c51c778a8c9bddfecd29795e044bc31f2cb95d8
-          git checkout -q FETCH_HEAD -- barre/src src/win/barre.rs
-          Select-String "GlassDeskBarre" barre/src/lib.rs
       - name: Outils vidéo de Windows
         if: startsWith(matrix.nom, 'x64')
         shell: pwsh

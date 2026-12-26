@@ -620,6 +620,9 @@ fn desk() -> Result<()> {
     pause(1500);
     photo("10-ilot");
     let apps: Vec<_> = ["charmap.exe", "notepad.exe", "mspaint.exe"].iter().filter_map(|a| std::process::Command::new(a).spawn().ok()).collect();
+    // La première fois, le Bloc-notes met parfois plus de dix secondes à s'ouvrir : la barre bougerait au milieu des photos.
+    let t = until(30, || menu::shown().iter().any(|w| w.to_lowercase().starts_with("notepad.exe")));
+    println!("        le Bloc-notes est là en {t:?}");
     pause(4500);
     mouse((-90, -22), (30, -22));
     pause(700);

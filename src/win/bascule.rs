@@ -57,6 +57,10 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 #[cfg(feature = "essai")]
 pub static SEEN: Mutex<(String, Vec<f32>, Vec<(i32, i32)>)> = Mutex::new((String::new(), vec![], vec![]));
 
+/// Est-ce le panneau ?
+pub fn is_mine(h: HWND) -> bool {
+    h.0 as isize == WINDOW.load(Relaxed)
+}
 fn post(message: u32) {
     let h = WINDOW.load(Relaxed);
     if h != 0 {

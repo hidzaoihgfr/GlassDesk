@@ -478,6 +478,13 @@ impl Face {
             let _ = unsafe { SetWindowPos(self.h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE) };
         }
     }
+    /// Un vieux jeu en plein écran se réduit tout seul quand il perd la main, et Windows met alors une autre fenêtre devant. Personne
+    /// n'a rien demandé : aucun clic, et ce n'est pas notre Alt + Tab.
+    fn is_dropped(&self) -> bool {
+        let there = unsafe { GetForegroundWindow() };
+        let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } < 0);
+        self.is_seen() && self.before != 0 && self.opened.elapsed() < Duration::from_secs(3) && unsafe { IsIconic(HWND(self.before as *mut _)) }.as_bool() && !pressed && !super::bascule::is_mine(there)
+    }
     /// Passe devant. `None` : un jeu garde la main, et Windows ouvre son menu à la place.
     fn lead(&mut self, key: bool, game: bool) -> Option<usize> {
         let n = front(self.h, key, game);
@@ -622,6 +629,11 @@ impl Face {
             }
             // Déjà revenu devant : c'est une vieille nouvelle.
             Word::Away if unsafe { GetForegroundWindow() } == self.h => {}
+            Word::Away if self.is_dropped() => {
+                #[cfg(feature = "essai")]
+                println!("        le jeu s'est réduit : le menu repasse devant");
+                front(self.h, false, false);
+            }
             Word::Away => match self.phase {
                 Phase::Leaving(_) => self.hide(),
                 _ => {

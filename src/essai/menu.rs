@@ -51,8 +51,11 @@ pub(super) fn describe(h: HWND) -> String {
 pub(super) fn front() -> HWND {
     unsafe { GetForegroundWindow() }
 }
-/// Les fenêtres vraiment affichées.
+/// Les fenêtres vraiment affichées, et leur description.
 pub(super) fn shown() -> Vec<String> {
+    visible().into_iter().map(describe).collect()
+}
+pub(super) fn visible() -> Vec<HWND> {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
         let mut hidden = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4);
@@ -65,7 +68,7 @@ pub(super) fn shown() -> Vec<String> {
     unsafe {
         let _ = EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize));
     }
-    v.into_iter().map(describe).collect()
+    v
 }
 /// Le menu de Windows est-il ouvert ?
 pub(super) fn theirs() -> bool {

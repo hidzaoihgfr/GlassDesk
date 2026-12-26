@@ -89,15 +89,7 @@ fn ours() -> bool {
 }
 /// Celui de Windows, quand il est affiché.
 fn theirs() -> Option<HWND> {
-    let mut last = None;
-    for _ in 0..30 {
-        let h = unsafe { FindWindowExW(None, last, w!("XamlExplorerHostIslandWindow"), None) }.ok().filter(|h| !h.is_invalid())?;
-        if shown().contains(&describe(h)) && describe(h).ends_with("Task Switching") {
-            return Some(h);
-        }
-        last = Some(h);
-    }
-    None
+    visible().into_iter().find(|h| describe(*h).ends_with("XamlExplorerHostIslandWindow / Task Switching"))
 }
 /// Les noms qu'il montre, dans l'ordre.
 fn their_names() -> Vec<String> {
@@ -561,18 +553,34 @@ fn gestures(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
 fn showcase(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     super::musique::size(1920, 1080);
     pause(2500);
+    // D'habitude, c'est l'icône près de l'horloge qui le dit au fond.
+    desk.fond.order(crate::win::fond::Order::Desk);
+    // Les fenêtres de cette machine n'ont rien à faire sur la photo.
+    for h in crate::win::ouvertes::all() {
+        let _ = unsafe { ShowWindow(h, SW_HIDE) };
+    }
     let run = |what: &str, args: &[&str]| {
         let _ = std::process::Command::new(what).args(args).spawn();
-        pause(3800);
+        pause(4200);
+        front()
     };
-    let page = "data:text/html,<title>Musique</title><body style='background:%23101216;color:%23f4f5f7;font:600 64px Segoe UI;padding:90px'>Nightcall<br><span style='font:28px Segoe UI;color:%23999'>Kavinsky</span>";
-    run("explorer.exe", &["ms-settings:personalization"]);
-    run("explorer.exe", &["C:\\Windows"]);
-    run("notepad.exe", &[]);
-    write("bonjour ");
-    run("mspaint.exe", &[]);
-    run("explorer.exe", &["ms-calculator:"]);
-    run("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", &["--no-first-run", "--new-window", &page.replace(' ', "%20")]);
+    let edge = |page: &str| run("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", &["--no-first-run", "--force-dark-mode", "--new-window", page]);
+    let song = "data:text/html,<title>Kavinsky%20-%20Nightcall</title><body%20style='background:%23101216;color:%23f4f5f7;font:600%2064px%20Segoe%20UI;padding:90px'>Nightcall<br><span%20style='font:28px%20Segoe%20UI;color:%23999'>Kavinsky</span>";
+    let all = [run("explorer.exe", &["ms-settings:personalization"]), run("explorer.exe", &["C:\\Windows"]), run("explorer.exe", &["ms-calculator:"]), edge("https://github.com/hidzaoihgfr/GlassDesk"), edge(song)];
+    // Les autres sont réduites : le fond se voit, et leurs aperçus restent.
+    for h in &all[..4] {
+        let _ = unsafe { ShowWindow(*h, SW_MINIMIZE) };
+        pause(300);
+    }
+    for h in &all {
+        info(&describe(*h));
+        unsafe { SwitchToThisWindow(*h, true) };
+        pause(900);
+        if *h != all[4] {
+            let _ = unsafe { ShowWindow(*h, SW_MINIMIZE) };
+            pause(400);
+        }
+    }
     mouse_to(960, 1000);
     for (i, scene) in ["aurore", "verre", "soie"].into_iter().enumerate() {
         shared.config.lock().choose(None, Some(Choice::Scene(scene.into())));

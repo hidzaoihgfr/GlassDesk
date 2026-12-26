@@ -16,22 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nom: arm-charge1, os: windows-11-arm, partie: debut, charge: '4' }
-          - { nom: arm-charge2, os: windows-11-arm, partie: debut, charge: '8' }
-          - { nom: arm-charge3, os: windows-11-arm, partie: debut, charge: '4' }
-          - { nom: arm-charge4, os: windows-11-arm, partie: debut, charge: '8' }
-          - { nom: arm-charge5, os: windows-11-arm, partie: debut, charge: '4' }
-          - { nom: arm-charge6, os: windows-11-arm, partie: debut, charge: '8' }
-          - { nom: arm-charge7, os: windows-11-arm, partie: debut, charge: '4' }
-          - { nom: arm-charge8, os: windows-11-arm, partie: debut, charge: '8' }
-          - { nom: arm-frais1, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
-          - { nom: arm-frais2, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
-          - { nom: arm-frais3, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
-          - { nom: arm-frais4, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
-          - { nom: arm-frais5, os: windows-11-arm, partie: debut, charge: '4', secours: oui }
-          - { nom: arm-frais6, os: windows-11-arm, partie: debut, charge: '8', secours: oui }
-          - { nom: x64-charge1, os: windows-latest, partie: debut, charge: '8' }
-          - { nom: x64-charge2, os: windows-latest, partie: debut, charge: '8' }
+          - { nom: arm-tab4, os: windows-11-arm, partie: alttab gestes, charge: '4' }
+          - { nom: arm-tab8, os: windows-11-arm, partie: alttab gestes, charge: '8' }
+          - { nom: arm-tab-secours, os: windows-11-arm, partie: alttab secours, charge: '4' }
+          - { nom: x64-tab4, os: windows-latest, partie: alttab gestes, charge: '4' }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -90,6 +78,7 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages7"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          if ("${{ matrix.charge }}") { 1..[int]"${{ matrix.charge }}" | ForEach-Object { Start-Process pwsh -ArgumentList "-NoProfile", "-Command", "while (`$true) { }" -WindowStyle Hidden } }
           if ("${{ matrix.partie }}" -like "alttab*") { target\release\glassdesk.exe --essai-${{ matrix.partie }} } elseif ("${{ matrix.partie }}" -eq "departs") { 1..4 | ForEach-Object { target\release\glassdesk.exe --essai-departs } } elseif ("${{ matrix.partie }}" -in "repos", "sommeil") { target\release\glassdesk.exe --essai-repos ${{ matrix.partie }} } else { target\release\glassdesk.exe --essai-menu ${{ matrix.partie }} }
           $c = $LASTEXITCODE
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }

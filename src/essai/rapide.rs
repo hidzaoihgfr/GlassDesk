@@ -146,6 +146,14 @@ fn glass() -> Result<()> {
         dump("page");
     }
     close();
+    // Celle du son, si la machine en a : le casque ou les haut-parleurs, et le volume de chaque application.
+    open();
+    if piece("VolumeL2Button").is_some_and(|(_, e)| invoke(&e)) {
+        pause(1800);
+        photo("211-page-du-son");
+        dump("son");
+    }
+    close();
     // Celles du Wi-Fi et du Bluetooth : ces machines n'en ont pas, mais leurs pages s'ouvrent peut-être quand même.
     for (n, uri) in ["ms-availablenetworks:", "ms-actioncenter:controlcenter/bluetooth&showFooter=true", "ms-actioncenter:controlcenter/wifi&showFooter=true"].iter().enumerate() {
         command(&format!("start \"\" \"{uri}\""));

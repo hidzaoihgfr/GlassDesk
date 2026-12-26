@@ -593,6 +593,90 @@ fn mouse_is_free() -> bool {
     }
 }
 
+/// Comment la barre repart-elle derrière le jeu ? Plusieurs façons, à plusieurs vitesses.
+pub fn bar_after_game() -> Result<()> {
+    use windows::Win32::UI::Shell::*;
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let desk = Desk::start(settings(Look::Island, true));
+    until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
+    pause(2500);
+    let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }?;
+    let top = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    let watch = |ms: u64| {
+        let (t, mut last, mut v) = (Instant::now(), None, vec![]);
+        while t.elapsed() < Duration::from_millis(ms) {
+            let now = (bar_is_seen(), top(tray));
+            if last != Some(now) {
+                v.push((t.elapsed().as_millis(), now.0, now.1));
+                last = Some(now);
+            }
+            pause(4);
+        }
+        v
+    };
+    let list: ITaskbarList2 = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_ALL)? };
+    unsafe { list.HrInit()? };
+    for way in ["rien", "faux à 90 ms", "faux à 300 ms", "vrai à 90 ms", "vrai puis faux à 90 ms", "faux deux fois, 90 et 400 ms"] {
+        let g = Game::start(Kind::Borderless)?;
+        soon(3000, || g.is_front());
+        pause(1200);
+        let h = HWND(g.window as *mut _);
+        let mark = |on: bool| unsafe { drop(list.MarkFullscreenWindow(h, on)) };
+        for (i, stay) in [0u64, 0, 100, 100, 300, 300, 900].into_iter().enumerate() {
+            keys("win");
+            soon(1500, ours);
+            pause(stay);
+            let up = bar_is_seen();
+            keys(if i % 2 == 0 { "win" } else { "esc" });
+            soon(1500, || g.is_front());
+            let t = Instant::now();
+            let mut v = watch(90);
+            match way {
+                "faux à 90 ms" => mark(false),
+                "vrai à 90 ms" => mark(true),
+                "vrai puis faux à 90 ms" => {
+                    mark(true);
+                    mark(false);
+                }
+                "faux à 300 ms" => {
+                    v.extend(watch(210));
+                    mark(false);
+                }
+                "faux deux fois, 90 et 400 ms" => {
+                    mark(false);
+                    v.extend(watch(310));
+                    mark(false);
+                }
+                _ => {}
+            }
+            let at = t.elapsed().as_millis();
+            v.extend(watch(1100).into_iter().map(|(t, a, b)| (t + at, a, b)));
+            println!("RETOUR {way} : resté {stay} ms, barre pendant {up} ; {v:?} ; jeu devant {} ; à la fin {}", g.is_front(), if bar_is_seen() { "BARRE DEVANT" } else { "bien rangée" });
+        }
+        // Le même jeu passe en fenêtre : la barre doit revenir, et rester.
+        let before = bar_is_seen();
+        unsafe {
+            SetWindowLongPtrW(h, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
+            let _ = SetWindowPos(h, None, 60, 60, 700, 500, SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+        pause(200);
+        click(300, 300, false);
+        let v = watch(1500);
+        println!("FENÊTRE après « {way} » : barre avant {before}, ensuite {v:?}, jeu devant {}", g.is_front());
+        // Puis de nouveau en plein écran.
+        unsafe {
+            SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+            let _ = SetWindowPos(h, None, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+        let v = watch(1500);
+        println!("PLEIN ÉCRAN à nouveau : {v:?}, jeu devant {}", g.is_front());
+        drop(g);
+        pause(900);
+    }
+    desk.close();
+    Ok(())
+}
+
 /// Par-dessus de vrais jeux : il s'ouvre, prend les touches, puis rend tout comme il l'a trouvé.
 fn games(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     // D'abord comme Windows : que devient la barre quand son menu s'ouvre par-dessus un jeu ?

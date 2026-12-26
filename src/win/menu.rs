@@ -556,17 +556,18 @@ impl Face {
 
     /// `key` : avec la touche Windows, pas avec le bouton.
     fn open(&mut self, key: bool) {
+        let (before, game) = (unsafe { GetForegroundWindow() }, veille::is_full());
         if let Phase::Closing(..) = self.phase {
             // À peine fermé, le voilà rappelé : ce qu'il y a derrière n'a pas changé.
             self.menu.reset();
             self.phase = Phase::Opening(Instant::now());
             (self.opened, self.next) = (Instant::now(), Some(Instant::now()));
-            self.lead(false, veille::is_full());
+            if self.lead(false, game).is_some() && game {
+                show_bar(before);
+            }
             return;
         }
         let t = Instant::now();
-        let before = unsafe { GetForegroundWindow() };
-        let game = veille::is_full();
         // Avant tout le reste, la fenêtre se montre, encore vide, et prend les touches : une lettre tapée aussitôt n'ira pas ailleurs.
         unsafe {
             let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);

@@ -65,6 +65,10 @@ Windows.UI.Xaml.Style
 Windows.UI.Xaml.Controls.Primitives.RangeBase
 Windows.UI.Xaml.Controls.ToggleSwitch
 Windows.UI.Xaml.Controls.StackPanel
+Windows.UI.Xaml.Controls.Orientation
+Windows.UI.Xaml.Controls.Primitives.ToggleButton
+Windows.UI.Xaml.Controls.Primitives.ButtonBase
+Windows.UI.Xaml.Controls.ContentControl
 Windows.UI.Xaml.Shapes.Shape
 Windows.UI.Xaml.Shapes.Rectangle
 Windows.UI.Xaml.Controls.Border

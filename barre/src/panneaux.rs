@@ -745,6 +745,40 @@ fn rouse() {
         Ok(format!("style : {styled:?}, présent {}", f.Style().is_ok()))
     };
     t += &format!("interrupteur d'essai : {:?}\r\n", show());
+    // Un bouton en deux moitiés, éteint puis allumé, comme ceux du Wi-Fi et du Bluetooth.
+    let halves = || -> Result<String> {
+        let Some(p) = pieces().into_iter().find(|p| p.kind == Kind::Glass && p.what.cast::<FrameworkElement>().and_then(|f| f.Name()).is_ok_and(|n| n == "ControlCenterRegion")) else { return Ok("aucune plaque".into()) };
+        let row = StackPanel::new()?;
+        row.SetOrientation(Orientation::Horizontal)?;
+        let mut all = vec![];
+        for n in 0..4u64 {
+            let (left, lit) = (n % 2 == 0, n >= 2);
+            let b = ToggleButton::new()?;
+            let (c, f): (Control, FrameworkElement) = (b.cast()?, b.cast()?);
+            c.SetCornerRadius(if left { CornerRadius { TopLeft: 4.0, BottomLeft: 4.0, ..Default::default() } } else { CornerRadius { TopRight: 4.0, BottomRight: 4.0, ..Default::default() } })?;
+            f.SetWidth(48.0)?;
+            f.SetHeight(34.0)?;
+            f.SetMargin(Thickness { Left: if n == 2 { 12.0 } else { 0.0 }, ..Default::default() })?;
+            if lit {
+                b.cast::<DependencyObject>()?.SetValue(&ToggleButton::IsCheckedProperty()?, &PropertyValue::CreateBoolean(true)?)?;
+            }
+            row.Children()?.Append(&b)?;
+            all.push(b);
+        }
+        let f: FrameworkElement = row.cast()?;
+        f.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+        f.SetVerticalAlignment(VerticalAlignment::Bottom)?;
+        f.SetMargin(Thickness { Left: 96.0, Top: 0.0, Right: 0.0, Bottom: 6.0 })?;
+        p.what.cast::<Panel>()?.Children()?.Append(&row)?;
+        for (n, b) in all.into_iter().enumerate() {
+            let key = u64::MAX - n as u64;
+            let new = Rc::new(Piece { key, kind: Kind::Toggle, part: QUICK, what: b.cast()?, was: RefCell::default(), pane: RefCell::default(), ink: RefCell::default(), curve: Cell::new(None), spies: RefCell::default(), sized: Cell::new(None), on: Cell::new(false) });
+            HERE.with(|h| h.borrow_mut().pieces.insert(key, new.clone()));
+            new.set(QUICK);
+        }
+        Ok("en place".into())
+    };
+    t += &format!("moitiés d'essai : {:?}\r\n", halves());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open("C:\\Users\\Public\\glassdesk-panneaux.txt") {
         let _ = f.write_all(t.as_bytes());
     }

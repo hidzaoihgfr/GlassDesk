@@ -14,7 +14,8 @@ const EVENTS: &str = "C:\\Users\\Public\\glassdesk-arbre-panneaux.txt";
 const NAME: &str = "GlassDesk.Essai";
 
 fn command(line: &str) -> String {
-    let o = std::process::Command::new("cmd").args(["/c", line]).output();
+    use std::os::windows::process::CommandExt;
+    let o = std::process::Command::new("cmd").raw_arg(format!("/c {line}")).output();
     o.map(|o| (String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).trim().to_string()).unwrap_or_default()
 }
 /// Envoie une notification, comme le ferait une application.
@@ -28,9 +29,20 @@ fn toast(title: &str, text: &str, more: &str) -> Result<()> {
 fn uia() -> Result<IUIAutomation> {
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)? })
 }
-/// Les fenêtres de ce programme de Windows qui se voient.
+/// Les fenêtres de ce programme de Windows qui se voient. Windows ne les compte pas parmi les autres.
 fn windows() -> Vec<HWND> {
-    visible().into_iter().filter(|h| describe(*h).starts_with("ShellExperienceHost.exe")).collect()
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let (mut v, mut last) = (vec![], None);
+    for _ in 0..200 {
+        let Some(h) = unsafe { FindWindowExW(None, last, w!("Windows.UI.Core.CoreWindow"), None) }.ok().filter(|h| !h.is_invalid()) else { break };
+        let mut hidden = 0u32;
+        let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4) };
+        if hidden == 0 && unsafe { IsWindowVisible(h) }.as_bool() && describe(h).starts_with("ShellExperienceHost.exe") {
+            v.push(h);
+        }
+        last = Some(h);
+    }
+    v
 }
 /// Tout ce qu'on peut presser dans cette fenêtre : nom, identifiant et place.
 fn buttons(h: HWND) -> Vec<(String, String, RECT, IUIAutomationElement)> {
@@ -64,7 +76,12 @@ pub fn run(part: &str) -> Result<()> {
 }
 
 fn list(what: &str) {
-    println!("sonde | {what} : {}", shown().join(" | "));
+    let place = |h: HWND| {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(h, &mut r) };
+        format!("{} en {},{} {}x{}", describe(h), r.left, r.top, r.right - r.left, r.bottom - r.top)
+    };
+    println!("sonde | {what} : programme {:?}, {}", panneaux::host(), windows().into_iter().map(place).collect::<Vec<_>>().join(" | "));
 }
 fn panel(name: &str) {
     keys("win+n");
@@ -95,8 +112,7 @@ fn dump(what: &str) {
 fn probe() -> Result<()> {
     println!("sonde | Windows {}", command("ver"));
     println!("sonde | {}", command("reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR").replace("\r\n", " "));
-    println!("sonde | programmes : {}", command("tasklist /fi \"imagename eq ShellExperienceHost.exe\" /nh").replace("\r\n", " / "));
-    println!("sonde | programmes : {}", command("tasklist /fi \"imagename eq ShellHost.exe\" /nh").replace("\r\n", " / "));
+    println!("sonde | programme : {:?}", panneaux::host());
     command(&format!("reg add HKCU\\Software\\Classes\\AppUserModelId\\{NAME} /v DisplayName /d \"Messages\" /f"));
     kill(&["wsl.exe"]);
     tidy();
@@ -177,6 +193,9 @@ fn probe() -> Result<()> {
     println!("sonde | demandé pendant son sommeil : {:?}", t.elapsed());
     let events = std::fs::read_to_string(EVENTS).unwrap_or_default();
     println!("sonde | {} lignes d'événements", events.lines().count());
+    for l in events.lines().filter(|l| ["Toast", "NotificationCenter", "CalendarCenter", "Opaque", "Reveal", "FocusGrid"].iter().any(|k| l.contains(k))).take(200) {
+        println!("événement | {l}");
+    }
     println!("sonde | programme : {:?}", panneaux::host());
     let _ = (BSTR::new(), None::<IInspectable>);
     Ok(())

@@ -127,6 +127,12 @@ Windows.UI.Composition.CompositionRadialGradientBrush
 Windows.UI.Composition.CompositionColorGradientStop
 Windows.UI.Composition.CompositionColorGradientStopCollection
 Windows.UI.Composition.CompositionMappingMode
+Windows.UI.Composition.CompositionAnimation
+Windows.UI.Composition.ExpressionAnimation
+Windows.UI.Composition.CompositionPropertySet
+Windows.UI.Composition.KeyFrameAnimation
+Windows.UI.Composition.ScalarKeyFrameAnimation
+Windows.Foundation.TimeSpan
 Windows.Foundation.Point
 Windows.Foundation.Size
 Windows.Foundation.EventHandler

@@ -876,9 +876,9 @@ impl<'a> App<'a> {
         let ctx = ui.ctx().clone();
         let main = self.screens.0.first().cloned();
         let image = main.and_then(|s| self.view(&ctx, &s));
-        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut over) = {
+        let (mut look, mut veil, mut side, mut grow, mut music, mut menu, mut tab, mut toasts, mut over) = {
             let c = self.shared.config.lock();
-            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over)
+            (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.over)
         };
         let gap = 13.0;
         let w = (ui.available_width() - 3.0 * gap) / 4.0;
@@ -933,13 +933,14 @@ impl<'a> App<'a> {
                 let ui = &mut c[island as usize];
                 changed |= switch(ui, &mut menu, "Le menu Démarrer en verre", "Éteint, celui de Windows revient");
                 changed |= switch(ui, &mut tab, "Alt + Tab en verre", "Éteint, celui de Windows revient");
+                changed |= switch(ui, &mut toasts, "Notifications en verre", "Avec le panneau de l'heure. Éteint, ceux de Windows reviennent");
                 if menu || tab {
                     changed |= switch(ui, &mut over, "Aussi par-dessus les jeux", "Éteint, rien n'est touché pendant un jeu");
                 }
             });
             if changed {
                 let mut c = self.shared.config.lock();
-                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.over) = (look, veil, side, grow, music, menu, tab, over);
+                (c.look, c.veil, c.side, c.grow, c.music, c.menu, c.tab, c.toasts, c.over) = (look, veil, side, grow, music, menu, tab, toasts, over);
                 c.save();
                 drop(c);
                 self.desk.dress();

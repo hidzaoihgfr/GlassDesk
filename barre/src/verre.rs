@@ -1,6 +1,6 @@
 //! Le verre : un fond flou, une teinte sombre, un liseré, et un halo là où passe la souris.
 use crate::liens::*;
-use windows_core::{Interface, Result};
+use windows_core::{Interface, Result, HSTRING};
 use windows_numerics::Vector2;
 
 /// Espace au-dessus et au-dessous d'une bulle, et arrondi, en points.
@@ -40,10 +40,11 @@ fn vec2(x: f32, y: f32) -> Vector2 {
 }
 
 impl Glass {
-    pub fn new(c: &Compositor) -> Result<Glass> {
+    /// `corner` : l'arrondi de ses coins.
+    pub fn new(c: &Compositor, corner: f32) -> Result<Glass> {
         let (full, line) = (c.CreateRoundedRectangleGeometry()?, c.CreateRoundedRectangleGeometry()?);
-        full.SetCornerRadius(vec2(ROUND, ROUND))?;
-        line.SetCornerRadius(vec2(ROUND - 0.5, ROUND - 0.5))?;
+        full.SetCornerRadius(vec2(corner, corner))?;
+        line.SetCornerRadius(vec2(corner - 0.5, corner - 0.5))?;
         line.SetOffset(vec2(0.5, 0.5))?;
         let slope = |stops: &[(f32, Color)]| -> Result<(CompositionLinearGradientBrush, Vec<CompositionColorGradientStop>)> {
             let b = c.CreateLinearGradientBrush()?;
@@ -97,19 +98,53 @@ impl Glass {
         Ok(Glass { root, body, halo, full, line, tint: stops.next().ok_or_else(missing)?, tint_low: stops.next().ok_or_else(missing)?, light, edge })
     }
 
-    /// `mouse` : où elle est, dans le même repère que `left`. `glow` : la force du halo, de 0 à 1.
+    /// Dans la barre, une bulle de cette largeur. `mouse` : où elle est, dans le même repère que `left`. `glow` : la force du halo, de 0 à 1.
     pub fn place(&self, left: f32, width: f32, height: f32, mouse: (f32, f32), glow: f32) -> Result<()> {
+        self.lay((left, TOP), (width, height), mouse, glow)
+    }
+    /// N'importe où.
+    pub fn lay(&self, (left, top): (f32, f32), (width, height): (f32, f32), mouse: (f32, f32), glow: f32) -> Result<()> {
         let size = vec2(width.max(1.0), height.max(1.0));
-        self.root.SetOffset(windows_numerics::Vector3 { X: left, Y: TOP, Z: 0.0 })?;
+        self.root.SetOffset(windows_numerics::Vector3 { X: left, Y: top, Z: 0.0 })?;
         for v in [&self.body, &self.halo] {
             v.SetSize(size)?;
         }
         self.full.SetSize(size)?;
         self.line.SetSize(vec2((size.X - 1.0).max(1.0), (size.Y - 1.0).max(1.0)))?;
-        let at = vec2(mouse.0 - left, mouse.1 - TOP);
+        let at = vec2(mouse.0 - left, mouse.1 - top);
         self.light.SetEllipseCenter(at)?;
         self.edge.SetEllipseCenter(at)?;
         self.halo.SetOpacity(glow)
+    }
+
+    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Sa lumière suit la souris. Tout se passe dans le
+    /// compositeur : il n'y a rien à faire à chaque image.
+    pub fn follow(&self, on: &UIElement) -> Result<()> {
+        let c = self.root.Compositor()?;
+        let host: CompositionObject = ElementCompositionPreview::GetElementVisual(on)?.cast()?;
+        let mouse: CompositionObject = ElementCompositionPreview::GetPointerPositionPropertySet(on)?.cast()?;
+        let tie = |what: CompositionObject, name: &str, how: &str| -> Result<()> {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(how))?;
+            let a: CompositionAnimation = e.cast()?;
+            a.SetReferenceParameter(&HSTRING::from("host"), &host)?;
+            a.SetReferenceParameter(&HSTRING::from("mouse"), &mouse)?;
+            what.StartAnimation(&HSTRING::from(name), &a)
+        };
+        for v in [self.root.cast()?, self.body.cast()?, self.halo.cast()?, self.full.cast()?] {
+            tie(v, "Size", "host.Size")?;
+        }
+        tie(self.line.cast()?, "Size", "host.Size - Vector2(1, 1)")?;
+        for b in [&self.light, &self.edge] {
+            tie(b.cast()?, "EllipseCenter", "Vector2(mouse.Position.X, mouse.Position.Y)")?;
+        }
+        Ok(())
+    }
+    /// Allume ou éteint la lumière de la souris, en douceur.
+    pub fn light_up(&self, on: bool) -> Result<()> {
+        let a = self.root.Compositor()?.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, if on { 1.0 } else { 0.0 })?;
+        a.SetDuration(TimeSpan { Duration: 2_500_000 })?;
+        self.halo.StartAnimation(&HSTRING::from("Opacity"), &a)
     }
 
     /// Voile sombre, de 0 à 1.

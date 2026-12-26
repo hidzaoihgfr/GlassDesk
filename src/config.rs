@@ -47,6 +47,8 @@ pub struct Config {
     pub over: bool,
     /// Alt + Tab en verre, à la place de celui de Windows.
     pub tab: bool,
+    /// Les notifications et le panneau de l'heure en verre, à la place de ceux de Windows.
+    pub toasts: bool,
     /// L'écran de veille en verre se lance aussi tout seul, après quelques minutes.
     pub rest: bool,
     /// Les applications épinglées dans ce menu. `None` : pas encore reprises de celui de Windows.
@@ -74,7 +76,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, tab: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, tab: true, toasts: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

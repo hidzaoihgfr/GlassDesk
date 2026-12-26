@@ -19,6 +19,7 @@ const DUMP: u32 = WM_APP + 30;
 struct Here {
     window: HWND,
     tops: Vec<UIElement>,
+    seen: std::collections::HashSet<u64>,
 }
 thread_local!(static HERE: RefCell<Here> = RefCell::default());
 
@@ -32,7 +33,13 @@ impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
         #[cfg(feature = "essai")]
         crate::note(link, e, gone);
         window();
-        if !gone && link.Parent == 0 {
+        // Une racine : son parent n'a jamais été annoncé.
+        let top = HERE.with(|h| {
+            let mut h = h.borrow_mut();
+            h.seen.insert(e.Handle);
+            !gone && !h.seen.contains(&link.Parent)
+        });
+        if top {
             if let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<UIElement>()) {
                 HERE.with(|h| h.borrow_mut().tops.push(what));
             }

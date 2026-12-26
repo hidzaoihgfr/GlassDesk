@@ -17,6 +17,7 @@ jobs:
         include:
           - { nom: arm-sonde, os: windows-11-arm, partie: sonde, bavarde: oui }
           - { nom: x64-sonde, os: windows-latest, partie: sonde, bavarde: oui }
+          - { nom: x64-sonde2, os: windows-latest, partie: sonde, bavarde: oui }
     name: ${{ matrix.nom }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -73,8 +74,20 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages9"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          # Si le programme de Windows tombe, on veut savoir pourquoi.
+          $w = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\ShellExperienceHost.exe"
+          New-Item $w -Force | Out-Null; New-Item -ItemType Directory -Force C:\pannes | Out-Null
+          icacls C:\pannes /grant "*S-1-1-0:(OI)(CI)M" "*S-1-15-2-1:(OI)(CI)M" "*S-1-15-2-2:(OI)(CI)M" | Out-Null
+          Set-ItemProperty $w DumpFolder "C:\pannes"; Set-ItemProperty $w DumpType 1 -Type DWord; Set-ItemProperty $w DumpCount 9 -Type DWord
           target\release\glassdesk.exe --essai-notifs ${{ matrix.partie }}
           $c = $LASTEXITCODE
+          Start-Sleep 2
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match $(if ("${{ matrix.nom }}" -like "arm*") { "arm64" } else { "x64" }) } | Select-Object -First 1
+          Get-ChildItem C:\pannes\*.dmp | Select-Object -First 2 | ForEach-Object {
+            "### panne $($_.Name) à $($_.LastWriteTime)"
+            if ($cdb) { & $cdb.FullName -y "srv*C:\symboles*https://msdl.microsoft.com/download/symbols;$pwd\target\release" -z $_.FullName -c ".ecxr; k 45; !analyze -v; q" 2>&1 | Select-Object -First 220 | ForEach-Object { "panne | $_" } }
+          }
+          Get-WinEvent -FilterHashtable @{ LogName = "Application"; ProviderName = "Application Error"; StartTime = (Get-Date).AddMinutes(-9) } -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { "erreur | $($_.TimeCreated) $($_.Message -replace '\s+', ' ')" }
           Get-Content essai\reglages9\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
       - name: Photos

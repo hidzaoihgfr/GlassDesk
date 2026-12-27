@@ -572,7 +572,6 @@ pub fn begin(first: &[isize]) {
     // Une demande restée en attente, d'un GlassDesk déjà parti : elle ne dit plus rien, un autre a pu le remplacer.
     if owner != 0 && unsafe { WaitForSingleObject(HANDLE(owner as *mut _), 0) } == WAIT_OBJECT_0 {
         WATCHED.store(true, SeqCst);
-        let _ = unsafe { CloseHandle(HANDLE(owner as *mut _)) };
         return;
     }
     ON.store(first.first().map_or(0, |o| *o as u8), Relaxed);
@@ -596,7 +595,8 @@ fn watch(owner: isize) {
         if OWNER.compare_exchange(at as isize, 0, SeqCst, SeqCst).is_ok() {
             tell_all(GONE, 0, 0);
         }
-        let _ = CloseHandle(HANDLE(at));
+        // Jamais refermé : si ce programme dormait, un dernier réglage de ce GlassDesk attend peut-être encore, et le nommera. Ces
+        // programmes de Windows s'arrêtent net dès qu'on leur parle d'un objet refermé. Il ne pèse rien.
     }
     if owner == 0 || OWNER.swap(owner, SeqCst) == owner {
         return;

@@ -132,6 +132,20 @@ fn doors(class: PCWSTR, pid: u32) -> Vec<isize> {
     v
 }
 
+/// Le programme de cette fenêtre dort-il ? Éveillé, il répond aussitôt.
+fn is_asleep(d: isize) -> bool {
+    unsafe { SendMessageTimeoutW(HWND(d as *mut _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, 250, None) }.0 == 0
+}
+fn close(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
+        let ok = TerminateProcess(p, 0).is_ok();
+        let _ = CloseHandle(p);
+        ok
+    }
+}
+
 /// Enfermés, certains de ces programmes ne peuvent pas surveiller GlassDesk eux-mêmes. On leur donne de quoi : ils sauront ainsi quand GlassDesk
 /// s'arrête, même d'un coup, et rendront ces panneaux à Windows.
 fn leash(pid: u32) -> isize {
@@ -187,6 +201,8 @@ struct Tried {
     deaf: u32,
     /// Combien de fois la bibliothèque d'avant a été priée de partir.
     asked: u32,
+    /// Ce programme endormi vient d'être fermé.
+    closed: bool,
     /// La dernière chose dite, et à qui.
     said: Option<u8>,
     told: Vec<isize>,
@@ -204,6 +220,12 @@ impl Tried {
         // Une bibliothèque d'avant y est encore : elle s'en va d'abord. Endormi, il le fera en se réveillant.
         let old: Vec<isize> = OLD.iter().flat_map(|c| doors(*c, pid)).collect();
         if !old.is_empty() {
+            // Endormi avec la version 0.9.0 ou une plus ancienne, il s'arrêterait net en se réveillant, et la première ouverture serait
+            // perdue. Autant le fermer pendant son sommeil : Windows le relance dès qu'il en a besoin, et rien n'était à l'écran.
+            if !self.closed && old.iter().all(|d| is_asleep(*d)) {
+                self.closed = close(pid);
+                return Duration::from_millis(300);
+            }
             for d in old {
                 let _ = unsafe { PostMessageW(Some(HWND(d as *mut _)), LEAVE, WPARAM(0), LPARAM(0)) };
             }

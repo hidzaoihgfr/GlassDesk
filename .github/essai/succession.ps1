@@ -30,8 +30,13 @@ $neuve = (Get-ChildItem "$env:LOCALAPPDATA\GlassDesk\barre-*.dll" | Sort-Object 
 verifier "la nouvelle bibliothèque est entrée" ((attendre 15 { (Get-Process explorer).Modules.ModuleName -contains $neuve }) -or $v -in "v0.1.0", "v0.2.0") $neuve
 function etat { $p = Get-Process ShellExperienceHost -ErrorAction SilentlyContinue; if ($p) { "$($p.Id) [$($p.Threads | Where-Object { $_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended' } | Measure-Object | ForEach-Object Count)/$($p.Threads.Count) endormis] $(($p.Modules.ModuleName | Where-Object { $_ -like 'barre-*' }) -join ' ')" } else { "absent" } }
 function suivre($secondes, $quoi) { $t = [Diagnostics.Stopwatch]::StartNew(); $d = ""; while ($t.Elapsed.TotalSeconds -lt $secondes) { $e = etat; if ($e -ne $d) { "suivi | $quoi | $([Math]::Round($t.Elapsed.TotalSeconds, 2)) s | $e"; $d = $e }; Start-Sleep -Milliseconds 120 } }
-"suivi | avant | $(etat)"
-1..4 | ForEach-Object { touche 0x5B 0; touche 0x4E 0; touche 0x4E 2; touche 0x5B 2; suivre 5 "ouverture $_"; touche 0x1B 0; touche 0x1B 2; suivre 3 "fermeture $_" }
+function notifications { touche 0x5B 0; touche 0x4E 0; touche 0x4E 2; touche 0x5B 2 }
+function fermer { 1..2 | ForEach-Object { touche 0x1B 0; touche 0x1B 2; Start-Sleep 1 } }
+# Dès la toute première ouverture, et sans que ce programme de Windows s'arrête en se réveillant.
+"suivi | après la mise à jour | $(etat)"
+notifications; suivre 4 "première ouverture"
+verifier "les notifications s'ouvrent dès la première fois, en verre" ((habilles ShellExperienceHost) -contains $neuve) "$(etat)"
+fermer
 ouvrir 0x4E; ouvrir 0x41 # Windows + N, puis Windows + A.
 verifier "elle est aussi chez les notifications" ((habilles ShellExperienceHost) -contains $neuve) "$(habilles ShellExperienceHost)"
 verifier "et chez le son et le Wi-Fi" ((habilles ShellHost) -contains $neuve) "$(habilles ShellHost)"
@@ -49,6 +54,13 @@ if ($relancer) {
 }
 verifier "îlot en place" (attendre 60 { (lignes "barre des tâches habillée") -gt $n })
 Get-Content $journal -Encoding UTF8 | ForEach-Object { "journal | $_" }
+# GlassDesk s'en va pendant que ce programme dort : il doit se réveiller comme si de rien n'était.
+$null = attendre 25 { (etat) -match "\[(\d+)/\1 " }
+$qui = (Get-Process ShellExperienceHost -ErrorAction SilentlyContinue).Id
+"suivi | avant le départ | $(etat)"
 $d = Start-Process $place "--desinstaller --discret" -PassThru; $null = $d.Handle; $null = $d.WaitForExit(60000)
+notifications; suivre 5 "GlassDesk parti"
+verifier "GlassDesk parti, les notifications s'ouvrent toujours" ($qui -and (Get-Process ShellExperienceHost -ErrorAction SilentlyContinue).Id -eq $qui) "$qui, $(etat)"
+fermer
 "échecs : $echecs"
 exit $echecs

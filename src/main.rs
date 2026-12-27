@@ -13,6 +13,7 @@ mod journal;
 mod maj;
 mod menu;
 mod morceau;
+mod ordres;
 mod polices;
 mod systeme;
 mod ui;

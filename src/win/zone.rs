@@ -5,7 +5,7 @@ use super::{fond, veille, wide};
 use crate::app::{Bar, Status};
 use crate::config::Look;
 use crate::systeme::Desk;
-use crate::Order;
+use crate::{ordres, Order};
 use anyhow::Result;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Sender};
@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -131,6 +132,17 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         ICON if lp.0 as u32 == WM_RBUTTONUP => {
             menu(hwnd, c);
             LRESULT(0)
+        }
+        // Pulse demande quelque chose, à la voix de quelqu'un.
+        WM_COPYDATA if lp.0 != 0 => {
+            let d = &*(lp.0 as *const COPYDATASTRUCT);
+            if d.dwData != ordres::MARK || d.lpData.is_null() || d.cbData > 1024 {
+                return LRESULT(0);
+            }
+            let text = String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize)).into_owned();
+            let r = ordres::obey(&c.desk, &text);
+            crate::ui::wake();
+            LRESULT(r as isize)
         }
         SHOW => order(Order::Open),
         LEAVE => order(Order::Quit),
@@ -289,4 +301,12 @@ pub fn say(t: &str) {
     unsafe {
         MessageBoxW(None, PCWSTR(t.as_ptr()), w!("GlassDesk"), MB_OK | MB_ICONINFORMATION);
     }
+}
+
+/// Essais : l'ordre d'un autre programme, comme Pulse l'envoie.
+#[cfg(feature = "essai")]
+pub fn send(order: &str) -> isize {
+    let Some(h) = other() else { return -1 };
+    let d = COPYDATASTRUCT { dwData: ordres::MARK, cbData: order.len() as u32, lpData: order.as_ptr() as *mut _ };
+    unsafe { SendMessageW(h, WM_COPYDATA, Some(WPARAM(0)), Some(LPARAM(&d as *const _ as isize))) }.0
 }

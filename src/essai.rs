@@ -774,6 +774,18 @@ fn desk() -> Result<()> {
     let t = until(8, || matches!(desk.overall(), Status::Failed(_)));
     check(t.is_some(), &format!("film abîmé : {:?}", desk.overall()));
 
+    // Pulse passe des ordres : le fond change, puis revient ; un nom inconnu ne touche à rien.
+    choose(Choice::Scene("route".into()));
+    let now = || shared.config.lock().choice.clone();
+    let r = win::zone::send("fond\nla soie");
+    check(r == 1 && now() == Some(Choice::Scene("soie".into())), &format!("Pulse : « mets la soie » ({r}, {:?})", now()));
+    check(until(8, || desk.overall() == Status::Playing).is_some(), "Pulse : le fond demandé s'affiche");
+    let r = (win::zone::send("fond\ntartiflette"), win::zone::send("chante"));
+    check(r == (2, 2) && now() == Some(Choice::Scene("soie".into())), &format!("Pulse : nom et ordre inconnus {r:?}"));
+    let r = win::zone::send("retour");
+    check(r == 1 && now() == Some(Choice::Scene("route".into())), &format!("Pulse : comme avant ({r}, {:?})", now()));
+    check(win::zone::send("pause\n1") == 1 && desk.held() && win::zone::send("pause\n0") == 1 && !desk.held(), "Pulse : fond en pause, puis relancé");
+
     // L'explorateur redémarre : tout revient tout seul.
     choose(Choice::Scene("aurore".into()));
     until(5, || desk.overall() == Status::Playing);

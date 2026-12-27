@@ -249,6 +249,7 @@ mod none {
         }
         pub fn show(&self) {}
         pub fn dress(&self) {}
+        pub fn hold(&self, _: bool) {}
         pub fn status(&self, screen: &str) -> Status {
             if self.shared.config.lock().on(screen, true).is_none() { Status::Off } else { Status::Playing }
         }

@@ -3,6 +3,7 @@
 ## 0.10.0 | 2026-12-27
 - Jarvis, dans Pulse, commande GlassDesk : « mets le fond d'écran Aurore », « change de fond », « lance l'écran de veille », « mets la barre des tâches en îlot ».
 - Un mode de Jarvis peut changer le fond d'écran, puis le remettre comme avant.
+- Après une mise à jour ou un départ de GlassDesk, les notifications s'ouvrent du premier coup.
 
 ## 0.9.0 | 2026-12-26
 - Le panneau du son et du Wi-Fi en verre, avec ses pages et sa carte de musique.

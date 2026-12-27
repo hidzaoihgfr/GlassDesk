@@ -191,7 +191,7 @@ pub(super) fn shines(ours: f32, theirs: f32) -> bool {
 /// La bibliothèque est-elle dans ce programme de Windows ?
 pub(super) fn inside(file: &str) -> bool {
     let (theirs, mut last) = (panneaux::host(file), None);
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux3"), None) } {
         if h.is_invalid() {
             break;
         }
@@ -581,7 +581,7 @@ fn rescue() -> Result<()> {
 
     println!("--- cède sa place");
     let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux3"), None) } {
         if h.is_invalid() {
             break;
         }
@@ -673,7 +673,7 @@ pub(super) fn dump(what: &str) {
 pub(super) fn ask(what: &str, how: usize) -> bool {
     let _ = std::fs::write(TREE, "");
     let mut last = None;
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux2"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskPanneaux3"), None) } {
         if h.is_invalid() {
             break;
         }

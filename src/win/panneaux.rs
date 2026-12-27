@@ -18,10 +18,10 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Les mêmes que dans `barre/src/panneaux.rs` : la fenêtre invisible qui reçoit les réglages, et ce qu'on lui dit.
-const CLASS: PCWSTR = w!("GlassDeskPanneaux2");
+const CLASS: PCWSTR = w!("GlassDeskPanneaux3");
 const SET: u32 = WM_APP + 1;
 /// Celles des versions d'avant, et de quoi leur demander de céder la place : Windows n'en écoute qu'une à la fois.
-const OLD: [PCWSTR; 1] = [w!("GlassDeskPanneaux1")];
+const OLD: [PCWSTR; 2] = [w!("GlassDeskPanneaux2"), w!("GlassDeskPanneaux1")];
 const LEAVE: u32 = WM_APP + 3;
 
 /// Lire et exécuter un fichier, tels que Windows les nomme : FILE_GENERIC_READ et FILE_GENERIC_EXECUTE.
@@ -113,7 +113,7 @@ pub fn give_way(pid: u32) {
 }
 #[cfg(feature = "essai")]
 pub fn is_next_loaded(pid: u32) -> bool {
-    !doors(w!("GlassDeskPanneaux3"), pid).is_empty()
+    !doors(w!("GlassDeskPanneaux4"), pid).is_empty()
 }
 /// Là où ce programme reçoit nos réglages. Vide : cette version de la bibliothèque n'y est pas.
 fn doors(class: PCWSTR, pid: u32) -> Vec<isize> {

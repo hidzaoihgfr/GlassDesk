@@ -22,9 +22,9 @@ pub fn is_here() -> bool {
 /// Fenêtre invisible qui reçoit les réglages. Son nom change avec ce que cette bibliothèque sait faire. Le même est écrit dans
 /// `src/win/panneaux.rs`.
 #[cfg(not(feature = "suivante"))]
-const CLASS: PCWSTR = w!("GlassDeskPanneaux2");
-#[cfg(feature = "suivante")]
 const CLASS: PCWSTR = w!("GlassDeskPanneaux3");
+#[cfg(feature = "suivante")]
+const CLASS: PCWSTR = w!("GlassDeskPanneaux4");
 /// Ce qui est allumé, puis de quoi surveiller GlassDesk.
 const SET: u32 = WM_APP + 1;
 /// Ce GlassDesk vient de se fermer.

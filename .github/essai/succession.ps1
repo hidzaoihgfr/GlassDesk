@@ -28,6 +28,10 @@ verifier "sans relancer l'explorateur" (@($avant | Where-Object { Get-Process -I
 # Une version qui sait partir laisse tout de suite la place à celle-ci, dans le même explorateur.
 $neuve = (Get-ChildItem "$env:LOCALAPPDATA\GlassDesk\barre-*.dll" | Sort-Object LastWriteTime | Select-Object -Last 1).Name
 verifier "la nouvelle bibliothèque est entrée" ((attendre 15 { (Get-Process explorer).Modules.ModuleName -contains $neuve }) -or $v -in "v0.1.0", "v0.2.0") $neuve
+function etat { $p = Get-Process ShellExperienceHost -ErrorAction SilentlyContinue; if ($p) { "$($p.Id) [$($p.Threads | Where-Object { $_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended' } | Measure-Object | ForEach-Object Count)/$($p.Threads.Count) endormis] $(($p.Modules.ModuleName | Where-Object { $_ -like 'barre-*' }) -join ' ')" } else { "absent" } }
+function suivre($secondes, $quoi) { $t = [Diagnostics.Stopwatch]::StartNew(); $d = ""; while ($t.Elapsed.TotalSeconds -lt $secondes) { $e = etat; if ($e -ne $d) { "suivi | $quoi | $([Math]::Round($t.Elapsed.TotalSeconds, 2)) s | $e"; $d = $e }; Start-Sleep -Milliseconds 120 } }
+"suivi | avant | $(etat)"
+1..4 | ForEach-Object { touche 0x5B 0; touche 0x4E 0; touche 0x4E 2; touche 0x5B 2; suivre 5 "ouverture $_"; touche 0x1B 0; touche 0x1B 2; suivre 3 "fermeture $_" }
 ouvrir 0x4E; ouvrir 0x41 # Windows + N, puis Windows + A.
 verifier "elle est aussi chez les notifications" ((habilles ShellExperienceHost) -contains $neuve) "$(habilles ShellExperienceHost)"
 verifier "et chez le son et le Wi-Fi" ((habilles ShellHost) -contains $neuve) "$(habilles ShellHost)"

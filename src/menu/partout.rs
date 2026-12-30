@@ -3,6 +3,7 @@
 use super::recherche::{plain, rank};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Sort {
@@ -328,10 +329,16 @@ fn answer(p: &str, folder: &str, typed: &str, words: &[&str], sort: Sort) -> Opt
     None
 }
 
+/// Un disque en ligne, comme celui de Google Drive, se fait passer pour un vrai et met une éternité à répondre : les dossiers les moins
+/// profonds, lus en premier, suffiront. Combien de dossiers lus, et en combien de temps.
+fn is_too_slow((folders, spent): (u32, Duration)) -> bool {
+    spent > Duration::from_secs(90) && spent > Duration::from_millis(50) * folders
+}
+
 /// Parcourt ces endroits, dossier après dossier, les moins profonds d'abord, et parmi eux les derniers changés.
 /// `open` : dossiers où tout se mélange, comme les téléchargements. `known` : les programmes des applications connues de Windows, en
 /// minuscules. `go` est appelé avant chaque dossier, avec ce qui est déjà trouvé : il peut faire patienter, et `false` arrête tout.
-/// Rend ce qui a été trouvé, et si tout a été vu.
+/// Rend ce qui a été trouvé, et si tout a été vu. Un disque trop lent n'est lu qu'en partie, et compte comme vu.
 pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mut go: impl FnMut(&Index) -> bool) -> (Index, bool) {
     struct Step {
         dir: PathBuf,
@@ -342,24 +349,29 @@ pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mu
         theirs: bool,
         /// Où ce dossier est noté.
         entry: Option<usize>,
+        /// De quel endroit il vient.
+        root: usize,
     }
     let mut x = Index::default();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     // Les dossiers des applications connues : leurs autres programmes passent après.
     let mixed: HashSet<String> = open.iter().map(|o| o.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()).collect();
     let homes: HashSet<String> = known.iter().filter_map(|k| k.rfind(['\\', '/']).map(|i| k[..i].to_string())).filter(|h| h.matches(['\\', '/']).count() >= 2 && !mixed.contains(h)).collect();
-    let mut todo: VecDeque<Step> = roots.iter().map(|r| Step { dir: r.path.clone(), depth: r.depth, only: r.programs, theirs: false, entry: None }).collect();
+    let mut todo: VecDeque<Step> = roots.iter().enumerate().map(|(i, r)| Step { dir: r.path.clone(), depth: r.depth, only: r.programs, theirs: false, entry: None, root: i }).collect();
+    let mut costs = vec![(0u32, Duration::ZERO); roots.len()];
     let (mut files, mut programs) = (0, 0);
     let is = |name: &str, ends: &[&str]| name.rsplit_once('.').is_some_and(|(_, end)| ends.iter().any(|p| end.eq_ignore_ascii_case(p)));
-    while let Some(Step { dir, depth, only, theirs, entry }) = todo.pop_front() {
-        if !seen.insert(dir.clone()) {
+    while let Some(Step { dir, depth, only, theirs, entry, root }) = todo.pop_front() {
+        if is_too_slow(costs[root]) || !seen.insert(dir.clone()) {
             continue;
         }
         if !go(&x) {
             return (x, false);
         }
-        let Ok(list) = std::fs::read_dir(&dir) else { continue };
-        let list: Vec<_> = list.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?, e))).collect();
+        let t = Instant::now();
+        let list = std::fs::read_dir(&dir).map(|l| l.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?, e))).collect::<Vec<_>>());
+        costs[root] = (costs[root].0 + 1, costs[root].1 + t.elapsed());
+        let Ok(list) = list else { continue };
         let any = |ends: &[&str]| list.iter().any(|(n, k, _)| !k.is_dir() && is(n, ends));
         let (parts, runs) = (any(&["dll"]), any(&["exe"]));
         // Le dossier d'un logiciel : ses images et ses textes n'intéressent personne.
@@ -400,7 +412,7 @@ pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mu
                     let games = GAMES.contains(&low.as_str());
                     // Les jeux rangés chez Steam ne sont pas des morceaux de Steam.
                     let theirs = theirs && !games && low != "games";
-                    below.push((when, Step { dir: dir.join(name), depth: depth - 1, only: only || games, theirs, entry }));
+                    below.push((when, Step { dir: dir.join(name), depth: depth - 1, only: only || games, theirs, entry, root }));
                 }
                 continue;
             }
@@ -540,6 +552,13 @@ mod tests {
         // Une question pour internet, ou un mot à peine commencé.
         assert_eq!(p("recette des crepes bretonnes", &[]), Patience::Found);
         assert_eq!(p("ga", &[]), Patience::Found);
+    }
+
+    #[test]
+    fn gives_up_on_a_drive_that_never_answers() {
+        let s = Duration::from_secs;
+        // Un disque dur ordinaire, un disque en ligne, et un qui vient seulement de se réveiller.
+        assert!(!is_too_slow((20_000, s(200))) && is_too_slow((300, s(95))) && !is_too_slow((3, s(12))));
     }
 
     #[test]

@@ -236,9 +236,7 @@ pub(super) fn open() -> bool {
 }
 pub(super) fn kill(names: &[&str]) {
     let mut c = std::process::Command::new("taskkill");
-    for n in names {
-        c.args(["/F", "/IM", n]);
-    }
+    c.arg("/F").args(names.iter().flat_map(|n| ["/IM", n]));
     let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
@@ -1054,12 +1052,12 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     // Un genre de fichier que personne ne connaît : Windows demande avec quoi l'ouvrir.
     let odd = home.join("Desktop").join("Etrange.zephyrus");
     std::fs::write(&odd, "?")?;
-    let had = shown();
     let ok = crate::win::applis::launch(&odd.to_string_lossy(), false);
-    let t = until(12, || shown().iter().any(|w| !had.contains(w) && w.to_lowercase().starts_with("openwith.exe")));
+    // Cette fenêtre-là n'est dans aucune liste de Windows, mais elle passe devant.
+    let t = until(12, || describe(front()).to_lowercase().starts_with("openwith.exe"));
     pause(600);
     photo("76-ouvrir-avec");
-    check(ok && t.is_some(), &format!("un fichier que rien ne sait ouvrir : Windows demande avec quoi, en {t:?} ({ok}) : {:?}", shown().iter().filter(|w| !had.contains(w)).collect::<Vec<_>>()));
+    check(ok && t.is_some(), &format!("un fichier que rien ne sait ouvrir : Windows demande avec quoi, en {t:?} ({ok}) : {}", describe(front())));
     kill(&["OpenWith.exe"]);
     let _ = std::fs::remove_file(&odd);
     pause(400);
@@ -1070,10 +1068,14 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         let ok = crate::win::applis::launch(open, false);
         let t = until(9, || visible().iter().any(|h| !had.contains(&(h.0 as isize)) && describe(*h).split(" / ").nth(2).is_some_and(|t| !t.is_empty())));
         if !ok || t.is_none() {
-            lost.push(format!("{name} ({open}) : {ok}, {t:?}"));
+            lost.push(format!("{name} ({open}) : {ok}, {t:?}, devant : {}", describe(front())));
+            // Chaque photo a son numéro : les deux premiers ratés suffisent.
+            if lost.len() <= 2 {
+                photo(&format!("7{}-outil-{}", 7 + lost.len(), open.replace('.', "-")));
+            }
         }
         slow.push(t.map_or(0.0, |t| t.as_secs_f32()));
-        kill(&["mmc.exe", "control.exe", "rundll32.exe", "regedit.exe", "msconfig.exe", "msinfo32.exe", "dxdiag.exe", "winver.exe", "SystemPropertiesComputerName.exe"]);
+        kill(&["mmc.exe", "control.exe", "rundll32.exe", "regedit.exe", "msconfig.exe", "msinfo32.exe", "dxdiag.exe", "winver.exe", "SystemPropertiesAdvanced.exe", "SystemPropertiesProtection.exe"]);
         visible().into_iter().filter(|h| !had.contains(&(h.0 as isize)) && describe(*h).contains("CabinetWClass")).for_each(|h| finish(h.0 as isize));
         pause(350);
     }

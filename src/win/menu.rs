@@ -858,6 +858,7 @@ impl Face {
                     b.recent.retain(|r| r.0 != one.0);
                     b.recent.insert(0, one);
                 }
+                partout::give_way();
                 std::thread::spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                     let _ = AllowSetForegroundWindow(ASFW_ANY);

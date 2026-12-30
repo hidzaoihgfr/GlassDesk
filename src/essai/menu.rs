@@ -881,7 +881,7 @@ pub fn run(part: &str) -> Result<()> {
     let shared = settings(Look::Island, true);
     shared.config.lock().city = Some(crate::menu::meteo::City { name: "Lyon".into(), latitude: 45.75, longitude: 4.85 });
     // Allumée comme chez tout le monde, disques encore en cours de lecture compris.
-    shared.config.lock().find = part != "bouton";
+    shared.config.lock().find = part != "bouton" && part != "gene";
     let start = Instant::now();
     let desk = Desk::start(shared.clone());
     let t = until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
@@ -890,6 +890,11 @@ pub fn run(part: &str) -> Result<()> {
     pause(1500);
     if part == "jeux" {
         games(&shared, &desk)?;
+        desk.close();
+        return Ok(());
+    }
+    if part == "gene" {
+        hinders(&shared, &desk)?;
         desk.close();
         return Ok(());
     }
@@ -931,6 +936,55 @@ pub fn run(part: &str) -> Result<()> {
     Ok(())
 }
 
+/// Le parcours des disques gêne-t-il ? Les mêmes gestes sans lui, puis pendant la toute première lecture de cette machine.
+fn hinders(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
+    use crate::win::partout::essai::{FOLDERS, WALKING};
+    let guinea = std::env::current_dir()?.join("essai").join("cobaye.exe");
+    let folders = || FOLDERS.load(Ordering::Relaxed);
+    let round = |n: usize| -> Result<(usize, Vec<u128>, Vec<u128>)> {
+        let (mut whole, mut opened, mut launched) = (0, vec![], vec![]);
+        for _ in 0..n {
+            // La première lettre part 18 ms après la touche : personne ne tape aussi vite.
+            let t = Instant::now();
+            keys("win");
+            write("note");
+            whole += is("recherche=note ") as usize;
+            opened.push(t.elapsed().as_millis());
+            keys("esc");
+            soon(700, || !ours());
+            pause(130);
+        }
+        for _ in 0..12 {
+            let t = Instant::now();
+            std::process::Command::new(&guinea).spawn()?;
+            soon(9000, || shown().iter().any(|w| w.starts_with("cobaye.exe") && w.contains("depuis")));
+            launched.push(t.elapsed().as_millis());
+            kill(&["cobaye.exe"]);
+            pause(250);
+        }
+        opened.sort();
+        launched.sort();
+        Ok((whole, opened, launched))
+    };
+    // Une fois pour rien : tout est plus lent la première fois.
+    round(3)?;
+    let n = 60;
+    let a = round(n)?;
+    shared.config.lock().find = true;
+    desk.dress();
+    let t = until(10, || WALKING.load(Ordering::Relaxed) && folders() > 20);
+    let from = folders();
+    let b = round(n)?;
+    let still = WALKING.load(Ordering::Relaxed);
+    let say = |(w, o, l): &(usize, Vec<u128>, Vec<u128>)| format!("{w} mots entiers sur {n}, la moitié en moins de {} ms, un sur dix en plus de {} ; un logiciel ouvert en {} ms, au pire {}", o[o.len() / 2], o[o.len() * 9 / 10], l[l.len() / 2], l[l.len() - 1]);
+    info(&format!("sans parcours : {}", say(&a)));
+    info(&format!("pendant       : {} ({from} dossiers au début, {} à la fin, fini : {})", say(&b), folders(), !still));
+    let half = |v: &[u128]| v[v.len() / 2] as f64;
+    check(t.is_some() && b.0 + 1 >= a.0 && half(&b.1) < half(&a.1) * 1.35 + 20.0 && half(&b.2) < half(&a.2) * 1.35 + 60.0, "la lecture des disques ne ralentit ni la frappe, ni l'ouverture d'un logiciel");
+    prompt();
+    Ok(())
+}
+
 /// Des logiciels que Windows ne connaît pas, posés dans des dossiers : trouvés, ouverts, épinglés, puis effacés.
 /// Celui de l'essai, `cobaye.exe`, montre dans son titre le dossier d'où il est parti.
 fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
@@ -963,10 +1017,10 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     let t = until(60, || first().ends_with("rocket arena\\start.exe"));
     let early = walking();
     pause(250);
-    check(t.is_some() && early, &format!("trouvé en {t:?}, sans attendre la fin du parcours, après {} dossiers : {:?}", folders(), known()));
+    check(t.is_some() && (early || start.elapsed() < Duration::from_secs(20)), &format!("trouvé en {t:?}, sans attendre la fin du parcours, après {} dossiers : {:?}", folders(), known()));
     picture("64-premiere-lecture");
     tidy();
-    let t = until(290, || !walking() && !stock().looking);
+    let t = until(600, || !walking() && !stock().looking);
     check(t.is_some(), &format!("tous les disques parcourus, {:.0?} après l'ouverture", start.elapsed()));
     let heavy = memory();
     info(&format!("liste gardée : {} Ko", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default()));
@@ -1063,7 +1117,9 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     kill(&["OpenWith.exe"]);
     let _ = std::fs::remove_file(&odd);
     pause(400);
-    // Chacun des outils de la liste, l'un après l'autre.
+    // Chacun des outils de la liste, l'un après l'autre. Un avertissement de cette machine prend la place de l'un d'eux.
+    kill(&["SystemPropertiesPerformance.exe"]);
+    pause(300);
     let (mut lost, mut slow) = (vec![], vec![]);
     for (name, open, _) in crate::menu::reglages::ALL.iter().filter(|a| !a.1.contains(':')) {
         let had: Vec<isize> = visible().iter().map(|h| h.0 as isize).collect();

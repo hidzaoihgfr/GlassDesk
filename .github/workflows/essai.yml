@@ -186,16 +186,29 @@ jobs:
           Get-Content essai\reglages7\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
           exit $c
       # De petits logiciels que Windows ne connaît pas, dans des dossiers, au milieu des centaines de milliers de fichiers de cette machine.
-      - name: Tout trouver
+      - name: Des logiciels à trouver
         if: matrix.partie == 'recherche'
-        timeout-minutes: 14
+        shell: powershell
+        run: .github\essai\cobaye.ps1
+      # D'abord, tant que cette machine n'a encore rien lu de ses disques : c'est là que la lecture pèse le plus.
+      - name: Une lecture qui ne gêne pas
+        if: matrix.partie == 'recherche'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages15"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          target\release\glassdesk.exe --essai-menu gene
+          exit $LASTEXITCODE
+      - name: Tout trouver
+        if: matrix.partie == 'recherche' && !cancelled()
+        timeout-minutes: 18
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages14"
           New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk", essai | Out-Null
-          powershell -NoProfile -ExecutionPolicy Bypass -File .github\essai\cobaye.ps1
-          if ($LASTEXITCODE) { exit 1 }
           target\release\glassdesk.exe --essai-menu recherche
           $c = $LASTEXITCODE
           Get-Content essai\reglages14\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }

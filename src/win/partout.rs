@@ -28,6 +28,8 @@ use windows::Win32::UI::Shell::*;
 
 /// Les programmes des applications que Windows connaît, en minuscules, et le nom de chacune pour lui.
 pub static KNOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// Jusqu'à quand les disques sont laissés à ce qui vient de s'ouvrir.
+static REST: Mutex<Option<Instant>> = Mutex::new(None);
 /// Pour prévenir que les réglages ont changé.
 static DOOR: Mutex<Option<Sender<Quest>>> = Mutex::new(None);
 
@@ -76,7 +78,7 @@ enum Quest {
 #[derive(Default)]
 struct Flags {
     over: AtomicBool,
-    /// Quelqu'un attend la réponse des disques.
+    /// Quelqu'un attend la réponse des disques, devant le menu.
     hurry: AtomicBool,
     /// Ce parcours ne sert plus à personne.
     quit: AtomicBool,
@@ -125,6 +127,14 @@ pub fn refresh() {
     if let Some(d) = &*DOOR.lock() {
         let _ = d.send(Quest::Settings);
     }
+}
+
+/// Un logiciel s'ouvre : il a besoin des disques plus que nous.
+pub fn give_way() {
+    *REST.lock() = Some(Instant::now() + Duration::from_secs(10));
+}
+fn is_resting() -> bool {
+    REST.lock().is_some_and(|t| t > Instant::now())
 }
 
 // ---------------- Où regarder ----------------
@@ -239,9 +249,9 @@ fn roam(asked: Receiver<()>, back: Sender<Quest>, flags: Arc<Flags>) {
                 if !quiet {
                     rushed += last.elapsed();
                 }
-                // Un jeu ou un film en plein écran : les disques lui sont laissés.
-                while veille::is_full() && go_on() {
-                    std::thread::sleep(Duration::from_millis(1000));
+                // Un jeu ou un film en plein écran, ou un logiciel qui s'ouvre : les disques lui sont laissés.
+                while go_on() && (veille::is_full() || is_resting()) {
+                    std::thread::sleep(Duration::from_millis(250));
                 }
                 let hurry = flags.hurry.load(Relaxed);
                 // Le menu est ouvert par-dessus un jeu, ou il tourne sur l'autre écran : on lui laisse la place.
@@ -391,6 +401,10 @@ impl Seek {
                     self.check();
                     if self.on {
                         self.glance();
+                        // La toute première lecture n'est pas finie : elle se presse tant que le menu est ouvert.
+                        if self.far.len() == 0 {
+                            self.flags.hurry.store(true, Relaxed);
+                        }
                         if self.is_due() {
                             self.read_again(false);
                         }
@@ -458,7 +472,7 @@ impl Seek {
         change(|s| (s.wide, s.more) = (on, More::default()));
         if on && self.far.len() == 0 {
             // La toute première fois.
-            self.read_again(true);
+            self.read_again(false);
         }
         self.tell();
     }
@@ -485,7 +499,7 @@ impl Seek {
     }
     /// Dit au menu si les disques cherchent encore pour lui.
     fn tell(&mut self) {
-        let on = self.running && self.flags.hurry.load(Relaxed);
+        let on = self.running && (self.far.len() == 0 || self.flags.hurry.load(Relaxed));
         if on != std::mem::replace(&mut self.looking, on) {
             change(|s| s.looking = on);
         }
@@ -502,22 +516,20 @@ impl Seek {
         }
         if again {
             // Arrêté parce que personne n'attendait, et quelqu'un attend de nouveau.
-            return self.read_again(true);
+            return self.read_again(false);
         }
         self.flags.hurry.store(false, Relaxed);
         self.answer_again();
         self.tell();
     }
-    /// Le menu se ferme : plus personne n'attend. La toute première lecture, elle, continue à bonne allure.
+    /// Le menu se ferme : plus personne n'attend. La toute première lecture continue, tout doucement.
     fn leave(&mut self) {
         self.asked.clear();
         self.missed = None;
         self.flags.turn.fetch_add(1, Relaxed);
-        if self.far.len() > 0 {
-            self.flags.hurry.store(false, Relaxed);
-            if self.running && !self.is_due() {
-                self.flags.quit.store(true, Relaxed);
-            }
+        self.flags.hurry.store(false, Relaxed);
+        if self.far.len() > 0 && self.running && !self.is_due() {
+            self.flags.quit.store(true, Relaxed);
         }
         self.tell();
     }

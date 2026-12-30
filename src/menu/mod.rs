@@ -234,6 +234,8 @@ pub struct Menu {
     chosen: Option<String>,
     /// Entrée a été pressée avant que les disques aient répondu, et quand : la meilleure réponse s'ouvrira dès qu'elle est là.
     eager: Option<f64>,
+    /// Quand la dernière lettre a été tapée.
+    since: f64,
     pins: Slide,
     list: Slide,
     drag: Option<Drag>,
@@ -458,7 +460,8 @@ impl Menu {
             if self.is_answered(stock) || ui.input(|i| i.time) - since > 0.7 {
                 self.eager = None;
                 let all = self.answers(stock);
-                acts.extend(all.get(self.pick(&all)).map(|t| Act::Open(t.app.id.clone(), false)));
+                // Jamais sur internet : la personne n'a pas encore vu que rien d'autre ne répondait.
+                acts.extend(all.get(self.pick(&all)).filter(|t| t.kind != Kind::Web).map(|t| Act::Open(t.app.id.clone(), false)));
             }
             ui.ctx().request_repaint();
         }
@@ -522,8 +525,8 @@ impl Menu {
                     if self.query.trim().is_empty() {
                         self.query.clear();
                     }
-                    self.context = None;
-                    self.asking = None;
+                    (self.context, self.asking) = (None, None);
+                    self.since = ui.input(|i| i.time);
                     self.typed(stock, acts);
                 }
                 Event::Key { key: Key::Backspace, pressed: true, modifiers, .. } => {
@@ -533,6 +536,7 @@ impl Menu {
                     } else {
                         self.query.pop();
                     }
+                    self.since = ui.input(|i| i.time);
                     self.typed(stock, acts);
                 }
                 // Échap revient d'abord en arrière, puis ferme.
@@ -867,6 +871,11 @@ impl Menu {
             put(ui, area.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, "Pour chercher aussi dans vos fichiers : Windows + S", 13.0, false, SOFT, 540.0);
             return;
         }
+        // Le temps que les disques répondent, mieux vaut ne rien dire que « rien de ce nom ».
+        let alone = found.len() == 1 && found[0].kind == Kind::Web;
+        if alone && !self.is_answered(stock) && ui.input(|i| i.time) - self.since < 0.3 {
+            return ui.ctx().request_repaint();
+        }
         let picked = self.pick(&found);
         // La première, en grand : la touche Entrée l'ouvre. Les autres, sous le nom de leur sorte quand il y en a plusieurs.
         let head = 70.0;
@@ -897,7 +906,7 @@ impl Menu {
         }
         let height = y;
         // Rien d'autre qu'internet : dire où en sont les disques.
-        if found.len() == 1 && found[0].kind == Kind::Web {
+        if alone {
             let (a, b) = if stock.looking { ("Vos disques sont en cours de lecture", "Ce que vous cherchez apparaîtra ici dès qu'il sera trouvé.") } else { ("Rien de ce nom sur ce PC", "Essayez un autre mot, ou le nom du dossier où il se trouve.") };
             put(ui, area.center() + vec2(0.0, 6.0), Align2::CENTER_CENTER, a, 15.0, true, TEXT, 540.0);
             put(ui, area.center() + vec2(0.0, 32.0), Align2::CENTER_CENTER, b, 13.0, false, SOFT, 540.0);
@@ -1429,6 +1438,13 @@ mod tests {
         // Rien de mieux n'est venu : au bout d'un moment, Entrée se contente de ce qu'il y a.
         p.key(Key::Enter);
         assert_eq!(p.wait(60), open("D:\\HWiNFO64.exe"));
+        // Pressée trop tôt, et rien ne répond : elle ne part pas sur internet sans qu'on l'ait vu. Pressée de nouveau, si.
+        p.menu.reset();
+        p.write("zz");
+        assert!(p.key(Key::Enter).is_empty());
+        p.stock.more = More { asked: "zz".into(), found: vec![] };
+        assert!(p.wait(60).is_empty());
+        assert_eq!(p.key(Key::Enter), open("https://www.google.com/search?q=zz"));
     }
 
     #[test]

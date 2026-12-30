@@ -1080,6 +1080,19 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     check(lost.is_empty(), &format!("les {} outils de Windows s'ouvrent, en {slow:.1?} s ; manquent : {lost:?}", slow.len()));
     tidy();
 
+    // Un nom dans une autre écriture se lit aussi.
+    let far = put(home.join("Desktop").join("僕のヒーロー mhurtest.exe"))?;
+    pause(8500);
+    open();
+    pause(900);
+    write("mhurtest");
+    let t = answered("mhurtest");
+    pause(900);
+    picture("77-nom-japonais");
+    check(t.is_some() && first().ends_with("mhurtest.exe"), &format!("un nom japonais : {:?}", known()));
+    tidy();
+    let _ = std::fs::remove_file(far);
+
     println!("--- la frappe");
     // Chaque lettre, de la touche à la réponse des disques.
     open();

@@ -10,6 +10,7 @@ use crate::config;
 use crate::menu::partout::{is_program, patience, shown, walk, whereabouts, Index, Patience, Root};
 use crate::menu::recherche::plain;
 use crate::menu::{is_path, reglages, App, Kind, More, Thing};
+use crate::polices;
 use eframe::egui::ColorImage;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -303,6 +304,12 @@ fn look(jobs: Receiver<Look>, back: Sender<Quest>, flags: Arc<Flags>) {
         let _ = l.gone.send(gone.clone());
         if !gone.is_empty() {
             let _ = back.send(Quest::Gone(gone.clone()));
+        }
+        // Un nom japonais, par exemple, demande une police de plus.
+        let had = polices::version();
+        l.all.iter().filter(|(id, _)| !gone.contains(id)).for_each(|(id, _)| polices::prepare(id.rsplit('\\').next().unwrap_or(id)));
+        if polices::version() != had {
+            change(|_| {});
         }
         let mut done = HashSet::new();
         for (id, key) in l.all {

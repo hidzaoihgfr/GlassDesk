@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, panneaux, veille, wide};
+    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, panneaux, partout, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -67,6 +67,7 @@ mod real {
         /// Applique l'aspect de la barre choisi dans les réglages.
         pub fn dress(&self) {
             self.serve();
+            partout::refresh();
             if let Some(b) = &*self.bar.lock() {
                 b.refresh();
             }

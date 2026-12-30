@@ -64,6 +64,22 @@ pub fn is_full() -> bool {
     }
 }
 
+/// Un jeu ou un film couvre-t-il un écran, même derrière une autre fenêtre ? Regarde toutes les fenêtres : à ne pas demander trop souvent.
+pub fn is_full_somewhere() -> bool {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn each(h: HWND, at: LPARAM) -> BOOL {
+        let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let full = !IsZoomed(h).as_bool() && solid(h).is_some_and(|r| GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && inside(&m.rcMonitor, &r));
+        *(at.0 as *mut bool) |= full;
+        (!full).into()
+    }
+    let mut found = false;
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
 /// Session verrouillée : le bureau affiché n'est plus le nôtre.
 pub fn is_locked() -> bool {
     unsafe {

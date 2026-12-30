@@ -21,6 +21,16 @@ const PROGRAMS: &[&str] = &["exe", "lnk", "url", "appref-ms", "bat", "cmd", "msi
 const PARTS: &[&str] = &[
     "dll", "sys", "tmp", "temp", "dat", "bin", "lock", "map", "pyc", "obj", "o", "a", "lib", "pdb", "cache", "etl", "mui", "nls", "manifest", "cat", "inf", "pak", "crdownload", "part", "partial", "idx", "db", "sqlite", "db-wal", "db-shm", "ldb", "rlib", "rmeta", "class", "node", "so", "ini", "tlb", "ocx", "vdf", "acf", "blob", "regtrans-ms", "blf", "sst", "bak", "old", "swp",
 ];
+/// Des morceaux de programme : on les cherche rarement, et il y en a partout.
+const CODE: &[&str] = &["h", "hpp", "hxx", "c", "cc", "cpp", "cs", "rs", "go", "java", "kt", "js", "mjs", "cjs", "ts", "jsx", "tsx", "py", "pyi", "lua", "rb", "php", "css", "scss", "json", "xml", "yml", "yaml", "toml", "cfg", "conf", "cmake", "make", "proto", "sql", "sh", "ps1", "log", "tcl", "po", "pot", "glsl", "hlsl"];
+/// Ce que quelqu'un range avec ses affaires, et pas un logiciel avec les siennes.
+const PAPERS: &[&str] = &["pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "jpg", "jpeg", "heic", "mp3", "mp4", "mov", "zip", "rar", "7z"];
+/// Des dossiers qui portent ce nom chez tout le monde : ils ne disent rien des logiciels qu'ils contiennent.
+const USUAL: &[&str] = &[
+    "program files", "program files x86", "programs", "programmes", "users", "utilisateurs", "downloads", "telechargements", "desktop", "bureau", "documents", "jeux", "games", "steamapps", "common", "steamlibrary", "steam", "epic games", "bin", "bin32", "bin64", "binaries", "win64", "win32", "windows", "x64", "x86", "app", "apps", "applications", "logiciels", "outils", "tools", "local", "roaming", "appdata", "build", "release", "dist", "current", "resources",
+];
+/// Des bibliothèques de jeux : des milliers de fichiers, et quelques programmes.
+const GAMES: &[&str] = &["steamapps", "epic games", "xboxgames", "riot games", "gog games", "origin games", "ea games", "ubisoft game launcher"];
 /// Dossiers sans intérêt, où qu'ils soient.
 const SKIP: &[&str] = &["winsxs", "node_modules", "__pycache__", "system volume information", "windows.old", "msocache", "config.msi", "_commonredist", "commonredist", "redist", "redistributables", "directx", "temp", "tmp", "cache", "caches", "installer cache", "package cache", "shadercache", "appdata"];
 /// Et ceux qui n'en ont pas à la racine d'un disque seulement : bien des jeux rangent leur programme dans un dossier « Windows ».
@@ -37,6 +47,35 @@ fn is_chore(p: &str) -> bool {
 /// Souvent à côté du vrai programme : trouvable, mais jamais en premier.
 fn is_aside(p: &str) -> bool {
     ["helper", "crash", "report", "updater", "update", "service", "agent", "broker", "worker", "host", "console", "cmd", "setup", "install", "uninstall", "register", "subprocess", "overlay", "diagnostic"].iter().any(|w| p.split(' ').any(|x| x == *w) || p.ends_with(w))
+}
+
+/// Ce que les disques ont trouvé suffit-il, ou faut-il les relire ? Ce qu'on vient d'installer n'est pas encore dans la liste.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Patience {
+    Found,
+    /// Des fichiers seulement, et pas le logiciel du même nom.
+    Little,
+    Nothing,
+}
+/// `typed` : ce qui est tapé, sans accent. `found` : pour chaque réponse, si ce n'est qu'un fichier, et son chemin.
+pub fn patience<'a>(typed: &str, found: impl Iterator<Item = (bool, &'a str)>) -> Patience {
+    let words: Vec<&str> = typed.split(' ').filter(|w| !w.is_empty()).collect();
+    // Trop court pour savoir, ou une vraie phrase : ce n'est pas le nom d'un logiciel.
+    if typed.chars().count() < 3 || words.len() > 3 {
+        return Patience::Found;
+    }
+    // Une réponse à une lettre près ne compte pas : c'est peut-être un autre logiciel.
+    let mut best = Patience::Nothing;
+    for (file, path) in found {
+        let p = plain(path);
+        if words.iter().all(|w| p.contains(w)) {
+            if !file {
+                return Patience::Found;
+            }
+            best = Patience::Little;
+        }
+    }
+    best
 }
 
 /// Ni l'un ni l'autre n'est ce qu'on ouvre d'habitude.
@@ -63,7 +102,7 @@ struct Entry {
     sort: Sort,
     /// Dernier changement, en heures depuis 1970.
     when: u32,
-    /// Un programme d'à côté.
+    /// Un programme d'à côté, un morceau de programme, ou le dossier d'un logiciel : trouvé, mais après les autres.
     aside: bool,
 }
 
@@ -131,26 +170,51 @@ impl Index {
         if typed.chars().count() < 2 {
             return vec![];
         }
-        // Le nom du dossier compte aussi : « Rocket Arena\\start.exe » se trouve avec « rocket ».
-        let folders: Vec<String> = self.dirs.iter().map(|d| if words.iter().any(|w| contains_loosely(d, w)) { plain(d.rsplit(['\\', '/']).next().unwrap_or(d)) } else { String::new() }).collect();
+        // Le nom des dossiers compte aussi : « Rocket Arena\\Binaries\\start.exe » se trouve avec « rocket ».
+        // Pour un fichier, seulement celui où il est rangé : tout ce que contient « Documents » n'est pas une réponse à « documents ».
+        let folders: Vec<(String, String)> = self
+            .dirs
+            .iter()
+            .map(|d| {
+                if !words.iter().any(|w| contains_loosely(d, w)) {
+                    return Default::default();
+                }
+                let keep = |t: String| if words.iter().any(|w| t.contains(w)) { t } else { String::new() };
+                (keep(plain(last(d))), keep(around(d)))
+            })
+            .collect();
         let mut best: [Vec<(u32, u32, u16, u32, usize)>; 3] = Default::default();
         for (i, e) in self.all.iter().enumerate() {
             let p = self.plain(e);
-            let folder = &folders[e.dir as usize];
+            let (own, wide) = &folders[e.dir as usize];
+            let folder = if e.sort == Sort::Program { wide } else { own };
             if !p.contains(first) && folder.is_empty() && !(e.sort == Sort::Program && typed.len() > 3) {
                 continue;
             }
             let Some(r) = answer(p, folder, &typed, &words, e.sort) else { continue };
             // Un logiciel du même nom que son dossier est sans doute le bon.
-            let same = e.sort == Sort::Program && !folder.is_empty() && (folder.starts_with(p) || p.starts_with(folder.as_str()));
-            let score = r * 2 + if e.sort == Sort::Program { 0 } else { 4 } + if e.aside { 5 } else { 0 } - u32::from(same && r > 0);
+            let same = e.sort == Sort::Program && !own.is_empty() && (own.starts_with(p) || p.starts_with(own.as_str()));
+            let aside = match e.sort {
+                _ if !e.aside => 0,
+                Sort::Program => 5,
+                // Le dossier d'un logiciel passe après le logiciel : c'est lui qu'on veut ouvrir.
+                Sort::Folder => 7,
+                Sort::File => 3,
+            };
+            let score = r * 2 + if e.sort == Sort::Program { 0 } else { 4 } + aside - u32::from(same && r > 0);
             let deep = self.dirs[e.dir as usize].matches(['\\', '/']).count() as u32;
             best[e.sort as usize].push((score, if e.sort == Sort::Program { deep } else { 0 }, e.plain.1, u32::MAX - e.when, i));
         }
         let mut out = vec![];
         for mut v in best {
             v.sort_unstable();
-            v.truncate(most);
+            // Dix fois « lisezmoi.txt » n'aide personne.
+            let mut names: std::collections::HashMap<&str, usize> = Default::default();
+            v = v.into_iter().filter(|t| {
+                let n = names.entry(self.plain(&self.all[t.4])).or_default();
+                *n += 1;
+                *n <= 3
+            }).take(most).collect();
             out.extend(v.into_iter().map(|(score, _, _, _, i)| {
                 let e = &self.all[i];
                 let file = self.name(e);
@@ -212,15 +276,29 @@ impl Index {
 }
 const MARK: &[u8] = b"GlassDesk noms 1\n";
 
-/// Le dernier dossier de ce chemin contient-il peut-être ce mot ? Sans fabriquer de texte : il y en a des dizaines de milliers.
+/// Ce chemin contient-il ce mot ? Sans fabriquer de texte : il y en a des dizaines de milliers.
 fn contains_loosely(dir: &str, word: &str) -> bool {
-    let last = dir.rsplit(['\\', '/']).next().unwrap_or(dir);
     // Un accent change la longueur : on y regarde alors de plus près.
-    if !last.is_ascii() {
-        return plain(last).contains(word);
+    if !dir.is_ascii() {
+        return plain(dir).contains(word);
     }
-    let (l, w) = (last.as_bytes(), word.as_bytes());
-    l.len() >= w.len() && l.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w))
+    let (l, w) = (dir.as_bytes(), word.as_bytes());
+    let Some(first) = w.first().map(u8::to_ascii_lowercase) else { return true };
+    l.len() >= w.len() && (0..=l.len() - w.len()).any(|i| l[i].to_ascii_lowercase() == first && l[i..i + w.len()].eq_ignore_ascii_case(w))
+}
+/// Le dossier lui-même, sans ceux qui le contiennent.
+fn last(dir: &str) -> &str {
+    dir.rsplit(['\\', '/']).next().unwrap_or(dir)
+}
+/// Ce que disent d'un logiciel les dossiers où il est rangé : « D:\\Jeux\\Rocket Arena\\Binaries\\Win64 » dit « rocket arena ».
+fn around(dir: &str) -> String {
+    let mut all: Vec<String> = dir.split(['\\', '/']).filter(|p| !p.is_empty() && !p.ends_with(':')).map(plain).collect();
+    // « C:\\Users\\Camille » : le nom de la personne ne dit rien non plus.
+    if all.first().is_some_and(|f| f == "users") {
+        all.drain(..all.len().min(2));
+    }
+    let from = all.len().saturating_sub(4);
+    all[from..].iter().filter(|p| !p.is_empty() && !USUAL.contains(&p.as_str())).map(String::as_str).collect::<Vec<_>>().join(" ")
 }
 
 /// À quel point ce nom répond. `folder` : le nom de son dossier, vide s'il ne contient aucun des mots.
@@ -250,34 +328,53 @@ fn answer(p: &str, folder: &str, typed: &str, words: &[&str], sort: Sort) -> Opt
     None
 }
 
-/// Parcourt ces endroits, dossier après dossier, les moins profonds d'abord.
+/// Parcourt ces endroits, dossier après dossier, les moins profonds d'abord, et parmi eux les derniers changés.
 /// `open` : dossiers où tout se mélange, comme les téléchargements. `known` : les programmes des applications connues de Windows, en
-/// minuscules. `go` est appelé après chaque dossier : il peut faire patienter, et `false` arrête tout.
-pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mut go: impl FnMut() -> bool) -> Option<Index> {
+/// minuscules. `go` est appelé avant chaque dossier, avec ce qui est déjà trouvé : il peut faire patienter, et `false` arrête tout.
+/// Rend ce qui a été trouvé, et si tout a été vu.
+pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mut go: impl FnMut(&Index) -> bool) -> (Index, bool) {
+    struct Step {
+        dir: PathBuf,
+        depth: usize,
+        /// Les programmes seulement.
+        only: bool,
+        /// Chez une application que Windows connaît déjà.
+        theirs: bool,
+        /// Où ce dossier est noté.
+        entry: Option<usize>,
+    }
     let mut x = Index::default();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     // Les dossiers des applications connues : leurs autres programmes passent après.
-    let homes: HashSet<String> = known.iter().filter_map(|k| k.rfind(['\\', '/']).map(|i| k[..i].to_string())).filter(|h| h.matches(['\\', '/']).count() >= 2).collect();
-    let mut todo: VecDeque<(PathBuf, usize, bool, bool)> = roots.iter().map(|r| (r.path.clone(), r.depth, r.programs, false)).collect();
+    let mixed: HashSet<String> = open.iter().map(|o| o.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()).collect();
+    let homes: HashSet<String> = known.iter().filter_map(|k| k.rfind(['\\', '/']).map(|i| k[..i].to_string())).filter(|h| h.matches(['\\', '/']).count() >= 2 && !mixed.contains(h)).collect();
+    let mut todo: VecDeque<Step> = roots.iter().map(|r| Step { dir: r.path.clone(), depth: r.depth, only: r.programs, theirs: false, entry: None }).collect();
     let (mut files, mut programs) = (0, 0);
-    while let Some((dir, depth, only, theirs)) = todo.pop_front() {
+    let is = |name: &str, ends: &[&str]| name.rsplit_once('.').is_some_and(|(_, end)| ends.iter().any(|p| end.eq_ignore_ascii_case(p)));
+    while let Some(Step { dir, depth, only, theirs, entry }) = todo.pop_front() {
         if !seen.insert(dir.clone()) {
             continue;
         }
-        if !go() {
-            return None;
+        if !go(&x) {
+            return (x, false);
         }
         let Ok(list) = std::fs::read_dir(&dir) else { continue };
         let list: Vec<_> = list.flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?, e))).collect();
-        let ends = |n: &str, end: &str| n.len() > end.len() && n.is_char_boundary(n.len() - end.len()) && n[n.len() - end.len()..].eq_ignore_ascii_case(end);
+        let any = |ends: &[&str]| list.iter().any(|(n, k, _)| !k.is_dir() && is(n, ends));
+        let (parts, runs) = (any(&["dll"]), any(&["exe"]));
         // Le dossier d'un logiciel : ses images et ses textes n'intéressent personne.
-        let only = only || !open.contains(&dir) && list.iter().any(|(n, _, _)| ends(n, ".dll")) && list.iter().any(|(n, _, _)| ends(n, ".exe") || ends(n, ".dll"));
+        let soft = !open.contains(&dir) && parts;
+        if let Some(i) = entry.filter(|_| !open.contains(&dir) && runs && (parts || !any(PAPERS))) {
+            x.all[i].aside = true;
+        }
+        let only = only || soft;
         let Some(text) = dir.to_str() else { continue };
         let theirs = theirs || homes.contains(&text.to_lowercase());
         let at = x.dirs.len() as u32;
         let before = x.all.len();
         x.dirs.push(text.into());
-        for (name, kind, e) in list {
+        let mut below = vec![];
+        for (name, kind, e) in &list {
             // Un raccourci vers un autre dossier ferait tourner en rond.
             if kind.is_symlink() || name.starts_with(['.', '$', '~']) {
                 continue;
@@ -292,26 +389,30 @@ pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mu
                 if is_skipped(&low, dir.parent().is_none()) {
                     continue;
                 }
+                let mut entry = None;
                 if !only && files < MOST_FILES {
-                    x.add(at, &name, Sort::Folder, when, false);
+                    entry = Some(x.all.len());
+                    x.add(at, name, Sort::Folder, when, false);
+                    entry = entry.filter(|i| *i < x.all.len());
                     files += 1;
                 }
                 if depth > 0 {
-                    // Une bibliothèque de jeux : des milliers de fichiers, et quelques programmes.
-                    let games = ["steamapps", "epic games", "xboxgames", "riot games", "gog games", "origin games", "ea games", "ubisoft game launcher"].contains(&low.as_str());
-                    todo.push_back((dir.join(&name), depth - 1, only || games, theirs));
+                    let games = GAMES.contains(&low.as_str());
+                    // Les jeux rangés chez Steam ne sont pas des morceaux de Steam.
+                    let theirs = theirs && !games && low != "games";
+                    below.push((when, Step { dir: dir.join(name), depth: depth - 1, only: only || games, theirs, entry }));
                 }
                 continue;
             }
-            if is_program(&name) {
-                let p = plain(shown(&name));
-                if programs < MOST_PROGRAMS && !is_chore(&p) && !known.contains(&dir.join(&name).to_string_lossy().to_lowercase()) {
+            if is_program(name) {
+                let p = plain(shown(name));
+                if programs < MOST_PROGRAMS && !is_chore(&p) && !known.contains(&dir.join(name).to_string_lossy().to_lowercase()) {
                     // Dans les téléchargements, « Setup » est peut-être justement ce qu'on cherche.
-                    x.add(at, &name, Sort::Program, when, theirs || only && is_aside(&p));
+                    x.add(at, name, Sort::Program, when, theirs || only && is_aside(&p));
                     programs += 1;
                 }
-            } else if !only && files < MOST_FILES && !name.rsplit_once('.').is_some_and(|(_, end)| PARTS.iter().any(|p| end.eq_ignore_ascii_case(p))) {
-                x.add(at, &name, Sort::File, when, false);
+            } else if !only && files < MOST_FILES && !is(name, PARTS) {
+                x.add(at, name, Sort::File, when, is(name, CODE));
                 files += 1;
             }
         }
@@ -319,11 +420,14 @@ pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mu
         if x.all.len() == before {
             x.dirs.pop();
         }
+        // Ce qui vient d'arriver est ce qu'on cherche le plus souvent.
+        below.sort_by_key(|b| std::cmp::Reverse(b.0));
+        todo.extend(below.into_iter().map(|b| b.1));
     }
     x.names.shrink_to_fit();
     x.plains.shrink_to_fit();
     x.all.shrink_to_fit();
-    Some(x)
+    (x, true)
 }
 
 #[cfg(windows)]
@@ -373,8 +477,11 @@ mod tests {
         }
         fn index(&self) -> Index {
             let root = |p: &str, programs| Root { path: self.0.join(p), depth: 9, programs };
-            let known = [self.0.join("Program Files/Blender/blender.exe").to_string_lossy().to_lowercase()].into();
-            walk(&[root("moi", false), root("Program Files", true), root("D", false)], &[self.0.join("moi/Downloads")].into(), &known, || true).unwrap()
+            // Morceau par morceau : Windows n'écrit pas ses chemins comme les autres.
+            let known = [["Program Files", "Blender", "blender.exe"].iter().collect::<PathBuf>(), ["moi", "Downloads", "deja.exe"].iter().collect()].map(|p| self.0.join(p).to_string_lossy().to_lowercase()).into();
+            let (x, whole) = walk(&[root("moi", false), root("Program Files", true), root("D", false)], &[self.0.join("moi").join("Downloads")].into(), &known, |_| true);
+            assert!(whole);
+            x
         }
     }
     impl Drop for Disk {
@@ -384,6 +491,8 @@ mod tests {
     }
     const FILES: &[&str] = &[
         "moi/Desktop/Rufus.lnk", "moi/Downloads/rufus-4.6p.exe", "moi/Downloads/Setup.exe", "moi/Downloads/machin.dll", "moi/Downloads/facture EDF.pdf", "moi/Documents/Papiers/Facture mars.pdf", "moi/Documents/Papiers/État des lieux.docx", "moi/Documents/node_modules/truc/index.js", "moi/AppData/Local/x.exe", "moi/.cache/y.txt",
+        "moi/Downloads/deja.exe", "moi/Documents/Cours/exercice.exe", "moi/Documents/Cours/leçon 1.pdf", "moi/Documents/code/rapport.h", "moi/Documents/code/Rapport.pdf",
+        "D/Jeux/Galaxie/Engine/Binaries/Win64/CrashReportClient.exe", "D/Jeux/Galaxie/GX/Binaries/Win64/GX-Win64-Shipping.exe", "D/Jeux/Galaxie/GX/Binaries/Win64/x.dll", "D/Steam/steam.exe",
         "D/Outils/HWiNFO/HWiNFO64.exe", "D/Outils/HWiNFO/lisezmoi.txt", "D/Outils/HWiNFO/aide.dll", "D/Jeux/Rocket Arena/start.exe", "D/Jeux/Rocket Arena/UnityCrashHandler64.exe", "D/Jeux/Rocket Arena/unins000.exe", "D/Jeux/Rocket Arena/moteur.dll", "D/Jeux/Rocket Arena/data/fond.png", "D/steamapps/common/Hades/Hades.exe", "D/steamapps/common/Hades/notice.pdf",
         "Program Files/Blender/blender.exe", "Program Files/Blender/blender-launcher.exe", "Program Files/Blender/licence.txt",
     ];
@@ -402,13 +511,58 @@ mod tests {
         assert_eq!(x.search("rufus", 6).iter().filter(|h| h.sort == Sort::Program).count(), 2);
         // Une lettre oubliée.
         assert_eq!(first("hwinf64"), Some(("HWiNFO64".into(), Sort::Program)));
+        // Bien au fond du dossier du jeu, et sans son nom nulle part ailleurs.
+        assert_eq!(first("galaxie"), Some(("GX-Win64-Shipping".into(), Sort::Program)));
+        // Un dossier qui porte ce nom chez tout le monde ne répond pas pour tout ce qu'il contient.
+        assert!(x.search("jeux", 6).iter().all(|h| h.sort == Sort::Folder) && !x.search("jeux", 6).is_empty());
+    }
+
+    #[test]
+    fn opens_the_software_before_its_folder() {
+        let d = Disk::new(FILES);
+        let x = d.index();
+        let of = |t: &str, s: Sort| x.search(t, 6).into_iter().filter(|h| h.sort == s).map(|h| h.score).min().unwrap_or(99);
+        // Le menu ajoute 3 à un logiciel, et 2 à un dossier ; à égalité, le logiciel gagne.
+        for t in ["rocket", "rocket arena", "hwinfo"] {
+            assert!(of(t, Sort::Program) + 3 <= of(t, Sort::Folder) + 2, "{t} : {} et {}", of(t, Sort::Program), of(t, Sort::Folder));
+        }
+        // Un dossier de cours avec un programme dedans reste un dossier.
+        assert!(of("cours", Sort::Program) + 3 > of("cours", Sort::Folder) + 2);
+    }
+
+    #[test]
+    fn knows_when_to_look_again() {
+        let p = |t: &str, f: &[(bool, &str)]| patience(t, f.iter().copied());
+        assert_eq!(p("galaxie", &[]), Patience::Nothing);
+        assert_eq!(p("galaxie", &[(false, "D:\\Jeux\\Galaxy.exe")]), Patience::Nothing);
+        assert_eq!(p("galaxie", &[(true, "C:\\Users\\a\\Downloads\\Galaxie.zip")]), Patience::Little);
+        assert_eq!(p("galaxie", &[(true, "C:\\a\\Galaxie.zip"), (false, "D:\\Jeux\\Galaxie\\GX.exe")]), Patience::Found);
+        // Une question pour internet, ou un mot à peine commencé.
+        assert_eq!(p("recette des crepes bretonnes", &[]), Patience::Found);
+        assert_eq!(p("ga", &[]), Patience::Found);
+    }
+
+    #[test]
+    fn puts_papers_before_code() {
+        let d = Disk::new(FILES);
+        let names: Vec<String> = d.index().search("rapport", 6).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["Rapport.pdf", "rapport.h"]);
+        let d = Disk::new(&["D/a/notes.txt", "D/b/notes.txt", "D/c/notes.txt", "D/d/notes.txt", "D/e/notes de cours.txt"]);
+        assert_eq!(d.index().search("notes", 6).len(), 4);
+    }
+
+    #[test]
+    fn knows_what_folders_say() {
+        for (dir, says) in [("D:\\Jeux\\Rocket Arena\\Binaries\\Win64", "rocket arena"), ("C:\\Users\\Camille\\Downloads\\Outil", "outil"), ("C:\\Users\\Camille", ""), ("C:\\Program Files (x86)\\Steam\\steamapps\\common\\Hades", "hades"), ("D:\\", "")] {
+            assert_eq!(around(dir), says, "{dir}");
+        }
     }
 
     #[test]
     fn leaves_out_what_nobody_opens() {
         let d = Disk::new(FILES);
         let x = d.index();
-        for f in ["unins000.exe", "UnityCrashHandler64.exe", "machin.dll", "index.js", "x.exe", "y.txt", "lisezmoi.txt", "fond.png", "notice.pdf", "licence.txt", "blender.exe"] {
+        for f in ["deja.exe", "unins000.exe", "UnityCrashHandler64.exe", "machin.dll", "index.js", "x.exe", "y.txt", "lisezmoi.txt", "fond.png", "notice.pdf", "licence.txt", "blender.exe"] {
             assert!(!x.has(f), "{f}");
         }
         assert!(x.has("facture EDF.pdf") && x.has("blender-launcher.exe") && x.has("Papiers"));
@@ -439,12 +593,14 @@ mod tests {
     #[test]
     fn stops_when_asked() {
         let d = Disk::new(FILES);
-        let mut left = 3;
-        let r = walk(&[Root { path: d.0.clone(), depth: 9, programs: false }], &HashSet::new(), &HashSet::new(), || {
+        let (mut left, mut most) = (6, 0);
+        let (x, whole) = walk(&[Root { path: d.0.clone(), depth: 9, programs: false }], &HashSet::new(), &HashSet::new(), |x| {
             left -= 1;
+            most = x.len();
             left > 0
         });
-        assert!(r.is_none());
+        // Ce qui est déjà trouvé n'est pas perdu, et se lit en cours de route.
+        assert!(!whole && x.len() > 0 && most == x.len());
     }
 
     #[test]

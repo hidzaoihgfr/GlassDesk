@@ -68,6 +68,11 @@ pub fn stock() -> Stock {
     BOARD.stock.lock().clone()
 }
 
+/// Une application de Windows porte-t-elle ce nom, tapé sans accent ?
+pub fn knows(typed: &str) -> bool {
+    // Par son nom ou par celui de son programme, qui compte pour six de plus. À une lettre près, ce n'est peut-être pas la bonne.
+    BOARD.stock.lock().apps.iter().any(|a| crate::menu::recherche::rank_both(&a.plain, &a.program, typed).is_some_and(|r| r <= 3 || (6..=9).contains(&r)))
+}
 /// Change ce que le menu montre.
 pub fn change(f: impl FnOnce(&mut Stock)) {
     f(&mut BOARD.stock.lock());
@@ -575,6 +580,7 @@ impl Face {
             return;
         }
         self.phase = Phase::Closing(Instant::now(), launch);
+        self.disks.closed();
         (self.closed, self.next) = (Some(Instant::now()), Some(Instant::now()));
         let b = HWND(self.before as *mut _);
         if back && self.before != 0 && unsafe { IsWindow(Some(b)).as_bool() && !IsIconic(b).as_bool() } {
@@ -956,7 +962,7 @@ fn run(shared: Arc<Shared>) {
     {
         let c = shared.config.lock();
         let mut b = BOARD.stock.lock();
-        *b = Stock { pins: c.pins.clone().unwrap_or_default(), recent: c.used.clone(), city: c.city.as_ref().map(|c| c.name.clone()), sleep: arret::can_sleep(), song: b.song.take(), wide: c.find, looking: c.find, ..Default::default() };
+        *b = Stock { pins: c.pins.clone().unwrap_or_default(), recent: c.used.clone(), city: c.city.as_ref().map(|c| c.name.clone()), sleep: arret::can_sleep(), song: b.song.take(), wide: c.find, ..Default::default() };
     }
     let (work, jobs) = channel();
     let (sky, asked) = channel();
@@ -1128,6 +1134,15 @@ fn recall(shared: &Shared) {
     let mut seen = std::collections::HashSet::new();
     v.retain(|(id, _)| seen.insert(id.clone()));
     v.truncate(40);
+    // Un logiciel effacé depuis ne se montre pas. Seules les premières se voient : inutile de réveiller un disque pour les autres.
+    let mut left = 8;
+    v.retain(|(id, _)| {
+        if !is_path(id) {
+            return true;
+        }
+        left -= 1;
+        left >= 0 && partout::exists(id)
+    });
     // Ce que Windows ne compte pas parmi ses applications : un logiciel posé dans un dossier, ou un fichier épinglé.
     let (pins, had): (Vec<String>, Vec<String>) = {
         let b = BOARD.stock.lock();

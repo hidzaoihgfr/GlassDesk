@@ -4,7 +4,8 @@
 - La recherche du menu Démarrer trouve tout : aussi les logiciels que Windows ne connaît pas, posés dans un dossier ou sur un autre disque, les raccourcis, les dossiers et les fichiers.
 - Un logiciel se trouve par son nom, ou par celui de son dossier. Il s'ouvre avec Entrée, et s'épingle avec un clic droit.
 - Les réglages de Windows aussi : tapez « bluetooth », « son » ou « désinstaller ». Et en dernier, de quoi chercher sur internet.
-- Seuls les noms sont notés, et ils restent sur ce PC. Les disques ne sont jamais parcourus pendant un jeu.
+- Tout juste installé, il apparaît tout seul : si un nom manque, les disques sont relus pendant que vous attendez.
+- Seuls les noms sont notés, et ils restent sur ce PC. La lecture des disques s'arrête dès qu'un jeu est devant.
 - Un interrupteur, avec la barre des tâches, revient aux applications seules, et efface cette liste.
 
 ## 0.10.0 | 2026-12-27

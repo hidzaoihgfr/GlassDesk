@@ -487,7 +487,7 @@ impl Menu {
                 ui.disable();
                 ui.set_opacity(shown.powf(0.8));
             }
-            self.search(ui, r, stock.wide);
+            self.search(ui, r, stock);
             if self.town {
                 self.towns(ui, r, stock, &mut acts);
             } else if !self.query.is_empty() {
@@ -593,7 +593,8 @@ impl Menu {
         let q = self.query.trim();
         if self.town && q.chars().count() >= 2 {
             acts.push(Act::Seek(q.to_string()));
-        } else if !self.town && stock.wide && !q.is_empty() {
+        } else if !self.town && stock.wide {
+            // Vide aussi : les disques n'ont alors plus rien à chercher.
             acts.push(Act::Find(q.to_string()));
         }
     }
@@ -614,7 +615,7 @@ impl Menu {
         stock.pins.iter().filter_map(|id| stock.app(id)).cloned().collect()
     }
 
-    fn search(&self, ui: &Ui, r: Rect, wide: bool) {
+    fn search(&self, ui: &Ui, r: Rect, stock: &Stock) {
         let f = Rect::from_min_size(r.min + vec2(20.0, 20.0), vec2(r.width() - 40.0, 46.0));
         let p = ui.painter();
         p.rect_filled(f, 15.0, white(0.075));
@@ -623,10 +624,13 @@ impl Menu {
         let x = f.left() + 46.0;
         // Un texte plus long que le champ montre sa fin.
         let g = p.layout_no_wrap(self.query.clone(), font(15.5, false), TEXT);
-        let room = f.width() - 62.0;
+        // Les disques cherchent encore : d'autres réponses vont peut-être arriver.
+        let busy = stock.looking && !self.town && !self.query.is_empty();
+        let note = if busy { put(ui, pos2(f.right() - 16.0, f.center().y), Align2::RIGHT_CENTER, "Lecture des disques…", 12.0, false, SOFT, 160.0).width() + 14.0 } else { 0.0 };
+        let room = f.width() - 62.0 - note;
         let left = x - (g.size().x - room).max(0.0);
         let end = if self.query.is_empty() {
-            put(ui, pos2(x + 7.0, f.center().y), Align2::LEFT_CENTER, if self.town { "Tapez le nom de votre ville…" } else if wide { "Cherchez un logiciel, un fichier, un réglage…" } else { "Tapez le nom d'une application…" }, 15.5, false, SOFT, room);
+            put(ui, pos2(x + 7.0, f.center().y), Align2::LEFT_CENTER, if self.town { "Tapez le nom de votre ville…" } else if stock.wide { "Cherchez un logiciel, un fichier, un réglage…" } else { "Tapez le nom d'une application…" }, 15.5, false, SOFT, room);
             x
         } else {
             let w = g.size().x;
@@ -894,7 +898,7 @@ impl Menu {
         let height = y;
         // Rien d'autre qu'internet : dire où en sont les disques.
         if found.len() == 1 && found[0].kind == Kind::Web {
-            let (a, b) = if stock.looking { ("Vos disques sont encore en cours de lecture", "Ce que vous cherchez apparaîtra ici dès qu'il sera trouvé.") } else { ("Rien de ce nom sur ce PC", "Essayez un autre mot, ou le nom du dossier où il se trouve.") };
+            let (a, b) = if stock.looking { ("Vos disques sont en cours de lecture", "Ce que vous cherchez apparaîtra ici dès qu'il sera trouvé.") } else { ("Rien de ce nom sur ce PC", "Essayez un autre mot, ou le nom du dossier où il se trouve.") };
             put(ui, area.center() + vec2(0.0, 6.0), Align2::CENTER_CENTER, a, 15.0, true, TEXT, 540.0);
             put(ui, area.center() + vec2(0.0, 32.0), Align2::CENTER_CENTER, b, 13.0, false, SOFT, 540.0);
         }

@@ -246,6 +246,8 @@ pub(super) fn settings(look: Look, menu: bool) -> Arc<Shared> {
     let shared = Arc::new(Shared { config: parking_lot::Mutex::new(Config::load()), ..Default::default() });
     let mut c = shared.config.lock();
     (c.look, c.menu) = (look, menu);
+    // Le parcours des disques a ses propres essais : ailleurs, il fausserait ce que coûte tout le reste.
+    c.find = false;
     drop(c);
     shared
 }
@@ -880,6 +882,8 @@ pub fn run(part: &str) -> Result<()> {
 
     let shared = settings(Look::Island, true);
     shared.config.lock().city = Some(crate::menu::meteo::City { name: "Lyon".into(), latitude: 45.75, longitude: 4.85 });
+    // Allumée comme chez tout le monde, disques encore en cours de lecture compris.
+    shared.config.lock().find = part != "bouton";
     let start = Instant::now();
     let desk = Desk::start(shared.clone());
     let t = until(20, || WATCHING.load(Ordering::Relaxed) && !stock().apps.is_empty());
@@ -892,7 +896,7 @@ pub fn run(part: &str) -> Result<()> {
         return Ok(());
     }
     if part == "recherche" {
-        everywhere(&shared)?;
+        everywhere(&shared, &desk)?;
         desk.close();
         return Ok(());
     }
@@ -931,88 +935,112 @@ pub fn run(part: &str) -> Result<()> {
 
 /// Des logiciels que Windows ne connaît pas, posés dans des dossiers : trouvés, ouverts, épinglés, puis effacés.
 /// Celui de l'essai, `cobaye.exe`, montre dans son titre le dossier d'où il est parti.
-fn everywhere(shared: &Arc<Shared>) -> Result<()> {
-    use crate::menu::Kind;
+fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
+    use crate::win::partout::essai::{AT_ONCE, FOLDERS, WALKING};
     let home = std::path::PathBuf::from(std::env::var("USERPROFILE")?);
     let guinea = std::env::current_dir()?.join("essai").join("cobaye.exe");
-    let put = |to: &str| -> Result<std::path::PathBuf> {
-        let to = home.join(to);
+    let put = |to: std::path::PathBuf| -> Result<std::path::PathBuf> {
         std::fs::create_dir_all(to.parent().unwrap())?;
         std::fs::copy(&guinea, &to)?;
         Ok(to)
     };
-    let gone = |names: &[&str]| kill(names);
-    let known = |t: &str| stock().more.found.iter().map(|f| format!("{:?} {} ({})", f.kind, f.app.name, f.place)).filter(|f| t.is_empty() || f.contains(t)).collect::<Vec<_>>();
+    let known = || stock().more.found.iter().map(|f| format!("{:?} {} ({}) {}", f.kind, f.app.name, f.place, f.score)).collect::<Vec<_>>();
     // Attend la réponse des disques à ce qui est tapé.
     let answered = |t: &str| soon(4000, || stock().more.asked == t);
-    let first = || stock().more.found.first().map(|f| f.app.id.clone()).unwrap_or_default();
-
-    println!("--- les disques");
-    let t = until(280, || !stock().looking);
-    check(t.is_some(), &format!("tous les disques parcourus en {t:?}"));
+    let first = || stock().more.found.first().map(|f| f.app.id.to_lowercase()).unwrap_or_default();
+    let walking = || WALKING.load(Ordering::Relaxed);
+    let folders = || FOLDERS.load(Ordering::Relaxed);
     let noms = crate::config::store().join("noms.bin");
+
+    println!("--- la toute première fois");
+    let start = Instant::now();
+    open();
+    write("rocket");
+    let t = until(60, || first().ends_with("rocket arena\\start.exe"));
+    let early = walking();
+    pause(250);
+    check(t.is_some() && early, &format!("trouvé en {t:?}, sans attendre la fin du parcours, après {} dossiers : {:?}", folders(), known()));
+    picture("64-premiere-lecture");
+    tidy();
+    let t = until(290, || !walking() && !stock().looking);
+    check(t.is_some(), &format!("tous les disques parcourus, {:.0?} après l'ouverture", start.elapsed()));
     info(&format!("liste gardée : {} Ko", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default()));
-    check(load(Duration::from_secs(6)) < 4.0, "les disques parcourus, il ne coûte presque plus rien");
+    let l = load(Duration::from_secs(6));
+    check(l < 4.0, &format!("les disques parcourus, il ne coûte presque plus rien : {l:.1} % d'un cœur"));
 
     println!("--- des logiciels que Windows ne connaît pas");
     open();
     write("zephyr");
     let t = answered("zephyr");
-    check(t.is_some() && first().to_lowercase().ends_with("outil zephyr\\zephyr.exe"), &format!("dans un dossier des téléchargements, en {t:?} ms : {:?}", known("")));
+    check(t.is_some() && first().ends_with("outil zephyr\\zephyr.exe"), &format!("dans un dossier des téléchargements, en {t:?} ms : {:?}", known()));
     let icon = soon(3000, || stock().more.found.first().is_some_and(|f| f.app.icon.is_some()));
     check(icon.is_some(), &format!("avec son image, {icon:?} ms plus tard"));
-    picture("64-logiciel-trouve");
+    picture("65-logiciel-trouve");
     keys("entrée");
     let t = until(12, || shown().iter().any(|w| w.starts_with("zephyr.exe") && w.contains("depuis") && w.to_lowercase().ends_with("outil zephyr")));
     check(t.is_some() && !ours(), &format!("Entrée l'ouvre en {t:?}, depuis son propre dossier : {:?}", shown().iter().filter(|w| w.contains("depuis")).collect::<Vec<_>>()));
     let t = until(4, || describe(front()).starts_with("zephyr.exe"));
     check(t.is_some(), &format!("devant les autres : {}", describe(front())));
-    gone(&["zephyr.exe"]);
+    kill(&["zephyr.exe"]);
     pause(500);
     open();
     let t = soon(4000, || stock().recent.first().is_some_and(|r| r.0.to_lowercase().ends_with("zephyr.exe")) && stock().extra.iter().any(|a| a.name == "zephyr"));
     check(t.is_some(), "il est dans les dernières utilisées");
-    picture("65-logiciel-deja-utilise");
-    // Son nom ne dit rien, celui de son dossier si.
+    picture("66-logiciel-deja-utilise");
+    // Son nom ne dit rien, celui de son dossier si : Entrée ouvre le jeu, pas le dossier.
     write("rocket");
     let t = answered("rocket");
-    check(t.is_some() && first().to_lowercase().ends_with("rocket arena\\start.exe"), &format!("par le nom de son dossier, sur un disque : {:?}", known("")));
-    tidy();
+    check(t.is_some() && first().ends_with("rocket arena\\start.exe"), &format!("par le nom de son dossier : {:?}", known()));
+    keys("entrée");
+    let t = until(12, || shown().iter().any(|w| w.starts_with("start.exe") && w.contains("depuis")));
+    check(t.is_some(), &format!("Entrée ouvre le logiciel, et non le dossier, en {t:?}"));
+    kill(&["start.exe"]);
+    pause(500);
     // Arrivé après le parcours des disques.
-    let new = put("Desktop\\Nouveau Truc.exe")?;
+    let new = put(home.join("Desktop").join("Nouveau Truc.exe"))?;
     pause(8500);
     open();
     pause(900);
     write("nouveau truc");
     let t = answered("nouveau truc");
-    check(t.is_some() && first().eq_ignore_ascii_case(&new.to_string_lossy()), &format!("posé à l'instant sur le bureau, déjà trouvé : {:?}", known("")));
+    check(t.is_some() && first().eq_ignore_ascii_case(&new.to_string_lossy()), &format!("posé à l'instant sur le bureau, déjà trouvé : {:?}", known()));
     tidy();
 
     println!("--- fichiers, dossiers, réglages");
     open();
     write("facture zephyr");
     let t = answered("facture zephyr");
-    check(t.is_some() && first().to_lowercase().ends_with("facture zephyr.txt"), &format!("un document : {:?}", known("")));
+    check(t.is_some() && first().ends_with("facture zephyr.txt"), &format!("un document : {:?}", known()));
     keys("entrée");
     let t = until(12, || shown().iter().any(|w| w.to_lowercase().contains("notepad") && w.contains("Facture")));
     check(t.is_some(), &format!("ouvert avec son application en {t:?}"));
-    gone(&["notepad.exe", "Notepad.exe"]);
+    pause(700);
+    kill(&["notepad.exe", "Notepad.exe"]);
     pause(500);
+    open();
+    write("telechargements");
+    let t = answered("telechargements");
+    check(t.is_some() && first() == home.join("Downloads").to_string_lossy().to_lowercase(), &format!("le dossier des téléchargements, par le nom que tout le monde lui donne : {:?}", known()));
+    tidy();
     open();
     write("bluetooth");
     answered("bluetooth");
-    picture("66-reglage");
+    picture("67-reglage");
     let had = shown();
     keys("entrée");
     let t = until(15, || shown().iter().any(|w| !had.contains(w) && (w.contains("ApplicationFrame") || w.contains("SystemSettings"))));
-    check(t.is_some(), &format!("un réglage de Windows, ouvert en {t:?}"));
-    gone(&["SystemSettings.exe"]);
+    // Le temps que Windows finisse de l'ouvrir.
+    pause(3500);
+    check(t.is_some(), &format!("un réglage de Windows, ouvert en {t:?} : {:?}", shown().iter().filter(|w| !had.contains(w)).collect::<Vec<_>>()));
+    photo("68-reglage-ouvert");
+    kill(&["SystemSettings.exe"]);
     pause(700);
     open();
     write("zzqqxx");
     answered("zzqqxx");
-    check(stock().more.found.is_empty() && ours(), "un mot qui n'existe pas : rien d'autre qu'internet, et rien ne part");
-    picture("67-rien");
+    pause(1200);
+    check(stock().more.found.is_empty() && !walking() && ours(), "un mot qui n'existe pas : rien d'autre qu'internet, rien ne part, et les disques, lus à l'instant, ne sont pas relus");
+    picture("69-rien");
     tidy();
 
     println!("--- la frappe");
@@ -1027,39 +1055,62 @@ fn everywhere(shared: &Arc<Shared>) -> Result<()> {
     }
     let worst = slow.iter().copied().max().unwrap_or_default();
     check(worst < 450, &format!("la réponse suit chaque lettre : {slow:?} ms"));
-    picture("68-beaucoup");
+    picture("70-beaucoup");
     let n = stock().more.found.len();
     check((4..=26).contains(&n), &format!("{n} réponses, pas des milliers"));
     tidy();
 
+    println!("--- ce qui vient d'arriver, loin des téléchargements");
+    put("C:\\Jeux\\Nouvelle Galaxie\\galaxie.exe".into())?;
+    AT_ONCE.store(true, Ordering::Relaxed);
+    open();
+    write("galaxie");
+    answered("galaxie");
+    let none = !first().ends_with("galaxie.exe");
+    let read = soon(3000, || stock().looking);
+    picture("71-relecture");
+    let t = until(60, || first().ends_with("nouvelle galaxie\\galaxie.exe"));
+    check(none && read.is_some() && t.is_some() && ours(), &format!("inconnu, les disques sont relus au bout de {read:?} ms, et il apparaît tout seul en {t:?}, après {} dossiers : {:?}", folders(), known()));
+    picture("72-trouve-tout-seul");
+    keys("esc");
+    AT_ONCE.store(false, Ordering::Relaxed);
+    let t = soon(3000, || !walking());
+    check(t.is_some() && noms.exists(), &format!("le menu fermé, plus personne n'attend : le parcours s'arrête en {t:?} ms"));
+
     println!("--- le clic droit");
+    pause(500);
     open();
     write("zephyr");
     answered("zephyr");
     pause(500);
     press(200.0, 115.0, true);
     pause(500);
-    picture("69-clic-droit-logiciel");
+    picture("73-clic-droit-logiciel");
     press(260.0, 139.0, false);
-    let id = first();
+    let id = stock().more.found.first().map(|f| f.app.id.clone()).unwrap_or_default();
     let t = soon(3000, || shared.config.lock().pins.as_ref().is_some_and(|p| p.last() == Some(&id)));
     check(t.is_some() && stock().extra.iter().any(|a| a.id == id), &format!("épinglé : {:?}", shared.config.lock().pins.as_ref().and_then(|p| p.last().cloned())));
     press(200.0, 115.0, true);
     pause(500);
-    let had = shown();
     press(260.0, 211.0, false);
-    let t = until(12, || shown().iter().any(|w| !had.contains(w) && w.contains("CabinetWClass")));
-    check(t.is_some(), &format!("montré dans son dossier en {t:?}"));
-    shown().iter().filter(|w| w.contains("CabinetWClass")).for_each(|w| info(w));
+    let t = until(12, || shown().iter().any(|w| w.contains("CabinetWClass") && w.contains("Outil Zephyr")));
+    check(t.is_some(), &format!("montré dans son dossier en {t:?} : {:?}", shown().iter().filter(|w| w.contains("CabinetWClass")).collect::<Vec<_>>()));
+    pause(900);
+    photo("74-montre-dans-son-dossier");
     visible().into_iter().filter(|h| describe(*h).contains("CabinetWClass")).for_each(|h| finish(h.0 as isize));
     pause(800);
+    open();
+    pause(700);
+    picture("75-logiciel-epingle");
+    tidy();
 
     println!("--- effacé, puis éteint");
     std::fs::remove_dir_all(home.join("Downloads").join("Outil Zephyr"))?;
     open();
     write("zephyr");
     answered("zephyr");
-    check(!known("").iter().any(|f| f.starts_with("Program")), &format!("effacé du disque, il n'est plus proposé : {:?}", known("")));
+    pause(300);
+    check(!known().iter().any(|f| f.starts_with("Program")), &format!("effacé du disque, il n'est plus proposé : {:?}", known()));
     tidy();
     pause(300);
     open();
@@ -1067,14 +1118,30 @@ fn everywhere(shared: &Arc<Shared>) -> Result<()> {
     check(t.is_some(), "ni montré parmi les épinglées");
     tidy();
     shared.config.lock().find = false;
+    desk.dress();
+    let t = soon(3000, || !stock().wide && !noms.exists());
     open();
-    let t = soon(3000, || !stock().wide);
     write("rocket");
     pause(700);
-    check(t.is_some() && stock().more.found.is_empty() && !noms.exists(), "éteint dans les options, il ne cherche plus que les applications, et la liste est effacée");
+    check(t.is_some() && stock().more.found.is_empty(), &format!("éteint dans les options, la liste est effacée en {t:?} ms, et il ne cherche plus que les applications"));
     tidy();
+
+    println!("--- pendant un jeu");
     shared.config.lock().find = true;
-    let _ = (std::fs::remove_file(new), Kind::App);
+    desk.dress();
+    let t = soon(3000, || walking() && folders() > 40);
+    let game = Game::start(super::menu::Kind::Borderless)?;
+    pause(2500);
+    let a = folders();
+    pause(5000);
+    let b = folders();
+    check(t.is_some() && game.is_front() && walking() && b == a, &format!("rallumé, tout est relu ; un jeu arrive devant, et le parcours s'arrête : {a} dossiers, puis {b} cinq secondes plus tard"));
+    drop(game);
+    let t = soon(4000, || folders() > b);
+    check(t.is_some(), &format!("le jeu fermé, il reprend en {t:?} ms"));
+    let l = load(Duration::from_secs(6));
+    info(&format!("pendant le parcours, à pleine vitesse, barre comprise : {l:.0} % d'un cœur"));
+    let _ = std::fs::remove_file(new);
     prompt();
     Ok(())
 }
@@ -1493,6 +1560,9 @@ fn rescue(shared: &Arc<Shared>, desk: Arc<Desk>) -> Result<()> {
     check(t.is_some() && named(&stock().pins).len() >= 3, &format!("épinglées de Windows reprises, {t:?} plus tard : {:?}", named(&stock().pins)));
 
     println!("--- au repos, et l'interrupteur");
+    // Le parcours des disques, encore en cours ici, a ses propres essais.
+    shared.config.lock().find = false;
+    desk.dress();
     pause(2500);
     let used = load(Duration::from_secs(4));
     check(used < 3.0, &format!("fermé, il ne coûte presque rien : {used:.1} % d'un cœur, barre comprise"));

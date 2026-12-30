@@ -162,10 +162,11 @@ fn is_own(path: &str) -> bool {
     let low = path.to_lowercase();
     let stem = plain(crate::menu::partout::shown(low.rsplit('\\').next().unwrap_or(&low)));
     let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
-    is_path(path) && is_program(path) && !low.ends_with(".lnk") && !low.starts_with(&windows) && !low.contains("\\temp\\") && !crate::menu::partout::is_servant(&stem) && stem != "glassdesk" && super::partout::exists(path)
+    is_path(path) && is_program(path) && !low.ends_with(".lnk") && !low.starts_with(&windows) && !low.contains("\\temp\\") && !crate::menu::partout::is_servant(&stem) && stem != "glassdesk"
 }
 
 /// Ce que Windows note déjà lui-même : la dernière fois que chaque application a servi, en secondes depuis 1970.
+/// Un logiciel qu'il ne connaît pas y est par son chemin : il a pu être effacé depuis.
 pub fn recent(all: &[App]) -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = vec![];
     // La première liste compte les programmes, la seconde les raccourcis.
@@ -214,7 +215,7 @@ pub fn recent(all: &[App]) -> Vec<(String, u64)> {
 }
 
 /// Remplace les « %NOM% » par leur valeur.
-fn expand(s: &str) -> String {
+pub fn expand(s: &str) -> String {
     let mut out = String::new();
     for (i, part) in s.split('%').enumerate() {
         if i % 2 == 1 {

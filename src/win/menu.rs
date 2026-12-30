@@ -7,7 +7,7 @@ use crate::app::Shared;
 use crate::config::Config;
 use crate::polices;
 use crate::menu::temps::Now;
-use crate::menu::partout::{is_program, shown};
+use crate::menu::partout::{is_program, title};
 use crate::menu::{is_path, meteo, reglages, Act, App, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
 use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TextureOptions, TouchPhase, ViewportId};
@@ -1152,10 +1152,7 @@ fn recall(shared: &Shared) {
     let new: Vec<App> = mine
         .iter()
         .filter(|id| is_path(id) && !had.contains(id) && partout::exists(id))
-        .map(|id| {
-            let file = id.trim_end_matches('\\').rsplit('\\').next().unwrap_or(id);
-            App::new(id.to_string(), shown(file).into(), partout::icon(id).map(Arc::new))
-        })
+        .map(|id| App::new(id.to_string(), title(id.trim_end_matches('\\')), partout::icon(id).map(Arc::new)))
         .collect();
     // Effacé depuis, il disparaît du menu, comme une application désinstallée.
     let gone: Vec<&String> = had.iter().filter(|id| is_path(id) && !partout::exists(id)).collect();

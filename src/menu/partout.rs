@@ -30,6 +30,8 @@ const PAPERS: &[&str] = &["pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "pp
 const USUAL: &[&str] = &[
     "program files", "program files x86", "programs", "programmes", "users", "utilisateurs", "downloads", "telechargements", "desktop", "bureau", "documents", "jeux", "games", "steamapps", "common", "steamlibrary", "steam", "epic games", "bin", "bin32", "bin64", "binaries", "win64", "win32", "windows", "x64", "x86", "app", "apps", "applications", "logiciels", "outils", "tools", "local", "roaming", "appdata", "build", "release", "dist", "current", "resources",
 ];
+/// Des programmes qui portent ce nom chez tout le monde : celui de leur dossier en dit plus.
+const VAGUE: &[&str] = &["start", "launcher", "launch", "launchpad", "game", "app", "main", "run", "play", "player", "client", "program", "index", "default", "release", "lanceur", "jeu", "jouer", "lancer", "demarrer"];
 /// Des bibliothèques de jeux : des milliers de fichiers, et quelques programmes.
 const GAMES: &[&str] = &["steamapps", "epic games", "xboxgames", "riot games", "gog games", "origin games", "ea games", "ubisoft game launcher"];
 /// Dossiers sans intérêt, où qu'ils soient.
@@ -119,7 +121,7 @@ pub struct Index {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub path: PathBuf,
-    /// Sans « .exe » ni « .lnk ».
+    /// Celui qu'on montre : sans « .exe » ni « .lnk ».
     pub name: String,
     pub sort: Sort,
     /// Plus c'est petit, mieux ça répond.
@@ -132,6 +134,19 @@ pub fn shown(file: &str) -> &str {
         Some((stem, end)) if !stem.is_empty() && PROGRAMS.iter().any(|p| end.eq_ignore_ascii_case(p)) => stem,
         _ => file,
     }
+}
+/// Le nom qu'on montre pour un logiciel, à partir de son chemin : « start » ne dit rien à personne, le nom de son dossier, si.
+pub fn title(path: &str) -> String {
+    let (dir, file) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
+    let name = shown(file);
+    // « GX-Win64-Shipping » : la fabrique de bien des jeux ajoute cette fin.
+    let short = ["-Win64-Shipping", "-Win32-Shipping", "-WinGDK-Shipping"].iter().find_map(|e| name.strip_suffix(e)).filter(|s| !s.is_empty()).unwrap_or(name);
+    if is_program(file) && VAGUE.contains(&plain(short).as_str()) {
+        if let Some(d) = telling(dir).last() {
+            return d.to_string();
+        }
+    }
+    short.to_string()
 }
 pub fn is_program(file: &str) -> bool {
     file.rsplit_once('.').is_some_and(|(s, end)| !s.is_empty() && PROGRAMS.iter().any(|p| end.eq_ignore_ascii_case(p)))
@@ -219,7 +234,7 @@ impl Index {
             out.extend(v.into_iter().map(|(score, _, _, _, i)| {
                 let e = &self.all[i];
                 let file = self.name(e);
-                Hit { path: Path::new(&*self.dirs[e.dir as usize]).join(file), name: if e.sort == Sort::Program { shown(file) } else { file }.to_string(), sort: e.sort, score }
+                Hit { path: Path::new(&*self.dirs[e.dir as usize]).join(file), name: if e.sort == Sort::Program { title(&format!("{}\\{file}", self.dirs[e.dir as usize])) } else { file.to_string() }, sort: e.sort, score }
             }));
         }
         out
@@ -293,13 +308,21 @@ fn last(dir: &str) -> &str {
 }
 /// Ce que disent d'un logiciel les dossiers où il est rangé : « D:\\Jeux\\Rocket Arena\\Binaries\\Win64 » dit « rocket arena ».
 fn around(dir: &str) -> String {
-    let mut all: Vec<String> = dir.split(['\\', '/']).filter(|p| !p.is_empty() && !p.ends_with(':')).map(plain).collect();
+    telling(dir).into_iter().map(plain).collect::<Vec<_>>().join(" ")
+}
+/// Parmi les quatre derniers dossiers de ce chemin, ceux dont le nom dit quelque chose.
+fn telling(dir: &str) -> Vec<&str> {
+    let mut all: Vec<&str> = dir.split(['\\', '/']).filter(|p| !p.is_empty() && !p.ends_with(':')).collect();
     // « C:\\Users\\Camille » : le nom de la personne ne dit rien non plus.
-    if all.first().is_some_and(|f| f == "users") {
+    if all.first().is_some_and(|f| f.eq_ignore_ascii_case("users")) {
         all.drain(..all.len().min(2));
     }
-    let from = all.len().saturating_sub(4);
-    all[from..].iter().filter(|p| !p.is_empty() && !USUAL.contains(&p.as_str())).map(String::as_str).collect::<Vec<_>>().join(" ")
+    all.drain(..all.len().saturating_sub(4));
+    all.retain(|p| {
+        let p = plain(p);
+        !p.is_empty() && !USUAL.contains(&p.as_str())
+    });
+    all
 }
 
 /// À quel point ce nom répond. `folder` : le nom de son dossier, vide s'il ne contient aucun des mots.
@@ -517,14 +540,15 @@ mod tests {
         assert_eq!(first("hwinfo"), Some(("HWiNFO64".into(), Sort::Program)));
         assert_eq!(first("hw info"), Some(("HWiNFO64".into(), Sort::Program)));
         // Le nom du programme ne dit rien, celui du dossier si.
-        assert_eq!(first("rocket"), Some(("start".into(), Sort::Program)));
+        assert_eq!(first("rocket"), Some(("Rocket Arena".into(), Sort::Program)));
+        assert!(x.search("rocket", 6)[0].path.ends_with("start.exe"));
         assert_eq!(first("hades"), Some(("Hades".into(), Sort::Program)));
         assert_eq!(first("setup"), Some(("Setup".into(), Sort::Program)));
         assert_eq!(x.search("rufus", 6).iter().filter(|h| h.sort == Sort::Program).count(), 2);
         // Une lettre oubliée.
         assert_eq!(first("hwinf64"), Some(("HWiNFO64".into(), Sort::Program)));
         // Bien au fond du dossier du jeu, et sans son nom nulle part ailleurs.
-        assert_eq!(first("galaxie"), Some(("GX-Win64-Shipping".into(), Sort::Program)));
+        assert_eq!(first("galaxie"), Some(("GX".into(), Sort::Program)));
         // Un dossier qui porte ce nom chez tout le monde ne répond pas pour tout ce qu'il contient.
         assert!(x.search("jeux", 6).iter().all(|h| h.sort == Sort::Folder) && !x.search("jeux", 6).is_empty());
     }
@@ -540,6 +564,17 @@ mod tests {
         }
         // Un dossier de cours avec un programme dedans reste un dossier.
         assert!(of("cours", Sort::Program) + 3 > of("cours", Sort::Folder) + 2);
+    }
+
+    #[test]
+    fn gives_a_name_that_says_something() {
+        for (path, name) in [
+            ("D:\\Jeux\\Rocket Arena\\Binaries\\Win64\\Launcher.exe", "Rocket Arena"), ("D:\\Outils\\HWiNFO\\HWiNFO64.exe", "HWiNFO64"), ("D:\\Jeux\\Hades\\Hades-Win64-Shipping.exe", "Hades"),
+            // Rien autour ne dit mieux : ni le disque, ni le nom de la personne.
+            ("C:\\Users\\Camille\\Downloads\\start.bat", "start"), ("D:\\game.exe", "game"), ("C:\\Users\\Camille\\Documents\\Menu.pdf", "Menu.pdf"), ("C:\\Users\\Camille\\Desktop\\Main", "Main"),
+        ] {
+            assert_eq!(title(path), name, "{path}");
+        }
     }
 
     #[test]

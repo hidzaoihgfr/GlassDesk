@@ -7,7 +7,7 @@ use super::menu::{change, knows};
 use super::{applis, veille, wide};
 use crate::app::Shared;
 use crate::config;
-use crate::menu::partout::{is_program, patience, shown, walk, whereabouts, Index, Patience, Root};
+use crate::menu::partout::{is_program, patience, shown, title, walk, whereabouts, Index, Patience, Root, Sort};
 use crate::menu::recherche::plain;
 use crate::menu::{is_path, reglages, App, Kind, More, Thing};
 use crate::polices;
@@ -596,7 +596,7 @@ impl Seek {
             let file = p.file_name().map_or_else(|| whole.clone(), |n| n.to_string_lossy().into_owned());
             let kind = if p.is_dir() { Kind::Folder } else if is_program(&file) { Kind::Program } else { Kind::File };
             seen.insert(whole.to_lowercase());
-            out.push(thing(whole.clone(), if kind == Kind::Program { shown(&file).into() } else { file }, kind, whereabouts(&p, &self.names), 0));
+            out.push(thing(whole.clone(), if kind == Kind::Program { title(&whole) } else { file }, kind, whereabouts(&p, &self.names), 0));
         }
         // « Téléchargements » s'appelle « Downloads » sur le disque.
         let typed = plain(&self.asked);
@@ -617,7 +617,13 @@ impl Seek {
                 continue;
             }
             count[h.sort as usize] += 1;
-            out.push(thing(id, h.name, [Kind::Program, Kind::Folder, Kind::File][h.sort as usize], whereabouts(&h.path, &self.names), h.score));
+            let mut place = whereabouts(&h.path, &self.names);
+            // Montré sous le nom de son dossier : dire aussi le sien, il y en a peut-être plusieurs.
+            let file = h.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            if h.sort == Sort::Program && !shown(&file).starts_with(&h.name) {
+                place = format!("{place} › {}", shown(&file));
+            }
+            out.push(thing(id, h.name, [Kind::Program, Kind::Folder, Kind::File][h.sort as usize], place, h.score));
         }
         out
     }

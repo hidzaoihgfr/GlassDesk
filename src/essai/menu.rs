@@ -995,7 +995,9 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     // Son nom ne dit rien, celui de son dossier si : Entrée ouvre le jeu, pas le dossier.
     write("rocket");
     let t = answered("rocket");
-    check(t.is_some() && first().ends_with("rocket arena\\start.exe"), &format!("par le nom de son dossier : {:?}", known()));
+    // « start » ne dirait rien à personne.
+    let named = stock().more.found.first().is_some_and(|f| f.app.name == "Rocket Arena");
+    check(t.is_some() && named && first().ends_with("rocket arena\\start.exe"), &format!("par le nom de son dossier, qu'il prend : {:?}", known()));
     keys("entrée");
     let t = until(12, || shown().iter().any(|w| w.starts_with("start.exe") && w.contains("depuis")));
     check(t.is_some(), &format!("Entrée ouvre le logiciel, et non le dossier, en {t:?}"));

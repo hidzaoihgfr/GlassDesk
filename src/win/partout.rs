@@ -201,6 +201,9 @@ fn seek(shared: Arc<Shared>, jobs: Receiver<Quest>, ask: Sender<()>) {
                 if wide {
                     far = i;
                     change(|s| s.looking = false);
+                } else {
+                    // Éteinte pendant le parcours : la liste qui vient d'être écrite ne doit pas rester.
+                    let _ = std::fs::remove_file(file());
                 }
             }
             Quest::Opened => {

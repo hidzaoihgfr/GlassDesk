@@ -413,8 +413,9 @@ impl Menu {
         }));
         let now = self.is_answered(stock);
         let more = stock.more.found.iter().filter(|t| now || t.app.plain.contains(&typed)).filter(|t| {
-            // Le raccourci d'une application déjà trouvée n'apporte rien.
-            !(t.kind == Kind::Program && v.iter().any(|a| a.kind == Kind::App && a.app.plain == t.app.plain))
+            // Le raccourci d'une application déjà trouvée n'apporte rien. Un autre logiciel du même nom, si : une version portable, par exemple.
+            let link = t.app.id.len() > 4 && t.app.id.to_lowercase().ends_with(".lnk");
+            !(link && t.kind == Kind::Program && v.iter().any(|a| a.kind == Kind::App && a.app.plain == t.app.plain))
         });
         let more: Vec<Thing> = more.map(|t| Thing { score: t.score + if t.kind == Kind::Folder { 2 } else { 3 }, ..t.clone() }).collect();
         v.extend(more);
@@ -1431,7 +1432,7 @@ mod tests {
         let mut p = Play::new();
         p.stock.wide = true;
         p.write("st");
-        p.stock.more = More { asked: "st".into(), found: vec![thing(Kind::Program, "/d/steam.exe", 2), thing(Kind::Program, "/d/stats.exe", 2), thing(Kind::Folder, "/d/Stock", 6), thing(Kind::File, "/d/stock.txt", 6)] };
+        p.stock.more = More { asked: "st".into(), found: vec![thing(Kind::Program, "/d/steam.lnk", 2), thing(Kind::Program, "/d/stats.exe", 2), thing(Kind::Folder, "/d/Stock", 6), thing(Kind::File, "/d/stock.txt", 6)] };
         // Le raccourci d'une application déjà trouvée ne la répète pas.
         let names: Vec<String> = p.menu.answers(&p.stock).into_iter().map(|t| t.app.name).collect();
         assert_eq!(names, ["Steam", "OBS Studio", "stats", "Stock", "stock.txt", "Chercher « st » sur internet"]);
@@ -1443,6 +1444,9 @@ mod tests {
         assert_eq!(p.key(Key::Enter), open("/d/stats.exe"));
         (0..9).for_each(|_| drop(p.key(Key::ArrowDown)));
         assert_eq!(p.key(Key::Enter), open("https://www.google.com/search?q=st"));
+        // Une version portable du même nom, si : c'est un autre logiciel.
+        p.stock.more.found = vec![thing(Kind::Program, "/d/steam.exe", 2)];
+        assert!(p.menu.answers(&p.stock).iter().any(|t| t.app.id == "/d/steam.exe"));
     }
 
     #[test]

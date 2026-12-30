@@ -22,9 +22,13 @@ const PARTS: &[&str] = &[
     "dll", "sys", "tmp", "temp", "dat", "bin", "lock", "map", "pyc", "obj", "o", "a", "lib", "pdb", "cache", "etl", "mui", "nls", "manifest", "cat", "inf", "pak", "crdownload", "part", "partial", "idx", "db", "sqlite", "db-wal", "db-shm", "ldb", "rlib", "rmeta", "class", "node", "so", "ini", "tlb", "ocx", "vdf", "acf", "blob", "regtrans-ms", "blf", "sst", "bak", "old", "swp",
 ];
 /// Dossiers sans intérêt, où qu'ils soient.
-const SKIP: &[&str] = &[
-    "windows", "winsxs", "node_modules", "__pycache__", "system volume information", "recovery", "perflogs", "programdata", "windows.old", "msocache", "config.msi", "intel", "amd", "nvidia", "_commonredist", "commonredist", "redist", "redistributables", "directx", "temp", "tmp", "cache", "caches", "installer cache", "package cache", "shadercache", "appdata",
-];
+const SKIP: &[&str] = &["winsxs", "node_modules", "__pycache__", "system volume information", "windows.old", "msocache", "config.msi", "_commonredist", "commonredist", "redist", "redistributables", "directx", "temp", "tmp", "cache", "caches", "installer cache", "package cache", "shadercache", "appdata"];
+/// Et ceux qui n'en ont pas à la racine d'un disque seulement : bien des jeux rangent leur programme dans un dossier « Windows ».
+const SKIP_AT_ROOT: &[&str] = &["windows", "programdata", "recovery", "perflogs", "intel", "amd", "nvidia"];
+fn is_skipped(name: &str, root: bool) -> bool {
+    // « C:\Temp » a été créé exprès par quelqu'un, qui y range peut-être ses outils.
+    if root { SKIP_AT_ROOT.contains(&name) || SKIP.contains(&name) && !["temp", "tmp"].contains(&name) } else { SKIP.contains(&name) }
+}
 /// Programmes qui accompagnent les autres, et qu'on ne lance pas soi-même.
 fn is_chore(p: &str) -> bool {
     p.strip_prefix("unins").is_some_and(|r| r.is_empty() || r.starts_with(|c: char| c.is_ascii_digit()) || r.starts_with("tall"))
@@ -285,7 +289,7 @@ pub fn walk(roots: &[Root], open: &HashSet<PathBuf>, known: &HashSet<String>, mu
             let when = about.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| (d.as_secs() / 3600) as u32);
             if kind.is_dir() {
                 let low = name.to_lowercase();
-                if SKIP.contains(&low.as_str()) {
+                if is_skipped(&low, dir.parent().is_none()) {
                     continue;
                 }
                 if !only && files < MOST_FILES {
@@ -422,6 +426,14 @@ mod tests {
         assert_eq!(names("papiers"), ["Papiers"]);
         assert!(names("f").is_empty() && names("zzz").is_empty());
         assert_eq!(x.search("papiers", 6)[0].path, d.0.join("moi/Documents/Papiers"));
+    }
+
+    #[test]
+    fn skips_windows_but_not_the_games() {
+        assert!(is_skipped("windows", true) && is_skipped("nvidia", true) && is_skipped("temp", false) && is_skipped("node_modules", true));
+        assert!(!is_skipped("windows", false) && !is_skipped("nvidia", false) && !is_skipped("temp", true));
+        let d = Disk::new(&["D/Jeux/Fable/Windows/Fable.exe"]);
+        assert!(d.index().has("Fable.exe"));
     }
 
     #[test]

@@ -957,7 +957,6 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
         let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &what]).output();
         done.ok().and_then(|d| String::from_utf8_lossy(&d.stdout).trim().replace(',', ".").parse().ok()).unwrap_or_default()
     };
-    let light = memory();
 
     println!("--- la toute première fois");
     let start = Instant::now();
@@ -971,7 +970,8 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     tidy();
     let t = until(290, || !walking() && !stock().looking);
     check(t.is_some(), &format!("tous les disques parcourus, {:.0?} après l'ouverture", start.elapsed()));
-    info(&format!("liste gardée : {} Ko ; mémoire : {light:.0} Mo avant, {:.0} Mo après", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default(), memory()));
+    let heavy = memory();
+    info(&format!("liste gardée : {} Ko", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default()));
     let l = load(Duration::from_secs(6));
     check(l < 4.0, &format!("les disques parcourus, il ne coûte presque plus rien : {l:.1} % d'un cœur"));
 
@@ -1161,6 +1161,7 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     write("rocket");
     pause(700);
     check(t.is_some() && stock().more.found.is_empty(), &format!("éteint dans les options, la liste est effacée en {t:?} ms, et il ne cherche plus que les applications"));
+    info(&format!("mémoire : {heavy:.0} Mo avec la liste, {:.0} Mo sans", memory()));
     tidy();
 
     println!("--- pendant un jeu");

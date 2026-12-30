@@ -1408,7 +1408,7 @@ mod tests {
     }
 
     fn thing(kind: Kind, id: &str, score: u32) -> Thing {
-        Thing { app: App::new(id.into(), partout::shown(id.rsplit('/').next().unwrap_or(id)).into(), None), kind, place: "Ailleurs".into(), score }
+        Thing { app: App::new(id.into(), partout::shown(id.rsplit('\\').next().unwrap_or(id)).into(), None), kind, place: "Ailleurs".into(), score }
     }
 
     #[test]
@@ -1419,8 +1419,8 @@ mod tests {
         assert_eq!(p.write("hwi"), [find("h"), find("hw"), find("hwi")]);
         // Entrée est venue avant la réponse des disques : elle l'attend, au lieu de partir sur internet.
         assert!(p.key(Key::Enter).is_empty() && p.wait(3).is_empty());
-        p.stock.more = More { asked: "hwi".into(), found: vec![thing(Kind::Program, "/d/HWiNFO64.exe", 2), thing(Kind::File, "/d/hwi.txt", 4)] };
-        assert_eq!(p.wait(1), open("/d/HWiNFO64.exe"));
+        p.stock.more = More { asked: "hwi".into(), found: vec![thing(Kind::Program, "D:\\HWiNFO64.exe", 2), thing(Kind::File, "D:\\hwi.txt", 4)] };
+        assert_eq!(p.wait(1), open("D:\\HWiNFO64.exe"));
         assert!(p.wait(3).is_empty(), "une seule fois");
         // Une lettre de plus : ce qui convient encore reste, en attendant mieux.
         assert_eq!(p.write("n"), [find("hwin")]);
@@ -1428,7 +1428,7 @@ mod tests {
         assert_eq!(kinds, [Kind::Program, Kind::Web]);
         // Rien de mieux n'est venu : au bout d'un moment, Entrée se contente de ce qu'il y a.
         p.key(Key::Enter);
-        assert_eq!(p.wait(60), open("/d/HWiNFO64.exe"));
+        assert_eq!(p.wait(60), open("D:\\HWiNFO64.exe"));
     }
 
     #[test]
@@ -1436,21 +1436,21 @@ mod tests {
         let mut p = Play::new();
         p.stock.wide = true;
         p.write("st");
-        p.stock.more = More { asked: "st".into(), found: vec![thing(Kind::Program, "/d/steam.lnk", 2), thing(Kind::Program, "/d/stats.exe", 2), thing(Kind::Folder, "/d/Stock", 6), thing(Kind::File, "/d/stock.txt", 6)] };
+        p.stock.more = More { asked: "st".into(), found: vec![thing(Kind::Program, "D:\\steam.lnk", 2), thing(Kind::Program, "D:\\stats.exe", 2), thing(Kind::Folder, "D:\\Stock", 6), thing(Kind::File, "D:\\stock.txt", 6)] };
         // Le raccourci d'une application déjà trouvée ne la répète pas.
         let names: Vec<String> = p.menu.answers(&p.stock).into_iter().map(|t| t.app.name).collect();
         assert_eq!(names, ["Steam", "OBS Studio", "stats", "Stock", "stock.txt", "Chercher « st » sur internet"]);
         assert_eq!(p.key(Key::Enter), open("Steam"));
         // Les flèches vont d'une sorte à l'autre, et la réponse choisie le reste quand la liste change.
         (0..2).for_each(|_| drop(p.key(Key::ArrowDown)));
-        p.stock.more.found.insert(0, thing(Kind::Program, "/d/st.exe", 0));
+        p.stock.more.found.insert(0, thing(Kind::Program, "D:\\st.exe", 0));
         p.wait(2);
-        assert_eq!(p.key(Key::Enter), open("/d/stats.exe"));
+        assert_eq!(p.key(Key::Enter), open("D:\\stats.exe"));
         (0..9).for_each(|_| drop(p.key(Key::ArrowDown)));
         assert_eq!(p.key(Key::Enter), open("https://www.google.com/search?q=st"));
         // Une version portable du même nom, si : c'est un autre logiciel.
-        p.stock.more.found = vec![thing(Kind::Program, "/d/steam.exe", 2)];
-        assert!(p.menu.answers(&p.stock).iter().any(|t| t.app.id == "/d/steam.exe"));
+        p.stock.more.found = vec![thing(Kind::Program, "D:\\steam.exe", 2)];
+        assert!(p.menu.answers(&p.stock).iter().any(|t| t.app.id == "D:\\steam.exe"));
     }
 
     #[test]
@@ -1475,25 +1475,25 @@ mod tests {
         let mut p = Play::new();
         p.stock.wide = true;
         p.write("rufus");
-        p.stock.more = More { asked: "rufus".into(), found: vec![thing(Kind::Program, "/d/rufus.exe", 0)] };
+        p.stock.more = More { asked: "rufus".into(), found: vec![thing(Kind::Program, "D:\\rufus.exe", 0)] };
         p.wait(2);
         let row = (200.0, 115.0);
         p.press(row, PointerButton::Secondary);
         // Épingler, ouvrir en administrateur, montrer dans son dossier.
         let v = p.click((row.0 + 60.0, row.1 + 24.0));
-        assert!(matches!(&v[..], [Act::Pins(v)] if v.last().unwrap() == "/d/rufus.exe"), "{v:?}");
+        assert!(matches!(&v[..], [Act::Pins(v)] if v.last().unwrap() == "D:\\rufus.exe"), "{v:?}");
         p.press(row, PointerButton::Secondary);
-        assert_eq!(p.click((row.0 + 60.0, row.1 + 60.0)), [Act::Open("/d/rufus.exe".into(), true)]);
+        assert_eq!(p.click((row.0 + 60.0, row.1 + 60.0)), [Act::Open("D:\\rufus.exe".into(), true)]);
         p.press(row, PointerButton::Secondary);
-        assert_eq!(p.click((row.0 + 60.0, row.1 + 96.0)), [Act::Show("/d/rufus.exe".into())]);
+        assert_eq!(p.click((row.0 + 60.0, row.1 + 96.0)), [Act::Show("D:\\rufus.exe".into())]);
         // Retenu, il se montre avec les autres épinglées, même quand la recherche est finie.
-        p.stock.adopt("/d/rufus.exe");
-        p.stock.adopt("/d/rufus.exe");
+        p.stock.adopt("D:\\rufus.exe");
+        p.stock.adopt("D:\\rufus.exe");
         p.stock.more = More::default();
         p.menu.reset();
         p.wait(2);
         assert_eq!(p.stock.extra.len(), 1);
-        assert_eq!(p.click(pin(4)), open("/d/rufus.exe"));
+        assert_eq!(p.click(pin(4)), open("D:\\rufus.exe"));
     }
 
     #[test]

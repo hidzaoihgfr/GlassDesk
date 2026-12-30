@@ -130,15 +130,14 @@ pub fn launch(id: &str, admin: bool) -> bool {
     let from = is_path(id).then(|| Path::new(id).parent().map(HSTRING::from)).flatten().unwrap_or_default();
     let plain = is_path(id) || id.starts_with("https://") || reglages::name(id).is_some();
     let what = HSTRING::from(if plain { id.to_string() } else { format!("shell:AppsFolder\\{id}") });
-    let verb = if admin {
-        w!("runas")
-    } else if is_path(id) {
-        // Ce que fait un double-clic : un document s'ouvre avec son application, un dossier dans l'explorateur.
-        PCWSTR::null()
-    } else {
-        w!("open")
-    };
-    unsafe { ShellExecuteW(None, verb, &what, None, &from, SW_SHOWNORMAL).0 as isize > 32 }
+    let run = |verb: PCWSTR| unsafe { ShellExecuteW(None, verb, &what, None, &from, SW_SHOWNORMAL).0 as isize };
+    // Sans rien préciser, c'est un double-clic : un document s'ouvre avec son application, un dossier dans l'explorateur.
+    let n = run(if admin { w!("runas") } else if plain { PCWSTR::null() } else { w!("open") });
+    if is_path(id) && [SE_ERR_NOASSOC, SE_ERR_ASSOCINCOMPLETE].contains(&(n as u32)) {
+        // Rien ne sait ouvrir ce genre de fichier : Windows demande avec quoi.
+        return run(w!("openas")) > 32;
+    }
+    n > 32
 }
 
 /// Montre ce fichier dans son dossier.

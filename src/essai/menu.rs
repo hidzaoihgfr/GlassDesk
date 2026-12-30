@@ -951,6 +951,13 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     let walking = || WALKING.load(Ordering::Relaxed);
     let folders = || FOLDERS.load(Ordering::Relaxed);
     let noms = crate::config::store().join("noms.bin");
+    // En Mo, tel que Windows le donne.
+    let memory = || -> f64 {
+        let what = format!("(Get-Process -Id {}).PrivateMemorySize64 / 1MB", std::process::id());
+        let done = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &what]).output();
+        done.ok().and_then(|d| String::from_utf8_lossy(&d.stdout).trim().replace(',', ".").parse().ok()).unwrap_or_default()
+    };
+    let light = memory();
 
     println!("--- la toute première fois");
     let start = Instant::now();
@@ -964,7 +971,7 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     tidy();
     let t = until(290, || !walking() && !stock().looking);
     check(t.is_some(), &format!("tous les disques parcourus, {:.0?} après l'ouverture", start.elapsed()));
-    info(&format!("liste gardée : {} Ko", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default()));
+    info(&format!("liste gardée : {} Ko ; mémoire : {light:.0} Mo avant, {:.0} Mo après", std::fs::metadata(&noms).map(|m| m.len() / 1024).unwrap_or_default(), memory()));
     let l = load(Duration::from_secs(6));
     check(l < 4.0, &format!("les disques parcourus, il ne coûte presque plus rien : {l:.1} % d'un cœur"));
 
@@ -1041,6 +1048,36 @@ fn everywhere(shared: &Arc<Shared>, desk: &Desk) -> Result<()> {
     pause(1200);
     check(stock().more.found.is_empty() && !walking() && ours(), "un mot qui n'existe pas : rien d'autre qu'internet, rien ne part, et les disques, lus à l'instant, ne sont pas relus");
     picture("69-rien");
+    tidy();
+
+    println!("--- ce que Windows ouvre autrement");
+    // Un genre de fichier que personne ne connaît : Windows demande avec quoi l'ouvrir.
+    let odd = home.join("Desktop").join("Etrange.zephyrus");
+    std::fs::write(&odd, "?")?;
+    let had = shown();
+    let ok = crate::win::applis::launch(&odd.to_string_lossy(), false);
+    let t = until(12, || shown().iter().any(|w| !had.contains(w) && w.to_lowercase().starts_with("openwith.exe")));
+    pause(600);
+    photo("76-ouvrir-avec");
+    check(ok && t.is_some(), &format!("un fichier que rien ne sait ouvrir : Windows demande avec quoi, en {t:?} ({ok}) : {:?}", shown().iter().filter(|w| !had.contains(w)).collect::<Vec<_>>()));
+    kill(&["OpenWith.exe"]);
+    let _ = std::fs::remove_file(&odd);
+    pause(400);
+    // Chacun des outils de la liste, l'un après l'autre.
+    let (mut lost, mut slow) = (vec![], vec![]);
+    for (name, open, _) in crate::menu::reglages::ALL.iter().filter(|a| !a.1.contains(':')) {
+        let had: Vec<isize> = visible().iter().map(|h| h.0 as isize).collect();
+        let ok = crate::win::applis::launch(open, false);
+        let t = until(9, || visible().iter().any(|h| !had.contains(&(h.0 as isize)) && describe(*h).split(" / ").nth(2).is_some_and(|t| !t.is_empty())));
+        if !ok || t.is_none() {
+            lost.push(format!("{name} ({open}) : {ok}, {t:?}"));
+        }
+        slow.push(t.map_or(0.0, |t| t.as_secs_f32()));
+        kill(&["mmc.exe", "control.exe", "rundll32.exe", "regedit.exe", "msconfig.exe", "msinfo32.exe", "dxdiag.exe", "winver.exe", "SystemPropertiesComputerName.exe"]);
+        visible().into_iter().filter(|h| !had.contains(&(h.0 as isize)) && describe(*h).contains("CabinetWClass")).for_each(|h| finish(h.0 as isize));
+        pause(350);
+    }
+    check(lost.is_empty(), &format!("les {} outils de Windows s'ouvrent, en {slow:.1?} s ; manquent : {lost:?}", slow.len()));
     tidy();
 
     println!("--- la frappe");

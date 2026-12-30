@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 0.11.0 | 2026-12-30
+- La recherche du menu Démarrer trouve tout : aussi les logiciels que Windows ne connaît pas, posés dans un dossier ou sur un autre disque, les raccourcis, les dossiers et les fichiers.
+- Un logiciel se trouve par son nom, ou par celui de son dossier. Il s'ouvre avec Entrée, et s'épingle avec un clic droit.
+- Les réglages de Windows aussi : tapez « bluetooth », « son » ou « désinstaller ». Et en dernier, de quoi chercher sur internet.
+- Seuls les noms sont notés, et ils restent sur ce PC. Les disques ne sont jamais parcourus pendant un jeu.
+- Un interrupteur, avec la barre des tâches, revient aux applications seules, et efface cette liste.
+
 ## 0.10.0 | 2026-12-27
 - Jarvis, dans Pulse, commande GlassDesk : « mets le fond d'écran Aurore », « change de fond », « lance l'écran de veille », « mets la barre des tâches en îlot ».
 - Un mode de Jarvis peut changer le fond d'écran, puis le remettre comme avant.

@@ -45,6 +45,8 @@ pub struct Config {
     /// Le menu Démarrer en verre, à la place de celui de Windows, et aussi par-dessus un jeu ou une vidéo en plein écran.
     pub menu: bool,
     pub over: bool,
+    /// Sa recherche trouve aussi les logiciels, les dossiers et les fichiers de ce PC, les réglages, et internet.
+    pub find: bool,
     /// Alt + Tab en verre, à la place de celui de Windows.
     pub tab: bool,
     /// Les notifications et le panneau de l'heure en verre, à la place de ceux de Windows.
@@ -78,7 +80,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, tab: true, toasts: true, quick: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, find: true, tab: true, toasts: true, quick: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

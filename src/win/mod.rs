@@ -19,6 +19,7 @@ pub mod menu;
 pub mod musique;
 pub mod ouvertes;
 pub mod panneaux;
+pub mod partout;
 pub mod peintre;
 pub mod reseau;
 pub mod touche;

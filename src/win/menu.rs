@@ -2,12 +2,13 @@
 //! Une seule règle : tout ce que Windows dit à la fenêtre est noté, puis lu l'un après l'autre par le même fil.
 use super::derriere::{behind, Camera};
 use super::peintre::Canvas;
-use super::{applis, arret, clavier, dessus, economiseur, reseau, touche, veille, zone};
+use super::{applis, arret, clavier, dessus, economiseur, partout, reseau, touche, veille, zone};
 use crate::app::Shared;
 use crate::config::Config;
 use crate::polices;
 use crate::menu::temps::Now;
-use crate::menu::{meteo, Act, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
+use crate::menu::partout::{is_program, shown};
+use crate::menu::{is_path, meteo, reglages, Act, App, Menu, Stage, Stock, Towns, AROUND, GAP, SIZE};
 use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, TextureOptions, TouchPhase, ViewportId};
 use parking_lot::Mutex;
@@ -384,13 +385,14 @@ struct Face {
     fonts: u32,
     work: Sender<Work>,
     sky: Sender<Sky>,
+    disks: partout::Seeker,
     #[cfg(feature = "essai")]
     asked: Option<Instant>,
     _guard: clavier::Guard,
 }
 
 impl Face {
-    fn new(h: HWND, shared: Arc<Shared>, work: Sender<Work>, sky: Sender<Sky>) -> Face {
+    fn new(h: HWND, shared: Arc<Shared>, work: Sender<Work>, sky: Sender<Sky>, disks: partout::Seeker) -> Face {
         let mut f = Face {
             h,
             shared,
@@ -415,6 +417,7 @@ impl Face {
             fonts: 0,
             work,
             sky,
+            disks,
             #[cfg(feature = "essai")]
             asked: None,
             _guard: clavier::Guard::start(h, touche::EAR),
@@ -562,6 +565,7 @@ impl Face {
         let _ = (ahead, keys, glass);
         let _ = self.work.send(Work::Look);
         let _ = self.sky.send(Sky::Now);
+        self.disks.opened();
         super::musique::wake();
     }
 
@@ -835,16 +839,19 @@ impl Face {
             Act::Close => self.close(true, false),
             Act::Open(id, admin) => {
                 self.close(false, true);
-                let one = (id.clone(), unix());
-                self.keep(|c| {
-                    c.used.retain(|u| u.0 != one.0);
-                    c.used.insert(0, one.clone());
-                    c.used.truncate(16);
-                });
-                let mut b = BOARD.stock.lock();
-                b.recent.retain(|r| r.0 != one.0);
-                b.recent.insert(0, one);
-                drop(b);
+                // Une page, un réglage ou un document ne sont pas des applications : ils ne comptent pas parmi les dernières utilisées.
+                if if is_path(&id) { is_program(&id) } else { !id.starts_with("https://") && reglages::name(&id).is_none() } {
+                    let one = (id.clone(), unix());
+                    self.keep(|c| {
+                        c.used.retain(|u| u.0 != one.0);
+                        c.used.insert(0, one.clone());
+                        c.used.truncate(16);
+                    });
+                    let mut b = BOARD.stock.lock();
+                    b.adopt(&one.0);
+                    b.recent.retain(|r| r.0 != one.0);
+                    b.recent.insert(0, one);
+                }
                 std::thread::spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -854,8 +861,18 @@ impl Face {
                     post(LAUNCHED, 0);
                 });
             }
+            Act::Find(t) => self.disks.find(t),
+            Act::Show(path) => {
+                self.close(false, true);
+                let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+                applis::show(&path);
+            }
             Act::Pins(v) => {
-                BOARD.stock.lock().pins = v.clone();
+                {
+                    let mut b = BOARD.stock.lock();
+                    v.iter().for_each(|id| b.adopt(id));
+                    b.pins = v.clone();
+                }
                 self.keep(|c| c.pins = Some(v));
             }
             Act::Music(n) => {
@@ -939,7 +956,7 @@ fn run(shared: Arc<Shared>) {
     {
         let c = shared.config.lock();
         let mut b = BOARD.stock.lock();
-        *b = Stock { pins: c.pins.clone().unwrap_or_default(), recent: c.used.clone(), city: c.city.as_ref().map(|c| c.name.clone()), sleep: arret::can_sleep(), song: b.song.take(), ..Default::default() };
+        *b = Stock { pins: c.pins.clone().unwrap_or_default(), recent: c.used.clone(), city: c.city.as_ref().map(|c| c.name.clone()), sleep: arret::can_sleep(), song: b.song.take(), wide: c.find, looking: c.find, ..Default::default() };
     }
     let (work, jobs) = channel();
     let (sky, asked) = channel();
@@ -950,7 +967,8 @@ fn run(shared: Arc<Shared>) {
     let _ = work.send(Work::Look);
     let _ = sky.send(Sky::Now);
     touche::reserve(h);
-    let mut f = Face::new(h, shared, work, sky);
+    let disks = partout::Seeker::start(shared.clone());
+    let mut f = Face::new(h, shared, work, sky, disks);
     let deaf = clavier::Deaf(&touche::LINE);
     // Le dernier : à partir de là, on peut lui parler.
     BOARD.window.store(h.0 as isize, Relaxed);
@@ -1044,6 +1062,7 @@ fn keep_apps(shared: Arc<Shared>, jobs: Receiver<Work>) {
             }
         };
         last = Some(Instant::now());
+        *partout::KNOWN.lock() = Some(found.iter().filter_map(|f| Some((f.target.as_ref()?.to_lowercase(), f.id.clone()))).collect());
         // Celles déjà connues gardent leur image.
         change(|s| {
             let old = std::mem::take(&mut s.apps);
@@ -1109,7 +1128,28 @@ fn recall(shared: &Shared) {
     let mut seen = std::collections::HashSet::new();
     v.retain(|(id, _)| seen.insert(id.clone()));
     v.truncate(40);
-    change(|s| s.recent = v);
+    // Ce que Windows ne compte pas parmi ses applications : un logiciel posé dans un dossier, ou un fichier épinglé.
+    let (pins, had): (Vec<String>, Vec<String>) = {
+        let b = BOARD.stock.lock();
+        (b.pins.clone(), b.extra.iter().map(|a| a.id.clone()).collect())
+    };
+    let mine: Vec<&String> = pins.iter().chain(v.iter().take(10).map(|r| &r.0)).filter(|id| is_path(id) || reglages::name(id).is_some()).collect();
+    let new: Vec<App> = mine
+        .iter()
+        .filter(|id| is_path(id) && !had.contains(id) && partout::exists(id))
+        .map(|id| {
+            let file = id.trim_end_matches('\\').rsplit('\\').next().unwrap_or(id);
+            App::new(id.to_string(), shown(file).into(), partout::icon(id).map(Arc::new))
+        })
+        .collect();
+    // Effacé depuis, il disparaît du menu, comme une application désinstallée.
+    let gone: Vec<&String> = had.iter().filter(|id| is_path(id) && !partout::exists(id)).collect();
+    change(|s| {
+        s.extra.retain(|a| !gone.contains(&&a.id));
+        s.extra.extend(new.into_iter().filter(|n| !had.contains(&n.id)));
+        mine.iter().filter(|id| !is_path(id)).for_each(|id| s.adopt(id));
+        s.recent = v.clone();
+    });
 }
 
 // ---------------- La météo ----------------

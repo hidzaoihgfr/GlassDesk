@@ -1,15 +1,18 @@
 //! Les applications installées : leurs noms, leurs images, celles qui ont servi en dernier, et celles que le menu de
 //! Windows avait épinglées. Tout reste sur ce PC.
 use super::{text, wide};
-use crate::menu::{recherche::plain, App};
+use crate::menu::partout::is_program;
+use crate::menu::{is_path, recherche::plain, reglages, App};
 use anyhow::{bail, Context, Result};
 use eframe::egui::{Color32, ColorImage};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
@@ -21,6 +24,8 @@ const SIDE: i32 = 96;
 pub struct Found {
     pub id: String,
     pub name: String,
+    /// Le programme qu'elle ouvre, quand Windows le dit.
+    pub target: Option<String>,
     item: IShellItem,
 }
 impl Found {
@@ -103,7 +108,12 @@ pub fn all() -> Result<Vec<Found>> {
             let Some(item) = one[0].take() else { break };
             let (id, name) = (name_of(&item, SIGDN_PARENTRELATIVEPARSING), name_of(&item, SIGDN_NORMALDISPLAY));
             if !id.is_empty() && !name.trim().is_empty() && !v.iter().any(|f| f.id == id) {
-                v.push(Found { id, name, item });
+                let target = item.cast::<IShellItem2>().and_then(|i| i.GetString(&PKEY_Link_TargetParsingPath)).ok().map(|p| {
+                    let s = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                });
+                v.push(Found { id, name, target: target.filter(|t| is_path(t)), item });
             }
         }
     }
@@ -116,8 +126,43 @@ pub fn all() -> Result<Vec<Found>> {
 
 /// Ouvre une application par son nom pour Windows. `admin` : Windows demandera confirmation.
 pub fn launch(id: &str, admin: bool) -> bool {
-    let what = HSTRING::from(format!("shell:AppsFolder\\{id}"));
-    unsafe { ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &what, None, None, SW_SHOWNORMAL).0 as isize > 32 }
+    // Un logiciel posé dans un dossier cherche souvent ses fichiers à côté de lui : c'est de là qu'il part.
+    let from = is_path(id).then(|| Path::new(id).parent().map(HSTRING::from)).flatten().unwrap_or_default();
+    let plain = is_path(id) || id.starts_with("https://") || reglages::name(id).is_some();
+    let what = HSTRING::from(if plain { id.to_string() } else { format!("shell:AppsFolder\\{id}") });
+    let verb = if admin {
+        w!("runas")
+    } else if is_path(id) {
+        // Ce que fait un double-clic : un document s'ouvre avec son application, un dossier dans l'explorateur.
+        PCWSTR::null()
+    } else {
+        w!("open")
+    };
+    unsafe { ShellExecuteW(None, verb, &what, None, &from, SW_SHOWNORMAL).0 as isize > 32 }
+}
+
+/// Montre ce fichier dans son dossier.
+pub fn show(path: &str) {
+    if let Err(e) = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn() {
+        crate::journal!("montrer un fichier : {e}");
+    }
+}
+
+/// « {6D809377-…}\\Outil\\outil.exe » : Windows note certains dossiers par leur numéro.
+fn unfold(name: &str) -> String {
+    let full = || {
+        let (id, rest) = name.strip_prefix('{')?.split_once('}')?;
+        let d = super::partout::folder(&GUID::try_from(id).ok()?)?;
+        Some(format!("{}{rest}", d.display()))
+    };
+    full().unwrap_or_else(|| name.to_string())
+}
+/// Un logiciel que la personne a ouvert elle-même, sans que Windows en fasse une application.
+fn is_own(path: &str) -> bool {
+    let low = path.to_lowercase();
+    let stem = plain(crate::menu::partout::shown(low.rsplit('\\').next().unwrap_or(&low)));
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
+    is_path(path) && is_program(path) && !low.ends_with(".lnk") && !low.starts_with(&windows) && !low.contains("\\temp\\") && !crate::menu::partout::is_servant(&stem) && stem != "glassdesk" && super::partout::exists(path)
 }
 
 /// Ce que Windows note déjà lui-même : la dernière fois que chaque application a servi, en secondes depuis 1970.
@@ -151,6 +196,15 @@ pub fn recent(all: &[App]) -> Vec<(String, u64)> {
                 let found = all.iter().find(|a| a.id.eq_ignore_ascii_case(&name) || link.as_ref().is_some_and(|l| *l == a.plain));
                 if let Some(a) = found {
                     out.push((a.id.clone(), when));
+                } else if link.is_none() && when > 0 {
+                    let path = unfold(&name);
+                    // Le programme d'une application connue compte pour elle.
+                    let mine = super::partout::KNOWN.lock().as_ref().and_then(|k| k.get(&path.to_lowercase()).cloned());
+                    match mine {
+                        Some(id) => out.push((id, when)),
+                        None if is_own(&path) => out.push((path, when)),
+                        None => {}
+                    }
                 }
             }
             let _ = RegCloseKey(k);

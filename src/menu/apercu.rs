@@ -11,6 +11,17 @@ struct Preview {
     frame: u32,
 }
 
+/// Un faux disque, où chercher.
+fn found(typed: &str) -> More {
+    let all = [
+        (Kind::Program, "HWiNFO64", "D: › Outils › HWiNFO", 0), (Kind::Program, "rufus-4.6p", "Téléchargements", 1), (Kind::Program, "Rufus", "Bureau", 0), (Kind::Program, "Blender Portable", "D: › Outils › Blender 4.2", 1), (Kind::Program, "blender-launcher", "Programmes › Blender Foundation", 7),
+        (Kind::Folder, "Blender 4.2", "D: › Outils", 5), (Kind::Folder, "Factures", "Documents", 5), (Kind::File, "Facture EDF décembre.pdf", "Documents › Factures", 5), (Kind::File, "facture-casque.pdf", "Téléchargements", 5), (Kind::File, "Facture box.pdf", "Documents › Factures", 6), (Kind::File, "cube blender.blend", "Documents › 3D", 8),
+    ];
+    let t = recherche::plain(typed);
+    let found = all.iter().filter(|a| !t.is_empty() && recherche::plain(a.1).contains(&t)).map(|(kind, name, place, score)| Thing { app: App::new(format!("/faux/{name}"), name.to_string(), None), kind: *kind, place: place.to_string(), score: *score }).collect();
+    More { asked: typed.trim().into(), found }
+}
+
 /// `what` : ce que la photo doit montrer.
 pub fn run(what: &str) {
     let folder = std::path::PathBuf::from(std::env::var("GLASSDESK_IMAGES").unwrap_or_default());
@@ -30,6 +41,10 @@ pub fn run(what: &str) {
         offline: false,
         city: (what != "sans-ville").then(|| "Lyon".into()),
         towns: Some(Towns { asked: "lyo".into(), found: Some(vec![("Lyon", "Auvergne-Rhône-Alpes, France"), ("Lyons", "Géorgie, États-Unis"), ("Lyon", "Mississippi, États-Unis")].into_iter().map(|(n, p)| (City { name: n.into(), latitude: 0.0, longitude: 0.0 }, p.into())).collect()) }),
+        wide: true,
+        looking: what.starts_with("cherche-tot"),
+        more: found(what.split_once(':').map_or("", |w| w.1)),
+        extra: vec![],
         weather: (what != "sans-ville").then_some(Weather { degrees: 8, low: 0, high: 11, sky: if what == "ciels" { meteo::Sky::Rain } else { meteo::Sky::Few }, day: true, words: "éclaircies" }),
     };
     let wanted = what.to_string();
@@ -63,7 +78,7 @@ impl eframe::App for Preview {
         raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
         let mut add = |e: Event| raw.events.push(e);
         match name {
-            "cherche" if f == 3 => add(Event::Text(more.into())),
+            "cherche" | "cherche-tot" if f == 3 => add(Event::Text(more.into())),
             "toutes" if f == 3 => add(Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
             "clic" => {
                 let p = at(276.0, 252.0);

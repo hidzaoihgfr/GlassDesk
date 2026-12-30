@@ -5,7 +5,9 @@ pub mod apercu;
 pub mod dessins;
 pub mod flou;
 pub mod meteo;
+pub mod partout;
 pub mod recherche;
+pub mod reglages;
 pub mod temps;
 
 use crate::verre::{self, white};
@@ -68,6 +70,47 @@ pub struct Stock {
     pub towns: Option<Towns>,
     /// Ce PC sait se mettre en veille.
     pub sleep: bool,
+    /// La recherche va plus loin que les applications : tout ce qui s'ouvre sur ce PC, les réglages, et internet.
+    pub wide: bool,
+    /// Les disques n'ont pas encore été parcourus en entier.
+    pub looking: bool,
+    /// Ce que les disques ont répondu.
+    pub more: More,
+    /// Les épinglées et les dernières utilisées que Windows ne connaît pas : un logiciel posé dans un dossier, par exemple.
+    pub extra: Vec<App>,
+}
+/// Ce qu'une réponse désigne, dans l'ordre où elles se suivent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum Kind {
+    App,
+    Program,
+    Setting,
+    Folder,
+    File,
+    Web,
+}
+/// Une réponse à la recherche.
+#[derive(Clone)]
+pub struct Thing {
+    pub app: App,
+    pub kind: Kind,
+    /// Où il se trouve, dit simplement.
+    pub place: String,
+    /// Plus c'est petit, mieux il répond.
+    pub score: u32,
+}
+#[derive(Clone, Default)]
+pub struct More {
+    pub asked: String,
+    pub found: Vec<Thing>,
+}
+/// Un chemin sur un disque, et non le nom d'une application pour Windows.
+pub fn is_path(id: &str) -> bool {
+    id.get(1..3) == Some(":\\") || id.starts_with("\\\\") || cfg!(not(windows)) && id.starts_with('/')
+}
+/// Un réglage ou un outil de Windows, une page internet : rien d'autre à en faire que l'ouvrir.
+fn is_other(id: &str) -> bool {
+    id.starts_with("https://") || reglages::name(id).is_some()
 }
 /// Les villes trouvées pour un nom. `None` : internet n'a pas répondu.
 #[derive(Clone, Default)]
@@ -82,7 +125,18 @@ impl App {
 }
 impl Stock {
     fn app(&self, id: &str) -> Option<&App> {
-        self.apps.iter().find(|a| a.id == id)
+        self.apps.iter().chain(&self.extra).find(|a| a.id == id)
+    }
+    /// Retient ce logiciel ou ce fichier trouvé sur un disque : il vient d'être épinglé, ou ouvert.
+    pub fn adopt(&mut self, id: &str) {
+        if self.app(id).is_none() {
+            let a = self.more.found.iter().find(|t| t.app.id == id).map(|t| t.app.clone());
+            self.extra.extend(a.or_else(|| reglages::name(id).map(|n| App { icon: self.gear(), ..App::new(id.into(), n.into(), None) })));
+        }
+    }
+    /// L'image des réglages de Windows, pour chacun d'eux.
+    fn gear(&self) -> Option<Arc<ColorImage>> {
+        self.apps.iter().find(|a| a.id.to_lowercase().starts_with("windows.immersivecontrolpanel")).and_then(|a| a.icon.clone())
     }
 }
 
@@ -108,6 +162,10 @@ pub enum Act {
     /// Chercher une ville par son nom, puis la choisir.
     Seek(String),
     City(City),
+    /// Chercher ce qui est tapé sur les disques aussi.
+    Find(String),
+    /// Montrer ce fichier dans son dossier.
+    Show(String),
     Close,
 }
 
@@ -172,6 +230,10 @@ pub struct Menu {
     town: bool,
     pub stage: Stage,
     picked: Option<usize>,
+    /// La réponse choisie avec les flèches : elle le reste quand d'autres arrivent.
+    chosen: Option<String>,
+    /// Entrée a été pressée avant que les disques aient répondu, et quand : la meilleure réponse s'ouvrira dès qu'elle est là.
+    eager: Option<f64>,
     pins: Slide,
     list: Slide,
     drag: Option<Drag>,
@@ -234,6 +296,19 @@ pub fn plate(p: &egui::Painter, back: Option<&TextureHandle>, window: Rect, r: R
     p.extend(verre::sheet(r, round));
 }
 
+/// La page qui cherche ces mots sur internet. Rien ne part tant qu'elle n'est pas choisie.
+fn web(q: &str) -> String {
+    let mut o = String::from("https://www.google.com/search?q=");
+    for b in q.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => o.push(b as char),
+            b' ' => o.push('+'),
+            _ => o += &format!("%{b:02X}"),
+        }
+    }
+    o
+}
+
 /// Un des boutons d'arrêt. Sans `power` : l'écran de veille.
 struct Way {
     power: Option<Power>,
@@ -264,7 +339,11 @@ pub fn buttons(sleep: bool) -> (Vec<Pos2>, [Pos2; 3]) {
 impl Menu {
     /// À chaque ouverture : tout au début, comme si de rien n'était.
     pub fn reset(&mut self) {
-        let (icons, cover, back, stage) = (std::mem::take(&mut self.icons), self.cover.take(), self.back.take(), self.stage);
+        let (mut icons, cover, back, stage) = (std::mem::take(&mut self.icons), self.cover.take(), self.back.take(), self.stage);
+        // Celles des fichiers trouvés s'accumuleraient sur la carte graphique.
+        if icons.len() > 400 {
+            icons.retain(|id, _| !is_path(id));
+        }
         *self = Menu { icons, cover, back, stage, ..Default::default() };
     }
 
@@ -308,6 +387,56 @@ impl Menu {
         v.into_iter().map(|t| t.3).collect()
     }
 
+    /// Les disques ont-ils répondu à ce qui est tapé ?
+    fn is_answered(&self, stock: &Stock) -> bool {
+        !stock.wide || stock.more.asked == self.query.trim()
+    }
+    /// Tout ce qui répond : la meilleure réponse d'abord, puis les autres, rangées par sorte.
+    fn answers(&self, stock: &Stock) -> Vec<Thing> {
+        let typed = recherche::plain(&self.query);
+        let mut v: Vec<Thing> = self
+            .found(stock)
+            .into_iter()
+            .map(|i| {
+                let a = &stock.apps[i];
+                Thing { app: a.clone(), kind: Kind::App, place: String::new(), score: recherche::rank_both(&a.plain, &a.program, &typed).unwrap_or(9) * 2 }
+            })
+            .collect();
+        if !stock.wide {
+            return v;
+        }
+        // Une application passe avant un programme aussi bien nommé, et un programme avant un fichier.
+        let gear = stock.gear();
+        v.extend(reglages::find(&self.query).into_iter().take(4).map(|(r, i)| {
+            let (name, open, _) = reglages::ALL[i];
+            Thing { app: App { icon: gear.clone(), ..App::new(open.into(), name.into(), None) }, kind: Kind::Setting, place: String::new(), score: r * 2 + 2 }
+        }));
+        let now = self.is_answered(stock);
+        let more = stock.more.found.iter().filter(|t| now || t.app.plain.contains(&typed)).filter(|t| {
+            // Le raccourci d'une application déjà trouvée n'apporte rien.
+            !(t.kind == Kind::Program && v.iter().any(|a| a.kind == Kind::App && a.app.plain == t.app.plain))
+        });
+        let more: Vec<Thing> = more.map(|t| Thing { score: t.score + if t.kind == Kind::Folder { 2 } else { 3 }, ..t.clone() }).collect();
+        v.extend(more);
+        let best = (0..v.len()).min_by_key(|i| (v[*i].score, v[*i].kind, *i)).map(|i| v.remove(i));
+        // Quand il y a de tout, chacun laisse de la place aux autres.
+        let mixed = v.iter().any(|t| t.kind != Kind::App);
+        let mut apps = 0;
+        v.retain(|t| {
+            apps += usize::from(t.kind == Kind::App);
+            t.kind != Kind::App || !mixed || apps <= 6
+        });
+        v.sort_by_key(|t| t.kind);
+        v.splice(0..0, best);
+        let q = self.query.trim();
+        v.push(Thing { app: App { name: format!("Chercher « {q} » sur internet"), ..App::new(web(q), String::new(), None) }, kind: Kind::Web, place: String::new(), score: 99 });
+        v
+    }
+    /// Laquelle est choisie.
+    fn pick(&self, all: &[Thing]) -> usize {
+        self.chosen.as_ref().and_then(|c| all.iter().position(|t| t.app.id == *c)).unwrap_or(0)
+    }
+
     /// Dessine le menu, et dit ce qui a été demandé. `shown` : de 0 à 1 pendant l'ouverture.
     pub fn show(&mut self, ui: &mut Ui, stock: &Stock, now: &Now, shown: f32) -> Vec<Act> {
         let mut acts = vec![];
@@ -323,6 +452,15 @@ impl Menu {
             }
         });
         self.keys(ui, stock, &mut acts);
+        // Entrée attendait la réponse des disques : la voilà, ou elle tarde trop.
+        if let Some(since) = self.eager {
+            if self.is_answered(stock) || ui.input(|i| i.time) - since > 0.7 {
+                self.eager = None;
+                let all = self.answers(stock);
+                acts.extend(all.get(self.pick(&all)).map(|t| Act::Open(t.app.id.clone(), false)));
+            }
+            ui.ctx().request_repaint();
+        }
 
         // Le halo suit la souris, et s'éteint quand elle s'en va.
         let at = ui.ctx().pointer_latest_pos().filter(|p| r.contains(*p));
@@ -348,7 +486,7 @@ impl Menu {
                 ui.disable();
                 ui.set_opacity(shown.powf(0.8));
             }
-            self.search(ui, r);
+            self.search(ui, r, stock.wide);
             if self.town {
                 self.towns(ui, r, stock, &mut acts);
             } else if !self.query.is_empty() {
@@ -383,9 +521,9 @@ impl Menu {
                     if self.query.trim().is_empty() {
                         self.query.clear();
                     }
-                    self.picked = (!self.query.is_empty()).then_some(0);
-                    (self.context, self.asking, self.list) = (None, None, Slide::default());
-                    self.seek(acts);
+                    self.context = None;
+                    self.asking = None;
+                    self.typed(stock, acts);
                 }
                 Event::Key { key: Key::Backspace, pressed: true, modifiers, .. } => {
                     if modifiers.ctrl {
@@ -394,9 +532,7 @@ impl Menu {
                     } else {
                         self.query.pop();
                     }
-                    self.picked = (!self.query.is_empty()).then_some(0);
-                    self.list = Slide::default();
-                    self.seek(acts);
+                    self.typed(stock, acts);
                 }
                 // Échap revient d'abord en arrière, puis ferme.
                 Event::Key { key: Key::Escape, pressed: true, .. } if self.town => (self.town, self.picked) = (false, None),
@@ -409,6 +545,15 @@ impl Menu {
                     if self.town {
                         let c = self.picked.and_then(|i| self.found_towns(stock)?.get(i).map(|c| c.0.clone()));
                         self.settle(c, acts);
+                    } else if !self.query.is_empty() {
+                        let all = self.answers(stock);
+                        let i = self.pick(&all);
+                        // Une application bien nommée n'attend personne. Sinon, les disques ont peut-être mieux.
+                        let sure = self.is_answered(stock) || self.chosen.is_some() || all.get(i).is_some_and(|t| t.kind == Kind::App && t.score <= 4);
+                        match all.get(i) {
+                            Some(t) if sure => acts.push(Act::Open(t.app.id.clone(), modifiers.ctrl && modifiers.shift)),
+                            _ => self.eager = (!all.is_empty()).then(|| ui.input(|i| i.time)),
+                        }
                     } else if let Some(a) = self.picked.and_then(|i| self.at(stock, i)) {
                         acts.push(Act::Open(a, modifiers.ctrl && modifiers.shift));
                     }
@@ -423,7 +568,13 @@ impl Menu {
                         Key::ArrowLeft if grid => -1,
                         _ => continue,
                     };
-                    let n = if self.town { self.found_towns(stock).map_or(0, |t| t.len()) } else if !self.query.is_empty() { self.found(stock).len() } else if self.all { stock.apps.len() } else { self.order(stock).len() } as i32;
+                    if !self.query.is_empty() && !self.town {
+                        let all = self.answers(stock);
+                        let to = (self.pick(&all) as i32 + step).clamp(0, all.len().max(1) as i32 - 1) as usize;
+                        (self.chosen, self.eager) = (all.get(to).map(|t| t.app.id.clone()), None);
+                        continue;
+                    }
+                    let n = if self.town { self.found_towns(stock).map_or(0, |t| t.len()) } else if self.all { stock.apps.len() } else { self.order(stock).len() } as i32;
                     self.picked = (n > 0).then(|| self.picked.map_or(0, |i| (i as i32 + step).clamp(0, n - 1) as usize));
                 }
                 _ => {}
@@ -434,9 +585,15 @@ impl Menu {
     fn found_towns<'a>(&self, stock: &'a Stock) -> Option<&'a Vec<(City, String)>> {
         stock.towns.as_ref().filter(|t| t.asked == self.query.trim())?.found.as_ref()
     }
-    fn seek(&self, acts: &mut Vec<Act>) {
-        if self.town && self.query.trim().chars().count() >= 2 {
-            acts.push(Act::Seek(self.query.trim().to_string()));
+    /// Ce qui est tapé vient de changer.
+    fn typed(&mut self, stock: &Stock, acts: &mut Vec<Act>) {
+        self.picked = (!self.query.is_empty()).then_some(0);
+        (self.list, self.chosen, self.eager) = (Slide::default(), None, None);
+        let q = self.query.trim();
+        if self.town && q.chars().count() >= 2 {
+            acts.push(Act::Seek(q.to_string()));
+        } else if !self.town && stock.wide && !q.is_empty() {
+            acts.push(Act::Find(q.to_string()));
         }
     }
     /// La ville est choisie : retour au menu.
@@ -449,9 +606,6 @@ impl Menu {
     }
     /// L'application choisie au clavier.
     fn at(&self, stock: &Stock, i: usize) -> Option<String> {
-        if !self.query.is_empty() {
-            return self.found(stock).get(i).map(|n| stock.apps[*n].id.clone());
-        }
         if self.all { stock.apps.get(i).map(|a| a.id.clone()) } else { self.order(stock).get(i).map(|a| a.id.clone()) }
     }
     /// Les épinglées encore installées, dans leur ordre.
@@ -459,7 +613,7 @@ impl Menu {
         stock.pins.iter().filter_map(|id| stock.app(id)).cloned().collect()
     }
 
-    fn search(&self, ui: &Ui, r: Rect) {
+    fn search(&self, ui: &Ui, r: Rect, wide: bool) {
         let f = Rect::from_min_size(r.min + vec2(20.0, 20.0), vec2(r.width() - 40.0, 46.0));
         let p = ui.painter();
         p.rect_filled(f, 15.0, white(0.075));
@@ -471,7 +625,7 @@ impl Menu {
         let room = f.width() - 62.0;
         let left = x - (g.size().x - room).max(0.0);
         let end = if self.query.is_empty() {
-            put(ui, pos2(x + 7.0, f.center().y), Align2::LEFT_CENTER, if self.town { "Tapez le nom de votre ville…" } else { "Tapez le nom d'une application…" }, 15.5, false, SOFT, room);
+            put(ui, pos2(x + 7.0, f.center().y), Align2::LEFT_CENTER, if self.town { "Tapez le nom de votre ville…" } else if wide { "Cherchez un logiciel, un fichier, un réglage…" } else { "Tapez le nom d'une application…" }, 15.5, false, SOFT, room);
             x
         } else {
             let w = g.size().x;
@@ -695,58 +849,135 @@ impl Menu {
     fn after(&mut self, ui: &Ui, a: &App, resp: &Response, acts: &mut Vec<Act>) {
         if resp.clicked() {
             acts.push(Act::Open(a.id.clone(), false));
-        } else if resp.secondary_clicked() {
+        } else if resp.secondary_clicked() && !a.id.starts_with("https://") {
             self.context = ui.ctx().pointer_latest_pos().map(|p| (a.id.clone(), p));
         }
     }
 
     fn results(&mut self, ui: &mut Ui, r: Rect, stock: &Stock, acts: &mut Vec<Act>) {
         let area = Rect::from_min_max(r.min + vec2(20.0, 80.0), pos2(r.right() - 22.0, r.bottom() - FOOT - 6.0));
-        let found = self.found(stock);
+        let found = self.answers(stock);
         if found.is_empty() {
             put(ui, area.center() - vec2(0.0, 24.0), Align2::CENTER_CENTER, "Aucune application de ce nom", 16.0, true, TEXT, 540.0);
             put(ui, area.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, "Pour chercher aussi dans vos fichiers : Windows + S", 13.0, false, SOFT, 540.0);
             return;
         }
-        let picked = self.picked.unwrap_or(0).min(found.len() - 1);
-        // La première, en grand : la touche Entrée l'ouvre.
+        let picked = self.pick(&found);
+        // La première, en grand : la touche Entrée l'ouvre. Les autres, sous le nom de leur sorte quand il y en a plusieurs.
         let head = 70.0;
-        let height = head + 8.0 + (found.len() - 1) as f32 * 44.0;
-        let place = |n: usize| if n == 0 { (0.0, head) } else { (head + 8.0 + (n - 1) as f32 * 44.0, 44.0) };
+        let rest = &found[1..];
+        let titled = rest.iter().any(|t| !matches!(t.kind, Kind::App | Kind::Web));
+        let mut places: Vec<(f32, f32)> = vec![(0.0, head)];
+        let mut titles: Vec<(&str, f32)> = vec![];
+        let mut y = head + 8.0;
+        for (n, t) in rest.iter().enumerate() {
+            if titled && (n == 0 || rest[n - 1].kind != t.kind) {
+                let name = match t.kind {
+                    Kind::App => "Applications",
+                    Kind::Program => "Logiciels sur vos disques",
+                    Kind::Setting => "Réglages de Windows",
+                    Kind::Folder => "Dossiers",
+                    Kind::File => "Fichiers",
+                    Kind::Web => "",
+                };
+                if name.is_empty() {
+                    y += 6.0;
+                } else {
+                    titles.push((name, y));
+                    y += 27.0;
+                }
+            }
+            places.push((y, 44.0));
+            y += 44.0;
+        }
+        let height = y;
+        // Rien d'autre qu'internet : dire où en sont les disques.
+        if found.len() == 1 && found[0].kind == Kind::Web {
+            let (a, b) = if stock.looking { ("Vos disques sont encore en cours de lecture", "Ce que vous cherchez apparaîtra ici dès qu'il sera trouvé.") } else { ("Rien de ce nom sur ce PC", "Essayez un autre mot, ou le nom du dossier où il se trouve.") };
+            put(ui, area.center() + vec2(0.0, 6.0), Align2::CENTER_CENTER, a, 15.0, true, TEXT, 540.0);
+            put(ui, area.center() + vec2(0.0, 32.0), Align2::CENTER_CENTER, b, 13.0, false, SOFT, 540.0);
+        }
         if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. }))) {
-            let (y, h) = place(picked);
-            self.list.to = self.list.to.clamp((y + h - area.height()).max(0.0), y);
+            let (y, h) = places[picked];
+            // Le nom de sa sorte reste visible au-dessus de la première.
+            let over = if titles.iter().any(|(_, t)| *t + 27.0 == y) { 27.0 } else { 0.0 };
+            self.list.to = self.list.to.clamp((y + h - area.height()).max(0.0), if picked == 0 { 0.0 } else { y - over });
         }
         self.list.roll(ui, area, height, Self::wheel(ui));
         self.list.mark(ui, area, height);
-        for (n, i) in found.iter().enumerate() {
-            let (y, h) = place(n);
+        for (t, y) in titles {
+            let c = pos2(area.left() + 14.0, area.top() + y - self.list.at + 15.0);
+            let fade = ((c.y - area.top()).min(area.bottom() - c.y) / 14.0).clamp(0.0, 1.0);
+            if fade > 0.0 {
+                ui.painter().text(c, Align2::LEFT_CENTER, t, font(12.6, true), SOFT.gamma_multiply(fade));
+            }
+        }
+        for (n, t) in found.iter().enumerate() {
+            let (y, h) = places[n];
             let c = Rect::from_min_size(area.min + vec2(0.0, y - self.list.at), vec2(area.width(), h));
             if !area.intersects(c) {
                 continue;
             }
-            let a = stock.apps[*i].clone();
-            let resp = if n > 0 {
-                self.row(ui, &a, c, area, picked == n, 28.0, 14.2)
-            } else {
-                let resp = ui.interact(c.intersect(area), Id::unique(("ligne", &a.id)), Sense::click());
-                let k = lit(ui, &resp, resp.hovered() || picked == 0);
-                let fade = ((c.bottom() - area.top() - 24.0) / 24.0).clamp(0.0, 1.0);
-                ui.scope(|ui| {
-                    ui.multiply_opacity(fade);
-                    tile(ui, c, 16.0, 0.35 + 0.80 * k);
-                    self.draw_icon(ui, &a, pos2(c.left() + 40.0, c.center().y), 46.0);
-                    put(ui, pos2(c.left() + 78.0, c.center().y - 10.0), Align2::LEFT_CENTER, &a.name, 17.0, true, TEXT, c.width() - 190.0);
-                    put(ui, pos2(c.left() + 78.0, c.center().y + 13.0), Align2::LEFT_CENTER, "Application", 12.5, false, SOFT, 200.0);
-                    let g = line(ui, "Entrée", 12.0, false, TEXT, 100.0);
-                    let key = Align2::RIGHT_CENTER.anchor_size(pos2(c.right() - 18.0, c.center().y), g.size() + vec2(18.0, 10.0));
-                    ui.painter().rect_filled(key, 8.0, white(0.09 * k));
-                    ui.painter().add(verre::rim(key, 8.0, 1.1 * k));
-                    ui.painter().galley_with_override_text_color(key.min + vec2(9.0, 5.0), g, SOFT.gamma_multiply(k));
-                });
-                resp
-            };
-            self.after(ui, &a, &resp, acts);
+            let resp = if n > 0 { self.answer(ui, t, c, area, picked == n) } else { self.best(ui, t, c, area, picked == 0) };
+            self.after(ui, &t.app, &resp, acts);
+        }
+    }
+    /// La meilleure réponse, en grand.
+    fn best(&mut self, ui: &mut Ui, t: &Thing, c: Rect, area: Rect, picked: bool) -> Response {
+        let a = &t.app;
+        let resp = ui.interact(c.intersect(area), Id::unique(("ligne", &a.id)), Sense::click());
+        let k = lit(ui, &resp, resp.hovered() || picked);
+        let fade = ((c.bottom() - area.top() - 24.0) / 24.0).clamp(0.0, 1.0);
+        let kind = match t.kind {
+            Kind::App => "Application",
+            Kind::Program => "Logiciel",
+            Kind::Setting => "Réglage de Windows",
+            Kind::Folder => "Dossier",
+            Kind::File => "Fichier",
+            Kind::Web => "Dans votre navigateur",
+        };
+        ui.scope(|ui| {
+            ui.multiply_opacity(fade);
+            tile(ui, c, 16.0, 0.35 + 0.80 * k);
+            self.face(ui, t, pos2(c.left() + 40.0, c.center().y), 46.0);
+            put(ui, pos2(c.left() + 78.0, c.center().y - 10.0), Align2::LEFT_CENTER, &a.name, 17.0, true, TEXT, c.width() - 190.0);
+            let under = if t.place.is_empty() { kind.to_string() } else { format!("{kind}  ·  {}", t.place) };
+            put(ui, pos2(c.left() + 78.0, c.center().y + 13.0), Align2::LEFT_CENTER, &under, 12.5, false, SOFT, c.width() - 190.0);
+            let g = line(ui, "Entrée", 12.0, false, TEXT, 100.0);
+            let key = Align2::RIGHT_CENTER.anchor_size(pos2(c.right() - 18.0, c.center().y), g.size() + vec2(18.0, 10.0));
+            ui.painter().rect_filled(key, 8.0, white(0.09 * k));
+            ui.painter().add(verre::rim(key, 8.0, 1.1 * k));
+            ui.painter().galley_with_override_text_color(key.min + vec2(9.0, 5.0), g, SOFT.gamma_multiply(k));
+        });
+        resp
+    }
+    /// Une autre réponse : son nom, et où il se trouve, à droite.
+    fn answer(&mut self, ui: &mut Ui, t: &Thing, c: Rect, area: Rect, picked: bool) -> Response {
+        let fade = ((c.center().y - area.top()).min(area.bottom() - c.center().y) / (c.height() * 0.6)).clamp(0.0, 1.0);
+        let resp = ui.interact(c.intersect(area), Id::unique(("ligne", &t.app.id)), Sense::click());
+        let k = lit(ui, &resp, resp.hovered() || picked);
+        ui.scope(|ui| {
+            ui.multiply_opacity(fade);
+            tile(ui, c.shrink2(vec2(0.0, 1.0)), 12.0, k);
+            self.face(ui, t, pos2(c.left() + 28.0, c.center().y), 28.0 * (1.0 + 0.08 * k));
+            let left = c.left() + 56.0;
+            // Le nom d'abord : l'endroit prend la place qui reste.
+            let name = line(ui, &t.app.name, 14.2, false, TEXT, if t.place.is_empty() { c.width() - 68.0 } else { c.width() * 0.60 });
+            let room = c.right() - 14.0 - (left + name.size().x + 18.0);
+            ui.painter().galley(pos2(left, c.center().y - name.size().y / 2.0), name, TEXT);
+            if !t.place.is_empty() {
+                put(ui, pos2(c.right() - 14.0, c.center().y), Align2::RIGHT_CENTER, &t.place, 12.3, false, SOFT, room);
+            }
+        });
+        resp
+    }
+    /// L'image d'une réponse. Internet n'en a pas : c'est une loupe.
+    fn face(&mut self, ui: &Ui, t: &Thing, center: Pos2, size: f32) {
+        if t.kind == Kind::Web {
+            ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(size * 0.92)), size * 0.26, white(0.10));
+            dessins::magnifier(ui.painter(), center, TEXT);
+        } else {
+            self.draw_icon(ui, &t.app, center, size);
         }
     }
 
@@ -887,27 +1118,33 @@ impl Menu {
     fn popup(&mut self, ui: &mut Ui, window: Rect, r: Rect, stock: &Stock, acts: &mut Vec<Act>) {
         let Some((id, at)) = self.context.clone() else { return };
         let pinned = stock.pins.contains(&id);
-        let what = [if pinned { "Retirer des épinglées" } else { "Épingler" }, "Ouvrir en administrateur"];
-        // Windows ne le permet pas aux applications du Store, sauf à son terminal.
-        let store = id.contains('!') && !id.starts_with("Microsoft.WindowsTerminal");
-        let what = &what[..if store { 1 } else { 2 }];
+        let mut what = vec![(if pinned { "Retirer des épinglées" } else { "Épingler" }, 0)];
+        // Windows ne permet pas l'administrateur aux applications du Store, sauf à son terminal, ni à un simple fichier.
+        let able = if is_path(&id) { ["exe", "lnk", "bat", "cmd"].iter().any(|e| id.to_lowercase().ends_with(&format!(".{e}"))) } else { !is_other(&id) && (!id.contains('!') || id.starts_with("Microsoft.WindowsTerminal")) };
+        if able {
+            what.push(("Ouvrir en administrateur", 1));
+        }
+        if is_path(&id) {
+            what.push(("Montrer dans son dossier", 2));
+        }
         let size = vec2(218.0, 12.0 + 36.0 * what.len() as f32);
         let b = Rect::from_min_size(pos2(at.x.min(r.right() - size.x - 10.0), at.y.min(r.bottom() - size.y - 10.0)), size);
         self.over(ui, window, b, 15.0);
-        for (i, t) in what.iter().enumerate() {
+        for (i, (t, does)) in what.into_iter().enumerate() {
             let c = Rect::from_min_size(b.min + vec2(6.0, 6.0 + 36.0 * i as f32), vec2(size.x - 12.0, 36.0));
             let resp = ui.interact(c, Id::unique(("choix", i)), Sense::click());
             tile(ui, c.shrink(1.0), 10.0, lit(ui, &resp, resp.hovered()));
             put(ui, pos2(c.left() + 14.0, c.center().y), Align2::LEFT_CENTER, t, 13.5, false, TEXT, 200.0);
             if resp.clicked() {
                 self.context = None;
-                acts.push(if i == 1 {
-                    Act::Open(id.clone(), true)
-                } else if pinned {
-                    self.places.remove(&id);
-                    Act::Pins(stock.pins.iter().filter(|p| **p != id).cloned().collect())
-                } else {
-                    Act::Pins(stock.pins.iter().cloned().chain([id.clone()]).collect())
+                acts.push(match does {
+                    1 => Act::Open(id.clone(), true),
+                    2 => Act::Show(id.clone()),
+                    _ if pinned => {
+                        self.places.remove(&id);
+                        Act::Pins(stock.pins.iter().filter(|p| **p != id).cloned().collect())
+                    }
+                    _ => Act::Pins(stock.pins.iter().cloned().chain([id.clone()]).collect()),
                 });
             }
         }
@@ -1163,6 +1400,92 @@ mod tests {
         p.button(off, PointerButton::Primary, false);
         p.wait(2);
         assert!(p.menu.asking == Some(Power::Off));
+    }
+
+    fn thing(kind: Kind, id: &str, score: u32) -> Thing {
+        Thing { app: App::new(id.into(), partout::shown(id.rsplit('/').next().unwrap_or(id)).into(), None), kind, place: "Ailleurs".into(), score }
+    }
+
+    #[test]
+    fn finds_more_than_applications() {
+        let mut p = Play::new();
+        p.stock.wide = true;
+        let find = |t: &str| Act::Find(t.into());
+        assert_eq!(p.write("hwi"), [find("h"), find("hw"), find("hwi")]);
+        // Entrée est venue avant la réponse des disques : elle l'attend, au lieu de partir sur internet.
+        assert!(p.key(Key::Enter).is_empty() && p.wait(3).is_empty());
+        p.stock.more = More { asked: "hwi".into(), found: vec![thing(Kind::Program, "/d/HWiNFO64.exe", 2), thing(Kind::File, "/d/hwi.txt", 4)] };
+        assert_eq!(p.wait(1), open("/d/HWiNFO64.exe"));
+        assert!(p.wait(3).is_empty(), "une seule fois");
+        // Une lettre de plus : ce qui convient encore reste, en attendant mieux.
+        assert_eq!(p.write("n"), [find("hwin")]);
+        let kinds: Vec<Kind> = p.menu.answers(&p.stock).iter().map(|t| t.kind).collect();
+        assert_eq!(kinds, [Kind::Program, Kind::Web]);
+        // Rien de mieux n'est venu : au bout d'un moment, Entrée se contente de ce qu'il y a.
+        p.key(Key::Enter);
+        assert_eq!(p.wait(60), open("/d/HWiNFO64.exe"));
+    }
+
+    #[test]
+    fn puts_applications_first() {
+        let mut p = Play::new();
+        p.stock.wide = true;
+        p.write("st");
+        p.stock.more = More { asked: "st".into(), found: vec![thing(Kind::Program, "/d/steam.exe", 2), thing(Kind::Program, "/d/stats.exe", 2), thing(Kind::Folder, "/d/Stock", 6), thing(Kind::File, "/d/stock.txt", 6)] };
+        // Le raccourci d'une application déjà trouvée ne la répète pas.
+        let names: Vec<String> = p.menu.answers(&p.stock).into_iter().map(|t| t.app.name).collect();
+        assert_eq!(names, ["Steam", "OBS Studio", "stats", "Stock", "stock.txt", "Chercher « st » sur internet"]);
+        assert_eq!(p.key(Key::Enter), open("Steam"));
+        // Les flèches vont d'une sorte à l'autre, et la réponse choisie le reste quand la liste change.
+        (0..2).for_each(|_| drop(p.key(Key::ArrowDown)));
+        p.stock.more.found.insert(0, thing(Kind::Program, "/d/st.exe", 0));
+        p.wait(2);
+        assert_eq!(p.key(Key::Enter), open("/d/stats.exe"));
+        (0..9).for_each(|_| drop(p.key(Key::ArrowDown)));
+        assert_eq!(p.key(Key::Enter), open("https://www.google.com/search?q=st"));
+    }
+
+    #[test]
+    fn finds_settings_and_the_internet() {
+        let mut p = Play::new();
+        p.stock.wide = true;
+        p.write("bluetooth");
+        p.stock.more.asked = "bluetooth".into();
+        assert_eq!(p.key(Key::Enter), open("ms-settings:bluetooth"));
+        p.menu.reset();
+        p.write("été à l'eau");
+        p.stock.more.asked = "été à l'eau".into();
+        assert_eq!(p.key(Key::Enter), open("https://www.google.com/search?q=%C3%A9t%C3%A9+%C3%A0+l%27eau"));
+        // Sans cette recherche, rien ne part, et rien d'autre que les applications n'est proposé.
+        p.menu.reset();
+        p.stock.wide = false;
+        assert!(p.write("bluetooth").is_empty() && p.key(Key::Enter).is_empty());
+    }
+
+    #[test]
+    fn pins_what_windows_does_not_know() {
+        let mut p = Play::new();
+        p.stock.wide = true;
+        p.write("rufus");
+        p.stock.more = More { asked: "rufus".into(), found: vec![thing(Kind::Program, "/d/rufus.exe", 0)] };
+        p.wait(2);
+        let row = (200.0, 115.0);
+        p.press(row, PointerButton::Secondary);
+        // Épingler, ouvrir en administrateur, montrer dans son dossier.
+        let v = p.click((row.0 + 60.0, row.1 + 24.0));
+        assert!(matches!(&v[..], [Act::Pins(v)] if v.last().unwrap() == "/d/rufus.exe"), "{v:?}");
+        p.press(row, PointerButton::Secondary);
+        assert_eq!(p.click((row.0 + 60.0, row.1 + 60.0)), [Act::Open("/d/rufus.exe".into(), true)]);
+        p.press(row, PointerButton::Secondary);
+        assert_eq!(p.click((row.0 + 60.0, row.1 + 96.0)), [Act::Show("/d/rufus.exe".into())]);
+        // Retenu, il se montre avec les autres épinglées, même quand la recherche est finie.
+        p.stock.adopt("/d/rufus.exe");
+        p.stock.adopt("/d/rufus.exe");
+        p.stock.more = More::default();
+        p.menu.reset();
+        p.wait(2);
+        assert_eq!(p.stock.extra.len(), 1);
+        assert_eq!(p.click(pin(4)), open("/d/rufus.exe"));
     }
 
     #[test]

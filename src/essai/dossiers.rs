@@ -303,6 +303,21 @@ fn glass(red: &Paper) -> Result<()> {
 
 // ---------------- Tout ce qui peut mal tourner ----------------
 
+/// Un explorateur tout neuf. Renvoie le temps qu'il a mis à revenir.
+fn renew() -> Result<Duration> {
+    let (old, t) = (barre::explorer(), Instant::now());
+    kill(&["explorer.exe"]);
+    let back = || barre::explorer().is_some_and(|p| Some(p) != old) && barre::is_drawn();
+    if until(8, back).is_none() {
+        let _ = std::process::Command::new("explorer.exe").spawn();
+        until(30, back).context("l'explorateur n'est pas revenu")?;
+    }
+    let t = t.elapsed();
+    pause(5000);
+    tidy();
+    Ok(t)
+}
+
 fn rescue(red: &Paper) -> Result<()> {
     let bar = barre::explorer();
     let (h, _) = open_folder(PLACE)?;
@@ -344,47 +359,37 @@ fn rescue(red: &Paper) -> Result<()> {
     check(is_up(h) && t.is_some() && l.red() == 6, &format!("après seize coups d'interrupteur : debout {}, {} sur 6", is_up(h), l.red()));
     close(h);
 
-    // Beaucoup de fenêtres, ouvertes et fermées.
-    let weight = || bar.map_or(0, |p| command(&format!("powershell -NoProfile -Command \"[int]((Get-Process -Id {p}).PrivateMemorySize64 / 1MB)\"")).trim().parse::<i64>().unwrap_or_default());
-    let turns = |n: usize| {
-        (0..n)
+    check(barre::explorer() == bar, &format!("l'explorateur n'est jamais tombé : {bar:?}, puis {:?}", barre::explorer()));
+    desk.close();
+
+    // Ce qui reste en mémoire après chaque dossier fermé. D'abord dans un explorateur tout neuf, où la bibliothèque n'est jamais entrée :
+    // une fois dedans, même éteinte, elle pourrait être la cause.
+    renew()?;
+    let weight = || barre::explorer().map_or(0, |p| command(&format!("powershell -NoProfile -Command \"[int]((Get-Process -Id {p}).PrivateMemorySize64 / 1MB)\"")).trim().parse::<i64>().unwrap_or_default());
+    let turns = |n: usize, glass: bool| {
+        let done = (0..n)
             .filter(|_| {
                 let old = folders();
                 keys("win+e");
                 let Ok((h, _)) = wait_new(&old) else { return false };
-                let ok = soon(4000, || is_glass(h)).is_some();
-                pause(350);
+                let ok = soon(if glass { 4000 } else { 1 }, || is_glass(h)).is_some();
+                pause(700);
                 close(h);
-                ok
+                ok == glass
             })
-            .count()
+            .count();
+        pause(1500);
+        (weight(), done)
     };
-    turns(3);
-    let m = weight();
-    let n = turns(12);
-    let after = weight();
-    // Le même compte avec ceux de Windows : l'explorateur en garde toujours un peu.
-    shared.config.lock().folders = false;
-    desk.dress();
-    pause(1500);
-    let plain = {
-        let before = weight();
-        (0..12).for_each(|_| {
-            let old = folders();
-            keys("win+e");
-            if let Ok((h, _)) = wait_new(&old) {
-                pause(900);
-                close(h);
-            }
-        });
-        weight() - before
-    };
-    shared.config.lock().folders = true;
-    desk.dress();
-    pause(1500);
-    info(&format!("les mêmes sans verre : {plain} Mo de plus"));
-    check(n == 12 && after - m < plain.max(0) + 45, &format!("Windows + E douze fois : {n} en verre, {m} Mo puis {after}"));
-    check(barre::explorer() == bar, &format!("l'explorateur n'est jamais tombé : {bar:?}, puis {:?}", barre::explorer()));
+    let (a, _) = turns(4, false);
+    let (b, plain) = turns(12, false);
+    let desk = Desk::start(shared.clone());
+    pause(4000);
+    let bar = barre::explorer();
+    let (c, _) = turns(4, true);
+    let (d, glass) = turns(12, true);
+    check(plain == 12 && glass == 12 && d - c < (b - a).max(0) + 30, &format!("douze dossiers ouverts et fermés : {a} Mo puis {b} sans verre, {c} puis {d} en verre ({plain} et {glass} fois)"));
+    check(barre::explorer() == bar, &format!("l'explorateur n'est pas tombé : {bar:?}, puis {:?}", barre::explorer()));
 
     // Au repos, rien ne travaille.
     let (h, _) = open_folder(PLACE)?;
@@ -401,13 +406,7 @@ fn rescue(red: &Paper) -> Result<()> {
     close(h);
 
     // L'explorateur redémarre : les dossiers suivants sont en verre aussi.
-    kill(&["explorer.exe"]);
-    let t = until(30, || barre::explorer().is_some_and(|p| Some(p) != bar) && barre::is_drawn());
-    if t.is_none() {
-        let _ = std::process::Command::new("explorer.exe").spawn();
-        until(30, barre::is_drawn);
-    }
-    pause(4000);
+    let t = renew()?;
     let old = folders();
     keys("win+e");
     let (h, _) = wait_new(&old)?;

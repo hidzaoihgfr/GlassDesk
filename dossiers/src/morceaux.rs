@@ -10,14 +10,14 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT, PCSTR, PCWSTR};
+use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCSTR, PCWSTR};
 
 /// Le nom sous lequel l'explorateur demande cette bibliothèque pour ses morceaux.
 const ID: GUID = GUID::from_u128(0x2b8e6c14_7d35_4f0a_9c62_e1a47f5d3b90);
 const CLASS: PCWSTR = w!("GlassDeskDossiersFil");
-/// Regarder de nouveau les derniers arrivés : Windows n'avait pas toujours fini de les peindre.
+/// Regarder ce qu'il y a de nouveau dans cette fenêtre, et y revenir un peu plus tard.
 const AGAIN: u32 = WM_APP + 1;
 /// Tout rendre à Windows.
 const GIVE: u32 = WM_APP + 2;
@@ -40,7 +40,7 @@ enum Kind {
     Tab,
     TabEdge,
 }
-fn kind(name: &BSTR) -> Option<Kind> {
+fn kind(name: &[u16]) -> Option<Kind> {
     // Appelé pour chaque morceau : les noms sont comparés sans être copiés.
     let is = |t: &str| name.len() == t.len() && name.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16);
     const NAMES: [(&str, Kind); 6] = [
@@ -312,22 +312,26 @@ fn recolor(e: &DependencyObject, kind: Option<Kind>) -> Option<()> {
     }
 }
 
-// ---------------- Ce que Windows annonce ----------------
+// ---------------- Les morceaux de chaque fenêtre ----------------
 
 /// Ce que chaque fil d'affichage connaît : ces objets ne se touchent que depuis leur fil.
 #[derive(Default)]
 struct Here {
     window: HWND,
-    pieces: HashMap<u64, Rc<Piece>>,
+    /// Le morceau qui contient tous les autres, pour chaque partie de la fenêtre : le haut, l'accueil, le volet « Détails ».
+    tops: Vec<DependencyObject>,
+    pieces: HashMap<usize, Rc<Piece>>,
     inks: Vec<Ink>,
-    /// Les derniers arrivés, à regarder une seconde fois.
-    fresh: Vec<(DependencyObject, Option<Kind>)>,
-    asked: bool,
+    /// Combien de fois regarder encore : Windows n'a pas toujours fini de tout poser.
+    left: u32,
 }
 // Jamais libéré à la fin du fil : à ce moment-là, l'affichage de Windows n'est déjà plus là pour reprendre ses objets.
 thread_local!(static HERE: RefCell<ManuallyDrop<Here>> = RefCell::default());
-/// La fenêtre invisible de chaque fil.
-static THREADS: Mutex<Vec<isize>> = Mutex::new(vec![]);
+/// La fenêtre invisible de chaque fil, et combien de parties il connaît.
+static THREADS: Mutex<Vec<(isize, usize)>> = Mutex::new(vec![]);
+fn threads() -> Vec<(isize, usize)> {
+    THREADS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 fn window() -> HWND {
     let h = HERE.with(|h| h.try_borrow().map(|h| h.window).unwrap_or_default());
@@ -341,140 +345,165 @@ fn window() -> HWND {
     };
     HERE.with(|h| h.try_borrow_mut().map(|mut h| h.window = w).ok());
     if !w.0.is_null() {
-        THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(w.0 as isize);
+        THREADS.lock().unwrap_or_else(|e| e.into_inner()).push((w.0 as isize, 0));
     }
     w
 }
+/// Combien de parties sont connues, tous fils confondus.
+pub fn known() -> usize {
+    threads().iter().map(|t| t.1).sum()
+}
+fn count() {
+    let (w, n) = HERE.with(|h| h.try_borrow().map(|h| (h.window.0 as isize, h.tops.len())).unwrap_or_default());
+    if let Some(t) = THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|t| t.0 == w) {
+        t.1 = n;
+    }
+}
 unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        AGAIN => safely(|| {
-            let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.asked = false, std::mem::take(&mut h.fresh)).1).unwrap_or_default());
-            if is_on() {
-                for (e, kind) in &all {
-                    recolor(e, *kind);
-                }
-                let late: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().filter(|p| p.kind == Kind::Field).cloned().collect()).unwrap_or_default());
-                for p in late {
-                    if p.pane.try_borrow().is_ok_and(|p| p.is_none()) {
-                        let _ = p.dress();
-                    }
-                }
+        AGAIN => {
+            // Tout de suite, puis de moins en moins souvent.
+            HERE.with(|h| h.try_borrow_mut().map(|mut h| h.left = 4).ok());
+            safely(look);
+            SetTimer(Some(h), 1, 150, None);
+        }
+        WM_TIMER => {
+            let left = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.left = h.left.saturating_sub(1), h.left).1).unwrap_or(0));
+            if left == 0 {
+                let _ = KillTimer(Some(h), 1);
+            } else {
+                SetTimer(Some(h), 1, 400 * (4 - left), None);
             }
-        }),
+            safely(look);
+        }
         GIVE => safely(give_back),
         #[cfg(feature = "essai")]
         DUMP => safely(dump),
         WM_NCDESTROY => {
-            THREADS.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| *t != h.0 as isize);
+            THREADS.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| t.0 != h.0 as isize);
             return DefWindowProcW(h, msg, wp, lp);
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
     LRESULT(1)
 }
+fn is_here(e: &DependencyObject) -> bool {
+    e.cast::<FrameworkElement>().and_then(|f| f.IsLoaded()).unwrap_or(false)
+}
+/// Regarde tous les morceaux de ce fil, et habille ceux qui ne le sont pas encore.
+fn look() {
+    // Ceux d'une partie fermée, comme l'accueil quand on l'a quitté, ne sont plus retenus. Lâchés hors de l'emprunt : cela peut rappeler
+    // cette bibliothèque.
+    let (tops, _old) = HERE.with(|h| {
+        let Ok(mut h) = h.try_borrow_mut() else { return Default::default() };
+        let h = &mut **h;
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut h.tops).into_iter().partition(is_here);
+        let (keep, drop): (HashMap<_, _>, HashMap<_, _>) = std::mem::take(&mut h.pieces).into_iter().partition(|(_, p)| is_here(&p.what));
+        (h.tops, h.pieces) = (stay.clone(), keep);
+        (stay, (gone, drop))
+    });
+    count();
+    if is_on() {
+        tops.iter().for_each(|t| walk(t, 0));
+    }
+}
+fn walk(e: &DependencyObject, deep: u32) {
+    meet(e);
+    if deep < 90 {
+        for i in 0..VisualTreeHelper::GetChildrenCount(e).unwrap_or(0) {
+            if let Ok(c) = VisualTreeHelper::GetChild(e, i) {
+                walk(&c, deep + 1);
+            }
+        }
+    }
+}
+fn meet(e: &DependencyObject) {
+    let kind = e.cast::<FrameworkElement>().and_then(|f| f.Name()).ok().and_then(|n| kind(&n));
+    recolor(e, kind);
+    let Some(kind) = kind.filter(|k| matches!(k, Kind::Plate | Kind::Field | Kind::Button)) else { return };
+    let key = e.as_raw() as usize;
+    if HERE.with(|h| h.try_borrow().map_or(true, |h| h.pieces.contains_key(&key))) {
+        return;
+    }
+    // Les morceaux de l'adresse portent le même nom qu'elle.
+    if kind == Kind::Plate && !VisualTreeHelper::GetParent(e).is_ok_and(|p| class(&p).ends_with(".AddressBarControl")) {
+        return;
+    }
+    let p = Rc::new(Piece { kind, what: e.clone(), was: RefCell::default(), pane: RefCell::default() });
+    let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(key, p.clone())));
+    let r = p.dress();
+    #[cfg(feature = "essai")]
+    if let Err(e) = &r {
+        crate::say(&format!("un morceau résiste : {} {e}", class(&p.what)));
+    }
+    if r.is_err() {
+        // À moitié fait, ce serait pire que rien.
+        p.undress();
+    }
+}
 /// La dernière fenêtre de ce fil se ferme : plus rien n'y est retenu.
 pub fn let_go() {
     give_back();
-    let w = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.asked = false, std::mem::take(&mut h.window)).1).unwrap_or_default());
+    let w = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.window)).unwrap_or_default());
     if !w.0.is_null() {
         let _ = unsafe { DestroyWindow(w) };
     }
-    CLOSED.set(true);
-}
-thread_local! {
-    /// Les dernières annonces de ce fil ne parlent que de morceaux qui s'en vont.
-    static CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Chaque morceau de ce fil redevient comme Windows l'avait fait.
 fn give_back() {
-    let (pieces, inks, _fresh) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.inks), std::mem::take(&mut h.fresh))).unwrap_or_default());
+    let (pieces, inks, _tops) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.inks), std::mem::take(&mut h.tops))).unwrap_or_default());
     pieces.values().for_each(|p| p.undress());
     inks.iter().for_each(Ink::give_back);
+    count();
 }
-/// Éteint : tout est rendu, et Windows cesse d'annoncer ce qu'il dessine.
-pub fn tell_all() {
-    if !is_on() {
-        leave();
+fn each_thread(msg: u32) {
+    for (t, _) in threads() {
+        let _ = unsafe { PostMessageW(Some(HWND(t as *mut _)), msg, WPARAM(0), LPARAM(0)) };
     }
 }
-pub fn leave() {
-    if LINKED.swap(false, SeqCst) {
-        std::thread::spawn(|| {
-            // Rien de neuf ne commence avant que tout soit fini.
-            let _one = UNLINKING.lock().unwrap_or_else(|e| e.into_inner());
-            // Chaque fil rend d'abord ses morceaux : en les remettant en place, Windows les annonce encore.
-            let all: Vec<isize> = THREADS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            for t in all {
-                let _ = unsafe { SendMessageTimeoutW(HWND(t as *mut _), GIVE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None) };
-            }
-            for l in std::mem::take(&mut *LINKS.lock().unwrap_or_else(|e| e.into_inner())) {
-                let _ = unsafe { l.0 .0.UnadviseVisualTreeChange(&l.0 .1) };
-                // Une dernière annonce est peut-être encore en route : celui qui l'attend reste là. Il ne pèse rien.
-                std::mem::forget(l);
-            }
-        });
-    }
+/// Éteint : tout est rendu.
+pub fn give_all() {
+    each_thread(GIVE);
+}
+/// Une fenêtre a changé de dossier ou d'onglet : de nouveaux morceaux y sont peut-être.
+pub fn look_again() {
+    each_thread(AGAIN);
 }
 
+// ---------------- Ce que Windows annonce ----------------
+
+/// Il ne sert qu'à trouver les morceaux qui contiennent les autres, le temps d'un regard.
 #[implement(IVisualTreeServiceCallback2)]
 struct Watcher {
     tools: IXamlDiagnostics,
 }
 impl Watcher_Impl {
-    fn seen(&self, e: &VisualElement, gone: bool) {
-        if CLOSED.get() {
-            // Windows réutilise parfois le même fil pour une fenêtre suivante.
-            if gone || !crate::fenetres::is_mine() {
-                return;
-            }
-            CLOSED.set(false);
-        }
-        window();
-        if gone {
-            // Lâché hors de l'emprunt : cela peut rappeler cette bibliothèque.
-            let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.remove(&e.Handle)));
+    fn seen(&self, e: &VisualElement) {
+        // Chaque partie de la fenêtre tient dans un morceau qui sait défiler : lui suffit. Les noms sont comparés sans être copiés.
+        const TOP: &str = "Microsoft.UI.Xaml.Controls.ScrollViewer";
+        if e.Type.len() != TOP.len() || !e.Type.iter().zip(TOP.bytes()).all(|(a, b)| *a == b as u16) {
             return;
         }
-        if !is_on() {
+        let Ok(mut at) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DependencyObject>()) else { return };
+        while let Ok(up) = VisualTreeHelper::GetParent(&at) {
+            at = up;
+        }
+        if class(&at) != TOP || !crate::fenetres::is_mine() {
             return;
         }
-        let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DependencyObject>()) else { return };
-        let kind = kind(&e.Name);
-        if recolor(&what, kind).is_none() {
-            let ask = HERE.with(|h| {
-                let Ok(mut h) = h.try_borrow_mut() else { return None };
-                h.fresh.push((what.clone(), kind));
-                (!std::mem::replace(&mut h.asked, true)).then_some(h.window)
-            });
-            if let Some(w) = ask {
-                let _ = unsafe { PostMessageW(Some(w), AGAIN, WPARAM(0), LPARAM(0)) };
-            }
-        }
-        let Some(kind) = kind.filter(|k| matches!(k, Kind::Plate | Kind::Field | Kind::Button)) else { return };
-        // Windows annonce parfois deux fois le même morceau, ou le déplace.
-        if HERE.with(|h| h.try_borrow().map_or(true, |h| h.pieces.contains_key(&e.Handle))) {
-            return;
-        }
-        // Les morceaux de l'adresse portent le même nom qu'elle.
-        if kind == Kind::Plate && !VisualTreeHelper::GetParent(&what).is_ok_and(|p| class(&p).ends_with(".AddressBarControl")) {
-            return;
-        }
-        let p = Rc::new(Piece { kind, what, was: RefCell::default(), pane: RefCell::default() });
-        let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
-        let r = p.dress();
-        #[cfg(feature = "essai")]
-        if let Err(e) = &r {
-            crate::say(&format!("un morceau résiste : {} {e}", class(&p.what)));
-        }
-        if r.is_err() {
-            // À moitié fait, ce serait pire que rien.
-            p.undress();
+        let w = window();
+        let new = HERE.with(|h| h.try_borrow_mut().is_ok_and(|mut h| !h.tops.contains(&at) && (h.tops.push(at), true).1));
+        if new {
+            count();
+            let _ = unsafe { PostMessageW(Some(w), AGAIN, WPARAM(0), LPARAM(0)) };
         }
     }
 }
 impl IVisualTreeServiceCallback_Impl for Watcher_Impl {
     fn OnVisualTreeChange(&self, _: &ParentChildRelation, e: &VisualElement, how: VisualMutationType) -> Result<()> {
-        safely(|| self.seen(e, how == Remove));
+        if how != Remove && is_on() {
+            safely(|| self.seen(e));
+        }
         free_texts(e);
         Ok(())
     }
@@ -515,17 +544,31 @@ fn free_texts(e: &VisualElement) {
 
 struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
-static LINKS: Mutex<Vec<Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>>> = Mutex::new(vec![]);
-static LINKED: AtomicBool = AtomicBool::new(false);
-static UNLINKING: Mutex<()> = Mutex::new(());
+/// Un regard est en cours.
+static LOOKING: AtomicBool = AtomicBool::new(false);
 
-/// Demande à Windows d'annoncer ce qu'il dessine, si ce n'est pas déjà fait. `false` : trop tôt, rien n'est encore dessiné ainsi.
-pub fn listen() -> bool {
-    if LINKED.load(SeqCst) {
-        return true;
+/// Demande à Windows ce qu'il dessine, le temps d'un regard. `done` : prévenu quand c'est fini.
+///
+/// Jamais plus : tant que quelqu'un l'écoute, Windows garde en mémoire tout ce que contenait chaque fenêtre fermée, une vingtaine de
+/// mégaoctets, et ne les rend pas.
+pub fn glance(done: HWND, msg: u32) {
+    if LOOKING.swap(true, SeqCst) {
+        return;
     }
-    // Tout juste éteint : il rend encore ce qu'il avait changé.
-    let Ok(_one) = UNLINKING.try_lock() else { return false };
+    DONE.store(done.0 as isize, SeqCst);
+    SAY.store(msg, SeqCst);
+    if !attach() {
+        finish();
+    }
+}
+static DONE: AtomicIsize = AtomicIsize::new(0);
+static SAY: AtomicU32 = AtomicU32::new(0);
+fn finish() {
+    LOOKING.store(false, SeqCst);
+    let _ = unsafe { PostMessageW(Some(HWND(DONE.load(SeqCst) as *mut _)), SAY.load(SeqCst), WPARAM(0), LPARAM(0)) };
+}
+/// `false` : trop tôt, rien n'est encore dessiné ainsi.
+fn attach() -> bool {
     type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
     const NOBODY: HRESULT = HRESULT(0x80070490u32 as i32);
     let mut path = [0u16; 520];
@@ -545,7 +588,6 @@ pub fn listen() -> bool {
                     #[cfg(feature = "essai")]
                     crate::say(&format!("branché sur {name} : {:#010x}", r.0));
                     if r.is_ok() {
-                        LINKED.store(true, SeqCst);
                         return true;
                     }
                     break;
@@ -565,12 +607,16 @@ impl IObjectWithSite_Impl for Entry_Impl {
         let all = Shared((site.cast::<IVisualTreeService3>()?, site.cast::<IXamlDiagnostics>()?));
         std::thread::spawn(move || {
             let all = all;
-            let (service, tools) = all.0;
-            let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
-            if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
-                let _ = unsafe { service.AdviseVisualTreeChange(&w) };
-                LINKS.lock().unwrap_or_else(|e| e.into_inner()).push(Shared((service, w)));
+            {
+                let (service, tools) = all.0;
+                let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
+                if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
+                    // Windows annonce tout ce qui est déjà là avant de rendre la main.
+                    let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                    let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
+                }
             }
+            finish();
         });
         Ok(())
     }
@@ -609,9 +655,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 #[cfg(feature = "essai")]
 pub fn dump_all() {
-    for t in THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let _ = unsafe { PostMessageW(Some(HWND(*t as *mut _)), DUMP, WPARAM(0), LPARAM(0)) };
-    }
+    each_thread(DUMP);
 }
 #[cfg(feature = "essai")]
 fn dump() {

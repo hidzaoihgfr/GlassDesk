@@ -139,6 +139,7 @@ fn tend(h: HWND) {
         set_attribute(h, DWMWA_SYSTEMBACKDROP_TYPE, 3);
         set_attribute(h, DWMWA_BORDER_COLOR, RIM as i32);
         let _ = unsafe { DefSubclassProc(h, WM_NCACTIVATE, WPARAM(1), LPARAM(0)) };
+        crate::seek();
     } else {
         with(|a| a.entry(h.0 as isize).or_default().glass = false);
         set_attribute(h, DWMWA_SYSTEMBACKDROP_TYPE, f.kind.unwrap_or(4));
@@ -276,8 +277,27 @@ fn all() -> Vec<HWND> {
     let _ = unsafe { EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize)) };
     v
 }
-pub fn any() -> bool {
-    !all().is_empty()
+/// Une partie d'une fenêtre de dossier dessinée avec WinUI : le haut, l'accueil, le volet « Détails ».
+pub fn is_part(h: HWND) -> bool {
+    is_class(h, PART) && folder(h).is_some()
+}
+const PART: &str = "Microsoft.UI.Content.DesktopChildSiteBridge";
+/// Combien il y en a, dans les fenêtres que nous tenons.
+pub fn parts() -> usize {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        // Celles d'un onglet caché aussi : leurs morceaux sont connus, eux aussi.
+        if is_class(h, PART) {
+            *(to.0 as *mut usize) += 1;
+        }
+        true.into()
+    }
+    let mut n = 0usize;
+    for h in all() {
+        if with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.held && !f.closing)) {
+            let _ = unsafe { EnumChildWindows(Some(h), Some(one), LPARAM(&mut n as *mut _ as isize)) };
+        }
+    }
+    n
 }
 /// Ce fil tient-il une fenêtre de dossier, qui n'est pas en train de se fermer ?
 pub fn is_mine() -> bool {

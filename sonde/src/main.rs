@@ -496,6 +496,14 @@ fn memory(bar: HWND) {
         format!("{} Mo ({opened}/{n})", weight(p).0)
     };
     println!("au départ : {} Mo", weight(p).0);
+    // Le menu Démarrer s'ouvre parfois tout seul, et avale les touches.
+    for _ in 0..3 {
+        if describe(front()).contains("StartMenu") || describe(front()).contains("SearchHost") {
+            key("esc");
+            pause(600);
+        }
+    }
+    point(500, 300, true);
     println!("devant : {}", describe(front()));
     println!("sans verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
     inject(bar);

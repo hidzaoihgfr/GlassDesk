@@ -1,0 +1,6 @@
+[workspace]
+members = ["intrus", "sonde"]
+resolver = "2"
+[profile.release]
+opt-level = 1
+debug = false

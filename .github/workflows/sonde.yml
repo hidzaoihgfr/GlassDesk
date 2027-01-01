@@ -1,0 +1,68 @@
+name: Sonde de l'explorateur
+
+# De quoi l'explorateur de fichiers est-il fait, et qu'est-ce qui le rend transparent ? Sur deux vrais Windows.
+on:
+  push:
+    branches: ["sonde-explorateur"]
+permissions:
+  contents: read
+concurrency:
+  group: sonde-explorateur
+  cancel-in-progress: true
+jobs:
+  sonde:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compiler
+        run: cargo build --release
+      - name: Un bureau ordinaire
+        shell: pwsh
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE" /v DisablePrivacyExperience /t REG_DWORD /d 1 /f | Out-Null
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SystemPropertiesPerformance.exe" /v Debugger /t REG_SZ /d systray.exe /f | Out-Null
+          $t = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          New-Item $t -Force -ErrorAction SilentlyContinue | Out-Null
+          "SystemUsesLightTheme", "AppsUseLightTheme" | ForEach-Object { Set-ItemProperty $t $_ 0 -Type DWord }
+          Set-ItemProperty $t EnableTransparency 1 -Type DWord
+          Get-Process | Where-Object { $_.Name -match "oobe|CloudExp|WWAHost|FirstLogon" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+          Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 12
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+          "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
+      - name: Sonder
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          target\release\sonde.exe
+          "code $LASTEXITCODE"
+      - name: Ce que la bibliothèque a vu
+        if: "!cancelled()"
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Get-Content C:\Users\Public\sonde.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "vu | $_" }
+          Get-WinEvent -FilterHashtable @{ LogName = "Application"; Id = 1000, 1001 } -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { "incident | " + ($_.Message -replace "\s+", " ") }
+      - name: Photos
+        if: "!cancelled()"
+        shell: pwsh
+        run: |
+          Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
+            $n = $_.BaseName; "photo $n"
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)) -split '(.{3000})' | Where-Object { $_ } | ForEach-Object { "PHOTO$n|$_" }
+          }

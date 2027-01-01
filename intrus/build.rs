@@ -1,0 +1,80 @@
+const USED: &str = "
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeServiceCallback
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeServiceCallback2
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService2
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService3
+Windows.Win32.UI.Xaml.Diagnostics.IXamlDiagnostics
+Windows.Win32.UI.Xaml.Diagnostics.VisualElement
+Windows.Win32.UI.Xaml.Diagnostics.ParentChildRelation
+Windows.Win32.UI.Xaml.Diagnostics.VisualMutationType
+Windows.Win32.UI.Xaml.Diagnostics.VisualElementState
+Windows.Win32.UI.Xaml.Diagnostics.SourceInfo
+Windows.Win32.UI.Xaml.Diagnostics.Remove
+Windows.Win32.System.Com.IClassFactory
+Windows.Win32.System.Ole.IObjectWithSite
+Windows.Win32.Foundation.CLASS_E_CLASSNOTAVAILABLE
+Windows.Win32.Foundation.HWND
+Windows.Win32.Foundation.RECT
+Windows.Win32.System.LibraryLoader.GetModuleHandleExW
+Windows.Win32.System.LibraryLoader.GetModuleHandleW
+Windows.Win32.System.LibraryLoader.GetModuleFileNameW
+Windows.Win32.System.LibraryLoader.GetProcAddress
+Windows.Win32.System.LibraryLoader.GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+Windows.Win32.System.LibraryLoader.GET_MODULE_HANDLE_EX_FLAG_PIN
+Windows.Win32.System.LibraryLoader.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT
+Windows.Win32.System.ProcessStatus.K32EnumProcessModules
+Windows.Win32.System.Threading.GetCurrentProcess
+Windows.Win32.System.Threading.GetCurrentProcessId
+Windows.Win32.System.Threading.GetCurrentThreadId
+Windows.Win32.System.Memory.VirtualProtect
+Windows.Win32.System.Memory.PAGE_READWRITE
+Windows.Win32.System.Diagnostics.Debug.RtlCaptureStackBackTrace
+Windows.Win32.UI.WindowsAndMessaging.CallNextHookEx
+Windows.Win32.UI.WindowsAndMessaging.CreateWindowExW
+Windows.Win32.UI.WindowsAndMessaging.DefWindowProcW
+Windows.Win32.UI.WindowsAndMessaging.RegisterClassW
+Windows.Win32.UI.WindowsAndMessaging.HWND_MESSAGE
+Windows.Win32.UI.WindowsAndMessaging.WM_APP
+Windows.Win32.UI.WindowsAndMessaging.WM_TIMER
+Windows.Win32.UI.WindowsAndMessaging.SetTimer
+Windows.Win32.UI.WindowsAndMessaging.KillTimer
+Windows.Win32.UI.WindowsAndMessaging.GetClassNameW
+Windows.Win32.UI.WindowsAndMessaging.GetAncestor
+Windows.Win32.UI.WindowsAndMessaging.GA_ROOT
+Windows.Win32.Graphics.Gdi.FillRect
+Windows.Win32.Graphics.Gdi.PatBlt
+Windows.Win32.Graphics.Gdi.BitBlt
+Windows.Win32.Graphics.Gdi.BLACKNESS
+Windows.Win32.Graphics.Gdi.ExtTextOutW
+Windows.Win32.Graphics.Gdi.GdiAlphaBlend
+Windows.Win32.Graphics.Gdi.GdiGradientFill
+Windows.Win32.Graphics.Gdi.BeginPaint
+Windows.Win32.Graphics.Gdi.EndPaint
+Windows.Win32.Graphics.Gdi.GetSysColor
+Windows.Win32.Graphics.Gdi.GetSysColorBrush
+Windows.Win32.Graphics.Gdi.CreateSolidBrush
+Windows.Win32.Graphics.Gdi.SetBkColor
+Windows.Win32.Graphics.Gdi.GetBkColor
+Windows.Win32.Graphics.Gdi.GetObjectW
+Windows.Win32.Graphics.Gdi.LOGBRUSH
+Windows.Win32.Graphics.Gdi.WindowFromDC
+Windows.Win32.UI.Controls.DrawThemeBackground
+Windows.Win32.UI.Controls.DrawThemeBackgroundEx
+Windows.Win32.UI.Controls.DrawThemeTextEx
+Windows.Win32.UI.Controls.DrawThemeText
+Windows.Win32.UI.Controls.GetThemeColor
+Windows.Win32.UI.Controls.DrawThemeParentBackground
+Windows.Win32.UI.Controls.BeginBufferedPaint
+Windows.Win32.UI.Controls.BeginBufferedAnimation
+";
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("liens.rs");
+    let mut a: Vec<String> = ["--flat", "--implement", "--no-allow", "--out"].map(String::from).to_vec();
+    a.push(out.display().to_string());
+    a.push("--filter".into());
+    a.extend(USED.split_whitespace().map(String::from));
+    let w = windows_bindgen::bindgen(a);
+    println!("cargo:warning={}", format!("{w}").lines().take(4).collect::<Vec<_>>().join(" / "));
+}

@@ -62,6 +62,9 @@ Windows.Win32.Graphics.Gdi.ANTIALIASED_QUALITY
 Windows.Win32.Graphics.Gdi.ClientToScreen
 Windows.Win32.Graphics.Gdi.CreateFontW
 Windows.Win32.Graphics.Gdi.GetDCEx
+Windows.Win32.Graphics.Gdi.GetMonitorInfoW
+Windows.Win32.Graphics.Gdi.MonitorFromWindow
+Windows.Win32.Graphics.Gdi.MONITOR_DEFAULTTONEAREST
 Windows.Win32.Graphics.Gdi.GetWindowDC
 Windows.Win32.Graphics.Gdi.DCX_CACHE
 Windows.Win32.Graphics.Dwm.DwmDefWindowProc

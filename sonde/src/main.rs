@@ -458,64 +458,61 @@ fn zoom(step: i32) -> bool {
     }
 }
 
-/// Ce que pèse l'explorateur de la barre, en mégaoctets, et le temps de processeur qu'il a déjà pris.
+/// Windows + E, encore et encore, pour chaque façon d'écouter : que reste-t-il après chaque fenêtre ?
+fn memory(_: HWND) {
+    let bar = || unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    for (v, name) in [(5, "sans écouter"), (0, "comme aujourd'hui"), (1, "écouter sans regarder"), (2, "seulement entrer"), (3, "écouter puis lâcher"), (4, "ne regarder que les morceaux connus")] {
+        let _ = std::fs::write("C:\\Users\\Public\\variante.txt", v.to_string());
+        let old = pid(bar());
+        let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "explorer.exe"]).stdout(std::process::Stdio::null()).status();
+        pause(2500);
+        if until(6000, || pid(bar()) != 0 && pid(bar()) != old).is_none() {
+            let _ = std::process::Command::new("explorer.exe").spawn();
+            until(20000, || pid(bar()) != 0);
+        }
+        pause(6000);
+        for _ in 0..3 {
+            if describe(front()).contains("StartMenu") || describe(front()).contains("SearchHost") {
+                key("esc");
+                pause(500);
+            }
+        }
+        point(500, 300, true);
+        let p = pid(bar());
+        let turn = |n: usize| {
+            let mut opened = 0;
+            for _ in 0..n {
+                let old = folders();
+                type_all(&["win+e".to_string()]);
+                let mut new = HWND::default();
+                until(5000, || {
+                    new = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
+                    !new.is_invalid()
+                });
+                if new.is_invalid() {
+                    continue;
+                }
+                opened += 1;
+                pause(800);
+                unsafe {
+                    let _ = PostMessageW(Some(new), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                until(3000, || !unsafe { IsWindow(Some(new)) }.as_bool());
+                pause(200);
+            }
+            pause(1200);
+            (weight(p).0, opened)
+        };
+        let a = turn(3);
+        inject(bar());
+        order(bar(), 1, 1);
+        let (b, c) = (turn(3), turn(6));
+        println!("variante {v}, {name} : {} Mo sans verre, {} puis {} en verre, soit {:.1} par dossier ({}/3 {}/6)", a.0, b.0, c.0, (c.0 - b.0) as f64 / 6.0, b.1, c.1);
+    }
+}
 fn weight(pid: u32) -> (i64, f64) {
     let o = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Id {pid}; '{{0}} {{1}}' -f [int]($p.PrivateMemorySize64 / 1MB), $p.TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)")]).output();
     let t = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut n = t.split(' ');
     (n.next().and_then(|v| v.parse().ok()).unwrap_or(0), n.next().and_then(|v| v.parse().ok()).unwrap_or(0.0))
-}
-/// Windows + E, encore et encore, sans verre puis avec : que reste-t-il après chaque fenêtre ?
-fn memory(bar: HWND) {
-    let p = pid(bar);
-    let keys = || {
-        type_all(&["win+e".to_string()]);
-    };
-    let turn = |n: usize| {
-        let mut opened = 0;
-        for _ in 0..n {
-            let old = folders();
-            keys();
-            let mut new = HWND::default();
-            until(5000, || {
-                new = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
-                !new.is_invalid()
-            });
-            if new.is_invalid() {
-                continue;
-            }
-            opened += 1;
-            pause(1100);
-            unsafe {
-                let _ = PostMessageW(Some(new), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            until(4000, || !unsafe { IsWindow(Some(new)) }.as_bool());
-            pause(250);
-        }
-        pause(1500);
-        format!("{} Mo ({opened}/{n})", weight(p).0)
-    };
-    println!("au départ : {} Mo", weight(p).0);
-    // Le menu Démarrer s'ouvre parfois tout seul, et avale les touches.
-    for _ in 0..3 {
-        if describe(front()).contains("StartMenu") || describe(front()).contains("SearchHost") {
-            key("esc");
-            pause(600);
-        }
-    }
-    point(500, 300, true);
-    println!("devant : {}", describe(front()));
-    println!("sans verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
-    inject(bar);
-    order(bar, 1, 1);
-    println!("en verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
-    order(bar, 1, 0);
-    println!("éteint, 4 puis 8 : {} {}", turn(4), turn(8));
-    order(bar, 1, 1);
-    keys();
-    pause(9000);
-    let (a, t) = (weight(p).1, std::time::Instant::now());
-    pause(8000);
-    println!("au repos, un dossier en verre ouvert : {:.2} % d'un cœur", (weight(p).1 - a) / t.elapsed().as_secs_f64() * 100.0);
-    println!("explorateur toujours là : {}", pid(unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default()) == p);
 }

@@ -420,8 +420,19 @@ pub fn leave() {
 struct Watcher {
     tools: IXamlDiagnostics,
 }
+/// Essai : quelle façon d'écouter laisse de la mémoire derrière elle ?
+fn variant() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::fs::read_to_string("C:\\Users\\Public\\variante.txt").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
+}
 impl Watcher_Impl {
     fn seen(&self, e: &VisualElement, gone: bool) {
+        if variant() == 1 {
+            return;
+        }
+        if variant() == 4 && kind(&e.Name).is_none() {
+            return;
+        }
         if CLOSED.get() {
             // Windows réutilise parfois le même fil pour une fenêtre suivante.
             if gone || !crate::fenetres::is_mine() {
@@ -521,7 +532,7 @@ static UNLINKING: Mutex<()> = Mutex::new(());
 
 /// Demande à Windows d'annoncer ce qu'il dessine, si ce n'est pas déjà fait. `false` : trop tôt, rien n'est encore dessiné ainsi.
 pub fn listen() -> bool {
-    if LINKED.load(SeqCst) {
+    if variant() == 5 || LINKED.load(SeqCst) {
         return true;
     }
     // Tout juste éteint : il rend encore ce qu'il avait changé.
@@ -566,9 +577,19 @@ impl IObjectWithSite_Impl for Entry_Impl {
         std::thread::spawn(move || {
             let all = all;
             let (service, tools) = all.0;
+            if variant() == 2 {
+                std::mem::forget((service, tools));
+                return;
+            }
             let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                if variant() == 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let r = unsafe { service.UnadviseVisualTreeChange(&w) };
+                    crate::say(&format!("lâché : {r:?}"));
+                    return;
+                }
                 LINKS.lock().unwrap_or_else(|e| e.into_inner()).push(Shared((service, w)));
             }
         });

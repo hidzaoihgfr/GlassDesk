@@ -28,6 +28,17 @@ impl Border {
             windows_core::imp::FactoryCache::new();
         SHARED.call(callback)
     }
+    pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).BorderBrush)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn Background(&self) -> windows_core::Result<Brush> {
         let this = self;
         unsafe {
@@ -59,26 +70,6 @@ impl Border {
             )
             .ok()
         }
-    }
-    pub fn BorderBrushProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IBorderStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BorderBrushProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BackgroundProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IBorderStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BackgroundProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
     }
     pub fn CornerRadiusProperty() -> windows_core::Result<DependencyProperty> {
         Self::IBorderStatics(|this| unsafe {
@@ -790,6 +781,20 @@ impl CompositionColorGradientStopCollection {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).First)(
                 windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn GetAt(&self, index: u32) -> windows_core::Result<CompositionColorGradientStop> {
+        let this = &windows_core::Interface::cast::<
+            windows_collections::IVector<CompositionColorGradientStop>,
+        >(self)?;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAt)(
+                windows_core::Interface::as_raw(this),
+                index,
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))
@@ -1668,6 +1673,18 @@ impl CompositionShapeCollection {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    pub fn GetAt(&self, index: u32) -> windows_core::Result<CompositionShape> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAt)(
+                windows_core::Interface::as_raw(this),
+                index,
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn Size(&self) -> windows_core::Result<u32> {
         let this = self;
         unsafe {
@@ -2221,6 +2238,17 @@ impl ContentPresenter {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).BorderBrush)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn CornerRadius(&self) -> windows_core::Result<CornerRadius> {
         let this = self;
         unsafe {
@@ -2265,30 +2293,10 @@ impl ContentPresenter {
             .and_then(|| windows_core::Type::from_abi(result__))
         })
     }
-    pub fn BorderBrushProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IContentPresenterStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BorderBrushProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
     pub fn CornerRadiusProperty() -> windows_core::Result<DependencyProperty> {
         Self::IContentPresenterStatics(|this| unsafe {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).CornerRadiusProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BackgroundProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IContentPresenterStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BackgroundProperty)(
                 windows_core::Interface::as_raw(this),
                 &mut result__,
             )
@@ -2592,6 +2600,17 @@ impl Control {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).BorderBrush)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn CornerRadius(&self) -> windows_core::Result<CornerRadius> {
         let this = self;
         unsafe {
@@ -2620,26 +2639,6 @@ impl Control {
                 windows_core::Interface::as_raw(this),
                 core::ptr::null_mut(),
                 &mut core::ptr::null_mut(),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BackgroundProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IControlStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BackgroundProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BorderBrushProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IControlStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BorderBrushProperty)(
-                windows_core::Interface::as_raw(this),
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))
@@ -4075,6 +4074,18 @@ impl GradientStopCollection {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    pub fn GetAt(&self, index: u32) -> windows_core::Result<GradientStop> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAt)(
+                windows_core::Interface::as_raw(this),
+                index,
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn Size(&self) -> windows_core::Result<u32> {
         let this = self;
         unsafe {
@@ -4300,6 +4311,17 @@ impl Grid {
             .map(|| core::mem::transmute(result__))
         }
     }
+    pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).BorderBrush)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn CornerRadius(&self) -> windows_core::Result<CornerRadius> {
         let this = self;
         unsafe {
@@ -4328,16 +4350,6 @@ impl Grid {
                 windows_core::Interface::as_raw(this),
                 core::ptr::null_mut(),
                 &mut core::ptr::null_mut(),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BorderBrushProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IGridStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BorderBrushProperty)(
-                windows_core::Interface::as_raw(this),
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))
@@ -4573,6 +4585,9 @@ impl IAnimationObject_Vtbl {
             PopulatePropertyInfo: 0,
         }
     }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IAnimationObject as windows_core::Interface>::IID
+    }
 }
 #[repr(C)]
 #[doc(hidden)]
@@ -4796,6 +4811,9 @@ impl IClosable_Vtbl {
             Close: Close::<Identity, OFFSET>,
         }
     }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IClosable as windows_core::Interface>::IID
+    }
 }
 #[repr(C)]
 #[doc(hidden)]
@@ -4956,6 +4974,9 @@ impl ICompositionAnimationBase_Vtbl {
                 OFFSET,
             >(),
         }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ICompositionAnimationBase as windows_core::Interface>::IID
     }
 }
 #[repr(C)]
@@ -7405,6 +7426,9 @@ impl IInsertionPanel_Vtbl {
             GetInsertionIndexes: GetInsertionIndexes::<Identity, OFFSET>,
         }
     }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IInsertionPanel as windows_core::Interface>::IID
+    }
 }
 #[repr(C)]
 #[doc(hidden)]
@@ -7857,6 +7881,9 @@ impl IScrollSnapPointsInfo_Vtbl {
             GetIrregularSnapPoints: 0,
             GetRegularSnapPoints: 0,
         }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IScrollSnapPointsInfo as windows_core::Interface>::IID
     }
 }
 #[repr(C)]
@@ -9208,6 +9235,9 @@ impl IVisualElement_Vtbl {
             base__: windows_core::IInspectable_Vtbl::new::<Identity, IVisualElement, OFFSET>(),
         }
     }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IVisualElement as windows_core::Interface>::IID
+    }
 }
 #[repr(C)]
 #[doc(hidden)]
@@ -9262,6 +9292,9 @@ impl IVisualElement2_Vtbl {
             base__: windows_core::IInspectable_Vtbl::new::<Identity, IVisualElement2, OFFSET>(),
             GetVisualInternal: GetVisualInternal::<Identity, OFFSET>,
         }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IVisualElement2 as windows_core::Interface>::IID
     }
 }
 #[repr(C)]
@@ -9824,16 +9857,6 @@ impl Panel {
                 windows_core::Interface::as_raw(this),
                 core::ptr::null_mut(),
                 &mut core::ptr::null_mut(),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BackgroundProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IPanelStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BackgroundProperty)(
-                windows_core::Interface::as_raw(this),
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))
@@ -10536,16 +10559,6 @@ impl Shape {
             .and_then(|| windows_core::Type::from_abi(result__))
         })
     }
-    pub fn FillProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IShapeStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).FillProperty)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
     pub fn Opacity(&self) -> windows_core::Result<f64> {
         let this = &windows_core::Interface::cast::<IUIElement>(self)?;
         unsafe {
@@ -11000,17 +11013,6 @@ impl SolidColorBrush {
             .ok()
         }
     }
-    pub fn CreateInstanceWithColor(color: Color) -> windows_core::Result<SolidColorBrush> {
-        Self::ISolidColorBrushFactory(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).CreateInstanceWithColor)(
-                windows_core::Interface::as_raw(this),
-                color,
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
     pub fn ColorProperty() -> windows_core::Result<DependencyProperty> {
         Self::ISolidColorBrushStatics(|this| unsafe {
             let mut result__ = core::mem::zeroed();
@@ -11213,6 +11215,17 @@ impl StackPanel {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).BorderBrush)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
     pub fn CornerRadius(&self) -> windows_core::Result<CornerRadius> {
         let this = self;
         unsafe {
@@ -11241,16 +11254,6 @@ impl StackPanel {
                 windows_core::Interface::as_raw(this),
                 core::ptr::null_mut(),
                 &mut core::ptr::null_mut(),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    pub fn BorderBrushProperty() -> windows_core::Result<DependencyProperty> {
-        Self::IStackPanelStatics(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).BorderBrushProperty)(
-                windows_core::Interface::as_raw(this),
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))
@@ -11700,6 +11703,18 @@ impl UIElementCollection {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).First)(
                 windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::Type::from_abi(result__))
+        }
+    }
+    pub fn GetAt(&self, index: u32) -> windows_core::Result<UIElement> {
+        let this = self;
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAt)(
+                windows_core::Interface::as_raw(this),
+                index,
                 &mut result__,
             )
             .and_then(|| windows_core::Type::from_abi(result__))

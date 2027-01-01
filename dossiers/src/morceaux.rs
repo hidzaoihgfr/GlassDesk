@@ -2,7 +2,7 @@
 //! celle de la barre des tâches, mais qui sait faire pareil : Windows annonce chaque morceau, et quelques fonds deviennent du verre. Ce
 //! qui est écrit n'est ni lu ni touché.
 use crate::liens::*;
-use crate::verre::{light_up, rim, Glass};
+use crate::verre::{light_up, Glass};
 use crate::winui::*;
 use crate::{is_on, me, safely};
 use std::cell::RefCell;
@@ -56,30 +56,15 @@ fn kind(name: &BSTR) -> Option<Kind> {
 const PLATE: f64 = 10.0;
 const BUTTON: f64 = 8.0;
 /// La clarté de la bande de l'adresse.
-const BAND: f32 = 0.055;
+const BAND: Color = white(14);
+/// Le liseré de l'onglet ouvert, du haut vers le bas.
+const EDGE: [Color; 2] = [white(118), white(46)];
 
 fn round(r: f64) -> CornerRadius {
     CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r }
 }
-/// Nos pinceaux, un de chaque par fil, jamais libérés : Windows retient l'adresse du dernier avec lequel il a dessiné un bord arrondi, sans
-/// le garder en vie. Libéré, il y retournerait quand même, et l'explorateur tomberait.
-#[derive(Clone, Copy, PartialEq)]
-enum Paint {
-    /// Du blanc plus ou moins fort.
-    White(f32),
-    Rim,
-}
-fn paint(what: Paint) -> Result<Brush> {
-    thread_local!(static MADE: RefCell<ManuallyDrop<Vec<(Paint, Brush)>>> = RefCell::default());
-    if let Some(b) = MADE.with(|m| m.try_borrow().ok().and_then(|m| m.iter().find(|m| m.0 == what).map(|m| m.1.clone()))) {
-        return Ok(b);
-    }
-    let new: Brush = match what {
-        Paint::White(a) => SolidColorBrush::CreateInstanceWithColor(Color { A: (a * 255.0) as u8, R: 255, G: 255, B: 255 })?.cast()?,
-        Paint::Rim => rim(1.0)?,
-    };
-    MADE.with(|m| m.try_borrow_mut().map(|mut m| m.push((what, new.clone()))).ok());
-    Ok(new)
+const fn white(a: u8) -> Color {
+    Color { A: a, R: 255, G: 255, B: 255 }
 }
 fn class(e: &DependencyObject) -> String {
     e.cast::<IInspectable>().and_then(|i| i.GetRuntimeClassName()).map(|n| n.to_string()).unwrap_or_default()
@@ -106,10 +91,6 @@ struct Piece {
     pane: RefCell<Option<Pane>>,
 }
 impl Piece {
-    fn set(&self, p: DependencyProperty, v: &Brush) -> Result<()> {
-        self.keep(&p)?;
-        self.what.SetValue(&p, v)
-    }
     /// Retient ce qu'il y avait là, la première fois.
     fn keep(&self, p: &DependencyProperty) -> Result<()> {
         let old = self.what.ReadLocalValue(p)?;
@@ -141,14 +122,11 @@ impl Piece {
                 self.bend(PLATE)?;
                 // Le champ de l'adresse se montre par-dessus sa plaque : il n'en a pas besoin d'une deuxième.
                 if is_in(&self.what, "FileExplorerSearchBox") {
-                    self.set(Border::BorderBrushProperty()?, &paint(Paint::White(0.0))?)?;
                     self.plate()?;
                 }
                 Ok(())
             }
-            Kind::Band => self.set(Panel::BackgroundProperty()?, &paint(Paint::White(BAND))?),
-            Kind::Tab => self.set(Shape::FillProperty()?, &paint(Paint::White(BAND))?),
-            Kind::TabEdge => self.set(Grid::BorderBrushProperty()?, &paint(Paint::Rim)?),
+            _ => Ok(()),
         }
     }
     fn plate(&self) -> Result<()> {
@@ -234,10 +212,13 @@ impl Pane {
 }
 
 /// Une couleur de Windows, changée sur place : tout ce qui s'en sert suit, même plus tard. Ce qu'il y voulait est retenu.
-struct Ink {
-    brush: SolidColorBrush,
-    theirs: Arc<Mutex<Color>>,
-    spy: i64,
+///
+/// Jamais le pinceau lui-même : Windows retient le dernier avec lequel il a dessiné un bord arrondi, sans vérifier qu'il existe encore. Un
+/// pinceau ôté ou libéré, et l'explorateur tombe à l'image suivante.
+enum Ink {
+    Brush { brush: SolidColorBrush, theirs: Arc<Mutex<Color>>, spy: i64 },
+    /// Une étape d'un dégradé.
+    Stop { stop: GradientStop, theirs: Color },
 }
 /// Un fond gris sombre et opaque cacherait le verre : il s'efface. Une couleur vive devient blanche.
 fn better(c: Color) -> Option<Color> {
@@ -245,7 +226,7 @@ fn better(c: Color) -> Option<Color> {
     if c.A == 255 && high - low <= 2 && high <= 0x30 {
         return Some(Color { A: 0, ..c });
     }
-    (c.A == 255 && high - low > 60).then_some(Color { A: 236, R: 255, G: 255, B: 255 })
+    (c.A == 255 && high - low > 60).then_some(white(236))
 }
 impl Ink {
     fn adopt(brush: SolidColorBrush, new: Color) -> Result<Ink> {
@@ -258,21 +239,26 @@ impl Ink {
                     if let Ok(mut t) = last.try_lock() {
                         *t = now;
                     }
-                    b.SetColor(better(now).unwrap_or(now))?;
+                    b.SetColor(new)?;
                 }
             }
             Ok(())
         });
         let spy = brush.cast::<DependencyObject>()?.RegisterPropertyChangedCallback(&SolidColorBrush::ColorProperty()?, &back)?;
         brush.SetColor(new)?;
-        Ok(Ink { brush, theirs, spy })
+        Ok(Ink::Brush { brush, theirs, spy })
     }
     fn give_back(&self) {
-        if let (Ok(d), Ok(p)) = (self.brush.cast::<DependencyObject>(), SolidColorBrush::ColorProperty()) {
-            let _ = d.UnregisterPropertyChangedCallback(&p, self.spy);
-        }
-        if let Ok(t) = self.theirs.try_lock() {
-            let _ = self.brush.SetColor(*t);
+        match self {
+            Ink::Brush { brush, theirs, spy } => {
+                if let (Ok(d), Ok(p)) = (brush.cast::<DependencyObject>(), SolidColorBrush::ColorProperty()) {
+                    let _ = d.UnregisterPropertyChangedCallback(&p, *spy);
+                }
+                if let Ok(t) = theirs.try_lock() {
+                    let _ = brush.SetColor(*t);
+                }
+            }
+            Ink::Stop { stop, theirs } => drop(stop.SetColor(*theirs)),
         }
     }
 }
@@ -288,15 +274,39 @@ fn back_of(e: &DependencyObject) -> Option<Brush> {
         e.cast::<Control>().ok()?.Background().ok()
     }
 }
-/// Son fond cache-t-il le verre ? Alors sa couleur change.
-fn clear(e: &DependencyObject) -> Option<()> {
-    let b = back_of(e)?.cast::<SolidColorBrush>().ok()?;
-    let new = better(b.Color().ok()?)?;
-    if HERE.with(|h| h.try_borrow().is_ok_and(|h| h.inks.iter().any(|i| i.brush == b))) {
-        return None;
+/// Change la couleur de ce pinceau, si ce n'est pas déjà fait.
+fn tint(b: SolidColorBrush, new: Color) -> Option<()> {
+    if HERE.with(|h| h.try_borrow().map_or(true, |h| h.inks.iter().any(|i| matches!(i, Ink::Brush { brush, .. } if *brush == b)))) {
+        return Some(());
     }
     let ink = Ink::adopt(b, new).ok()?;
     HERE.with(|h| h.try_borrow_mut().map(|mut h| h.inks.push(ink)).ok())
+}
+/// Les couleurs de ce morceau : celles de l'onglet et de sa bande, et tout fond qui cacherait le verre. `None` : rien à changer, ou Windows ne
+/// l'a pas encore peint.
+fn recolor(e: &DependencyObject, kind: Option<Kind>) -> Option<()> {
+    match kind {
+        Some(Kind::Band) => tint(back_of(e)?.cast().ok()?, BAND),
+        Some(Kind::Tab) => tint(e.cast::<Shape>().ok()?.Fill().ok()?.cast().ok()?, BAND),
+        Some(Kind::TabEdge) => {
+            let b: GradientBrush = e.cast::<Grid>().ok()?.BorderBrush().ok()?.cast().ok()?;
+            let all = b.GradientStops().ok()?;
+            for i in 0..all.Size().ok()? {
+                let stop = all.GetAt(i).ok()?;
+                if HERE.with(|h| h.try_borrow().map_or(true, |h| h.inks.iter().any(|i| matches!(i, Ink::Stop { stop: s, .. } if *s == stop)))) {
+                    continue;
+                }
+                let theirs = stop.Color().ok()?;
+                stop.SetColor(EDGE[(i > 0) as usize]).ok()?;
+                let _ = HERE.with(|h| h.try_borrow_mut().map(|mut h| h.inks.push(Ink::Stop { stop, theirs })));
+            }
+            Some(())
+        }
+        _ => {
+            let b: SolidColorBrush = back_of(e)?.cast().ok()?;
+            tint(b.clone(), better(b.Color().ok()?)?)
+        }
+    }
 }
 
 // ---------------- Ce que Windows annonce ----------------
@@ -308,7 +318,7 @@ struct Here {
     pieces: HashMap<u64, Rc<Piece>>,
     inks: Vec<Ink>,
     /// Les derniers arrivés, à regarder une seconde fois.
-    fresh: Vec<DependencyObject>,
+    fresh: Vec<(DependencyObject, Option<Kind>)>,
     asked: bool,
 }
 // Jamais libéré à la fin du fil : à ce moment-là, l'affichage de Windows n'est déjà plus là pour reprendre ses objets.
@@ -337,16 +347,13 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         AGAIN => safely(|| {
             let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.asked = false, std::mem::take(&mut h.fresh)).1).unwrap_or_default());
             if is_on() {
-                for e in &all {
-                    clear(e);
+                for (e, kind) in &all {
+                    recolor(e, *kind);
                 }
                 let late: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().filter(|p| p.kind == Kind::Field).cloned().collect()).unwrap_or_default());
                 for p in late {
                     if p.pane.try_borrow().is_ok_and(|p| p.is_none()) {
-                        let r = p.dress();
-                        #[cfg(feature = "essai")]
-                        crate::say(&format!("champ : {r:?}, recherche {}, plaque {}", is_in(&p.what, "FileExplorerSearchBox"), p.pane.borrow().is_some()));
-                        let _ = r;
+                        let _ = p.dress();
                     }
                 }
             }
@@ -409,17 +416,18 @@ impl Watcher_Impl {
             return;
         }
         let Ok(what) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DependencyObject>()) else { return };
-        if clear(&what).is_none() {
+        let kind = kind(&e.Name);
+        if recolor(&what, kind).is_none() {
             let ask = HERE.with(|h| {
                 let Ok(mut h) = h.try_borrow_mut() else { return None };
-                h.fresh.push(what.clone());
+                h.fresh.push((what.clone(), kind));
                 (!std::mem::replace(&mut h.asked, true)).then_some(h.window)
             });
             if let Some(w) = ask {
                 let _ = unsafe { PostMessageW(Some(w), AGAIN, WPARAM(0), LPARAM(0)) };
             }
         }
-        let Some(kind) = kind(&e.Name) else { return };
+        let Some(kind) = kind.filter(|k| matches!(k, Kind::Plate | Kind::Field | Kind::Button)) else { return };
         // Windows annonce parfois deux fois le même morceau, ou le déplace.
         if HERE.with(|h| h.try_borrow().map_or(true, |h| h.pieces.contains_key(&e.Handle))) {
             return;
@@ -596,7 +604,10 @@ fn dump() {
                 tops.push(at);
             }
         }
-        (h.pieces.len(), h.inks.iter().map(|i| i.theirs.lock().map(|c| format!("{:02x}{:02x}{:02x}{:02x}", c.A, c.R, c.G, c.B)).unwrap_or_default()).collect::<Vec<_>>(), tops)
+        (h.pieces.len(), h.inks.iter().map(|i| match i {
+            Ink::Brush { theirs, .. } => *theirs.lock().unwrap(),
+            Ink::Stop { theirs, .. } => *theirs,
+        }).map(|c| format!("{:02x}{:02x}{:02x}{:02x}", c.A, c.R, c.G, c.B)).collect::<Vec<_>>(), tops)
     });
     crate::say(&format!("=== fil {:?} : {pieces} morceaux, couleurs changées {inks:?}, {} racines", std::thread::current().id(), tops.len()));
     let mut t = String::new();

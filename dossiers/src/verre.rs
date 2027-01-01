@@ -4,21 +4,6 @@ use crate::winui::*;
 use windows_core::{Interface, Result, HSTRING};
 use windows_numerics::Vector2;
 
-/// Un liseré qui prend la lumière en haut à gauche, et la rend un peu en bas à droite. `force` : de 0 à 1.
-pub fn rim(force: f32) -> Result<Brush> {
-    let b = LinearGradientBrush::new()?;
-    b.SetStartPoint(Point { X: 0.0, Y: 0.0 })?;
-    b.SetEndPoint(Point { X: 0.35, Y: 1.0 })?;
-    let g: GradientBrush = b.cast()?;
-    for (at, a) in [(0.0, 0.46), (0.5, 0.10), (1.0, 0.24)] {
-        let s = GradientStop::new()?;
-        s.SetOffset(at)?;
-        s.SetColor(color(a * force, 255))?;
-        g.GradientStops()?.Append(&s)?;
-    }
-    b.cast()
-}
-
 /// Le dessin du verre, sous les icônes, par le compositeur de Windows.
 pub struct Glass {
     pub root: ContainerVisual,

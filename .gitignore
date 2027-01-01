@@ -2,4 +2,6 @@
 /barre/barre.dll
 /barre/suivante.dll
 /barre/bavarde.dll
+/barre/recente.dll
+/dossiers/*.dll
 /sortie

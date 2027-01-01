@@ -210,26 +210,29 @@ const LIBRARY: &[u8] = include_bytes!("../../barre/barre.dll");
 #[cfg(not(barre))]
 const LIBRARY: &[u8] = &[];
 
-/// Écrit la bibliothèque sur le disque, sous un nom propre à son contenu : l'explorateur garde l'ancienne ouverte.
 pub fn library() -> Result<std::path::PathBuf> {
+    shelve("barre", LIBRARY)
+}
+/// Écrit une bibliothèque sur le disque, sous un nom propre à son contenu : l'explorateur garde l'ancienne ouverte.
+pub fn shelve(what: &str, library: &[u8]) -> Result<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
-    if LIBRARY.is_empty() {
-        bail!("cette construction n'a pas la partie qui habille la barre");
+    if library.is_empty() {
+        bail!("cette construction n'a pas la partie « {what} »");
     }
     // La barre et les notifications la demandent au même moment : une seule l'écrit, l'autre attend qu'elle soit entière.
     static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = ONE.lock();
     let d = crate::config::store();
-    let name = format!("barre-{}.dll", &hex::encode(Sha256::digest(LIBRARY))[..10]);
+    let name = format!("{what}-{}.dll", &hex::encode(Sha256::digest(library))[..10]);
     let to = d.join(&name);
-    if std::fs::read(&to).map(|b| b != LIBRARY).unwrap_or(true) {
+    if std::fs::read(&to).map(|b| b != library).unwrap_or(true) {
         std::fs::create_dir_all(&d)?;
-        std::fs::write(&to, LIBRARY).with_context(|| format!("impossible d'écrire {}", to.display()))?;
+        std::fs::write(&to, library).with_context(|| format!("impossible d'écrire {}", to.display()))?;
     }
     // Les anciennes partent dès que l'explorateur les a lâchées.
     for f in std::fs::read_dir(&d)?.flatten() {
         let n = f.file_name().to_string_lossy().to_string();
-        if n.starts_with("barre-") && n != name {
+        if n.starts_with(&format!("{what}-")) && n != name {
             let _ = std::fs::remove_file(f.path());
         }
     }

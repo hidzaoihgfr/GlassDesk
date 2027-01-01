@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 0.12.0 | 2027-01-02
+- Les dossiers en verre : toute la fenêtre de l'explorateur de fichiers laisse passer le flou de ce qu'il y a derrière, en restant sombre.
+- Les fichiers choisis ou sous la souris deviennent des plaques de verre aux bords lumineux. L'adresse et la recherche aussi, et la lumière y suit la souris.
+- L'accueil, la galerie, les onglets et le volet « Détails » suivent le même style, et les couleurs vives des boutons passent au blanc.
+- Un interrupteur, avec la barre des tâches, rend ceux de Windows, qui reviennent aussi dès que GlassDesk se ferme.
+- Il faut que Windows soit en mode sombre. En clair, les dossiers restent ceux de Windows.
+
 ## 0.11.0 | 2026-12-30
 - La recherche du menu Démarrer trouve tout : aussi les logiciels que Windows ne connaît pas, posés dans un dossier ou sur un autre disque, les raccourcis, les dossiers et les fichiers.
 - Un logiciel se trouve par son nom, ou par celui de son dossier. Il s'ouvre avec Entrée, et s'épingle avec un clic droit.

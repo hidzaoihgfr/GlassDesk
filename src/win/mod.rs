@@ -10,6 +10,7 @@ pub mod clavier;
 pub mod depot;
 pub mod derriere;
 pub mod dessus;
+pub mod dossiers;
 pub mod economiseur;
 pub mod ecrans;
 pub mod fenetres;

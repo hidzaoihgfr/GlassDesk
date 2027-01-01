@@ -30,6 +30,8 @@ jobs:
           - { nom: x64, partie: repos, os: windows-latest }
           - { nom: x64, partie: alttab, os: windows-latest }
           - { nom: x64, partie: alttab-secours, os: windows-latest }
+          - { nom: x64, partie: dossiers, os: windows-latest }
+          - { nom: x64, partie: dossiers-secours, os: windows-latest }
           - { nom: arm, partie: bureau, os: windows-11-arm }
           - { nom: arm, partie: musique, os: windows-11-arm }
           - { nom: arm, partie: gestes, os: windows-11-arm }
@@ -40,6 +42,8 @@ jobs:
           - { nom: arm, partie: repos, os: windows-11-arm }
           - { nom: arm, partie: alttab, os: windows-11-arm }
           - { nom: arm, partie: alttab-secours, os: windows-11-arm }
+          - { nom: arm, partie: dossiers, os: windows-11-arm }
+          - { nom: arm, partie: dossiers-secours, os: windows-11-arm }
     name: essai (${{ matrix.nom }}-${{ matrix.partie }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
@@ -55,9 +59,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ contains('musique gestes recherche secours jeux bouton repos alttab-secours', matrix.partie) && 'bureau' || matrix.partie }}
+          key: ${{ contains('musique gestes recherche secours jeux bouton repos alttab-secours dossiers dossiers-secours', matrix.partie) && 'bureau' || matrix.partie }}
           cache-on-failure: true
-      - name: La partie qui habille la barre
+      - name: Les parties qui habillent la barre et les dossiers
         shell: pwsh
         run: |
           if ("${{ matrix.partie }}" -eq "bureau") {
@@ -73,6 +77,14 @@ jobs:
           cargo build --locked --release -p barre
           if ($LASTEXITCODE) { exit 1 }
           Copy-Item target\release\barre.dll barre\barre.dll
+          if ("${{ matrix.partie }}" -eq "dossiers-secours") {
+            cargo build --locked --release -p dossiers --features suivante
+            if ($LASTEXITCODE) { exit 1 }
+            Copy-Item target\release\dossiers.dll dossiers\suivante.dll
+          }
+          cargo build --locked --release -p dossiers
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target\release\dossiers.dll dossiers\dossiers.dll
       - name: Compiler
         if: matrix.partie != 'version'
         run: cargo build --locked --release --features essai
@@ -101,7 +113,7 @@ jobs:
         run: cargo test --locked --release --features essai -- --nocapture
       - name: Essais de la partie qui habille la barre
         if: matrix.partie == 'version'
-        run: cargo test --locked --release -p barre
+        run: cargo test --locked --release -p barre -p dossiers
       - name: Un bureau ordinaire
         shell: pwsh
         run: |
@@ -128,6 +140,55 @@ jobs:
           # Un avertissement de cette machine, sans rapport, cacherait le milieu des photos.
           Get-Process | Where-Object { $_.MainWindowTitle -eq "System Properties" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
+      # Sans carte graphique, Windows remplace le flou par une couleur unie. Ce réglage le lui fait dessiner quand même.
+      - name: Le flou sans carte graphique
+        if: startsWith(matrix.partie, 'dossiers')
+        shell: pwsh
+        run: |
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\Dwm" /v ForceEffectMode /t REG_DWORD /d 2 /f | Out-Null
+          Stop-Process -Name dwm -Force; Start-Sleep 6
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 9
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
+          # De quoi comprendre un plantage de l'explorateur.
+          $k = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe"
+          New-Item $k -Force | Out-Null; New-Item -ItemType Directory -Force C:\Plantages | Out-Null
+          Set-ItemProperty $k DumpFolder C:\Plantages; Set-ItemProperty $k DumpType 1 -Type DWord
+      - name: Les dossiers
+        if: startsWith(matrix.partie, 'dossiers')
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $env:GLASSDESK_REGLAGES = "$pwd\essai\reglages16"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\GlassDesk" | Out-Null
+          $mal = 0
+          if ("${{ matrix.partie }}" -eq "dossiers") {
+            target\release\glassdesk.exe --essai-dossiers verre
+            if ($LASTEXITCODE) { $mal++ }
+          } else {
+            target\release\glassdesk.exe --essai-dossiers-suivante "$pwd\dossiers\suivante.dll"
+            if ($LASTEXITCODE) { $mal++ }
+            target\release\glassdesk.exe --essai-dossiers secours
+            if ($LASTEXITCODE) { $mal++ }
+          }
+          Get-Content essai\reglages16\journal.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "journal | $_" }
+          exit $mal
+      # L'explorateur ne doit jamais tomber. S'il tombe, voici où.
+      - name: Aucun plantage
+        if: startsWith(matrix.partie, 'dossiers') && !cancelled()
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $tous = @(Get-ChildItem C:\Plantages -ErrorAction SilentlyContinue)
+          "$($tous.Count) plantage(s) de l'explorateur"
+          $a = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+          $tous | Select-Object -First 2 | ForEach-Object {
+            & "C:\Program Files (x86)\Windows Kits\10\Debuggers\$a\cdb.exe" -z $_.FullName -y "srv*C:\Symboles*https://msdl.microsoft.com/download/symbols" -c ".exr -1; .ecxr; kn 30; q" | ForEach-Object { "plantage | $_" }
+          }
+          exit $tous.Count
       - name: Barre et fond d'écran
         if: matrix.partie == 'bureau'
         timeout-minutes: 6
@@ -362,7 +423,7 @@ jobs:
           Start-Process echo\Echo.exe "--retirer-pilote" -Wait
           exit $c
       - name: Photos
-        if: contains('bureau musique gestes recherche secours jeux bouton repos alttab-secours', matrix.partie) && !cancelled()
+        if: contains('bureau musique gestes recherche secours jeux bouton repos alttab-secours dossiers dossiers-secours', matrix.partie) && !cancelled()
         shell: pwsh
         run: |
           Get-ChildItem essai -Filter *.jpg -ErrorAction SilentlyContinue | ForEach-Object {
@@ -388,7 +449,7 @@ jobs:
           if (-not (Test-Path $av)) { "absent de cette machine"; exit 0 }
           & $av -SignatureUpdate | Select-Object -Last 2
           $mal = 0
-          foreach ($f in "sortie\GlassDesk.exe", "barre\barre.dll") {
+          foreach ($f in "sortie\GlassDesk.exe", "barre\barre.dll", "dossiers\dossiers.dll") {
             $dit = & $av -Scan -ScanType 3 -File "$pwd\$f" -DisableRemediation | Out-String
             $dit
             if ($dit -match "LIST OF DETECTED THREATS") { $mal = 1 }

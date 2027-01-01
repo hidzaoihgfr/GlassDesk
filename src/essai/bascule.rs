@@ -10,13 +10,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 // ---------------- Des fenêtres de couleur ----------------
 
-struct Paper {
+pub(super) struct Paper {
     h: isize,
     /// Les touches reçues, et si un menu s'y est ouvert.
     heard: Arc<parking_lot::Mutex<Vec<String>>>,
 }
 impl Paper {
-    fn new(name: &str, color: u32, at: [i32; 4]) -> Paper {
+    pub(super) fn new(name: &str, color: u32, at: [i32; 4]) -> Paper {
         Paper::with(name, color, at, WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW | WS_VISIBLE, None)
     }
     fn with(name: &str, color: u32, [x, y, w, h]: [i32; 4], ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, owner: Option<&Paper>) -> Paper {
@@ -57,13 +57,13 @@ impl Paper {
         pause(350);
         Paper { h, heard }
     }
-    fn window(&self) -> HWND {
+    pub(super) fn window(&self) -> HWND {
         HWND(self.h as *mut _)
     }
     fn is_front(&self) -> bool {
         front() == self.window()
     }
-    fn come(&self) {
+    pub(super) fn come(&self) {
         unsafe { SwitchToThisWindow(self.window(), true) };
         soon(1500, || self.is_front());
         pause(250);

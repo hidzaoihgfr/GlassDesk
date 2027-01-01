@@ -414,6 +414,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dossiers"
+version = "0.1.0"
+dependencies = [
+ "windows-bindgen",
+ "windows-collections",
+ "windows-core",
+ "windows-future",
+ "windows-numerics",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -777,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "glassdesk"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "bytemuck",

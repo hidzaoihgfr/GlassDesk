@@ -8,7 +8,7 @@ pub use self::real::*;
 mod real {
     use crate::app::{sum, Shared, Shown, Status};
     use crate::fonds;
-    use crate::win::{barre, bascule, clavier, depot, economiseur, ecrans, fond, menu, musique, panneaux, partout, veille, wide};
+    use crate::win::{barre, bascule, clavier, depot, dossiers, economiseur, ecrans, fond, menu, musique, panneaux, partout, veille, wide};
     use anyhow::Result;
     use parking_lot::Mutex;
     use std::path::PathBuf;
@@ -32,12 +32,13 @@ mod real {
         start: Mutex<Option<menu::StartMenu>>,
         tab: Mutex<Option<bascule::Switcher>>,
         panels: Mutex<Vec<panneaux::Keeper>>,
+        folders: Mutex<Option<dossiers::Keeper>>,
         held: AtomicBool,
     }
 
     impl Desk {
         pub fn start(shared: Arc<Shared>) -> Arc<Desk> {
-            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), tab: Mutex::new(None), panels: Mutex::new([&panneaux::TOASTS, &panneaux::QUICK].map(|h| panneaux::Keeper::start(shared.clone(), h)).into()), held: AtomicBool::new(false), shared };
+            let d = Desk { fond: fond::Engine::start(), bar: Mutex::new(Some(barre::Keeper::start(shared.clone()))), music: Mutex::new(Some(musique::Player::start(shared.clone()))), start: Mutex::new(None), tab: Mutex::new(None), panels: Mutex::new([&panneaux::TOASTS, &panneaux::QUICK].map(|h| panneaux::Keeper::start(shared.clone(), h)).into()), folders: Mutex::new(Some(dossiers::Keeper::start(shared.clone()))), held: AtomicBool::new(false), shared };
             d.show();
             d.serve();
             economiseur::watch(d.shared.clone());
@@ -75,6 +76,9 @@ mod real {
                 m.refresh();
             }
             self.panels.lock().iter().for_each(|p| p.refresh());
+            if let Some(f) = &*self.folders.lock() {
+                f.refresh();
+            }
         }
         /// Rend le bureau à Windows, comme il était.
         pub fn close(&self) {
@@ -82,6 +86,7 @@ mod real {
             drop(self.start.lock().take());
             drop(self.tab.lock().take());
             self.panels.lock().clear();
+            drop(self.folders.lock().take());
             drop(self.music.lock().take());
             drop(self.bar.lock().take());
             self.fond.close();

@@ -1,10 +1,10 @@
 [workspace]
-members = ["barre"]
+members = ["barre", "dossiers"]
 resolver = "2"
 
 [package]
 name = "glassdesk"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 description = "GlassDesk : le bureau de Windows 11, en verre"
 publish = false

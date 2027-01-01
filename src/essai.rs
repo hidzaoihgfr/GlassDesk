@@ -2,6 +2,7 @@
 mod bascule;
 mod menu;
 mod musique;
+mod dossiers;
 mod panneaux;
 mod rapide;
 mod repos;
@@ -312,6 +313,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-repos" => repos::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-alttab" => bascule::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-notifs" => panneaux::run(args.first().map(String::as_str).unwrap_or_default()),
+        "--essai-dossiers" => dossiers::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-rapide" => rapide::run(args.first().map(String::as_str).unwrap_or_default()),
         "--essai-usure" => menu::wear(),
         "--essai-departs" => menu::starts(),
@@ -322,6 +324,7 @@ pub fn run(what: &str, args: &[String]) -> i32 {
         "--essai-redemarrages" => restarts(),
         "--essai-sonde" => args.first().context("bibliothèque").and_then(|f| probe(Path::new(f))),
         "--essai-suivante" => args.first().context("bibliothèque").and_then(|f| next(Path::new(f))),
+        "--essai-dossiers-suivante" => args.first().context("bibliothèque").and_then(|f| dossiers::next(Path::new(f))),
         "--essai-image" => args.first().context("fichier").and_then(|f| fonds::still(Path::new(f)).map(|i| println!("image {}x{}", i.width(), i.height()))),
         _ => Err(anyhow::anyhow!("essai inconnu")),
     };

@@ -1,16 +1,18 @@
-//! Prépare les scènes pour la carte graphique, la partie qui habille la barre des tâches, et l'icône.
+//! Prépare les scènes pour la carte graphique, les parties qui habillent la barre des tâches et les dossiers, et l'icône.
 use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(barre)");
-    for p in ["build.rs", "scenes", "icone/glassdesk.ico", "barre/barre.dll"] {
+    println!("cargo:rustc-check-cfg=cfg(barre, dossiers)");
+    for p in ["build.rs", "scenes", "icone/glassdesk.ico", "barre/barre.dll", "dossiers/dossiers.dll"] {
         println!("cargo:rerun-if-changed={p}");
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    // Compilée juste avant, à part : c'est l'explorateur de Windows qui la charge, pas GlassDesk.
-    if Path::new("barre/barre.dll").exists() {
-        println!("cargo:rustc-cfg=barre");
+    // Compilées juste avant, à part : c'est l'explorateur de Windows qui les charge, pas GlassDesk.
+    for p in ["barre", "dossiers"] {
+        if Path::new(&format!("{p}/{p}.dll")).exists() {
+            println!("cargo:rustc-cfg={p}");
+        }
     }
     if windows {
         scenes(&out);

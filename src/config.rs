@@ -53,6 +53,8 @@ pub struct Config {
     pub toasts: bool,
     /// Le panneau du son et du Wi-Fi en verre, à la place de celui de Windows.
     pub quick: bool,
+    /// Les dossiers en verre, à la place de ceux de Windows.
+    pub folders: bool,
     /// L'écran de veille en verre se lance aussi tout seul, après quelques minutes.
     pub rest: bool,
     /// Les applications épinglées dans ce menu. `None` : pas encore reprises de celui de Windows.
@@ -80,7 +82,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, find: true, tab: true, toasts: true, quick: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
+        Config { look: Look::Clear, veil: 0, grow: true, side: true, music: true, menu: true, over: true, find: true, tab: true, toasts: true, quick: true, folders: true, rest: false, pins: None, used: vec![], city: None, choice: None, own: HashMap::new(), mine: vec![], everywhere: true, told: false, news: String::new(), waiting: None, updated: String::new(), failed: Default::default(), path: PathBuf::new() }
     }
 }
 

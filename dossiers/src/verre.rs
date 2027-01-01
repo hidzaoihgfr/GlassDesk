@@ -1,0 +1,115 @@
+//! Le même verre que la barre des tâches, pour les morceaux de l'explorateur : ils ne sont pas faits avec la même bibliothèque de Windows,
+//! et les dessins de l'une ne vont pas dans l'autre.
+use crate::winui::*;
+use windows_core::{Interface, Result, HSTRING};
+use windows_numerics::Vector2;
+
+/// Le dessin du verre, sous les icônes, par le compositeur de Windows.
+pub struct Glass {
+    pub root: ContainerVisual,
+    body: ShapeVisual,
+    halo: ShapeVisual,
+    /// Forme pleine, et forme du liseré.
+    full: CompositionRoundedRectangleGeometry,
+    line: CompositionRoundedRectangleGeometry,
+    light: CompositionRadialGradientBrush,
+    edge: CompositionRadialGradientBrush,
+}
+
+fn color(a: f32, v: u8) -> Color {
+    Color { A: (a.clamp(0.0, 1.0) * 255.0) as u8, R: v, G: v, B: v }
+}
+fn vec2(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+
+impl Glass {
+    /// `corner` : l'arrondi de ses coins. `shine` : la force de son liseré, et `dark` celle de sa teinte noire, 1 pour la barre.
+    pub fn new(c: &Compositor, corner: f32, shine: f32, dark: f32) -> Result<Glass> {
+        let (full, line) = (c.CreateRoundedRectangleGeometry()?, c.CreateRoundedRectangleGeometry()?);
+        full.SetCornerRadius(vec2(corner, corner))?;
+        line.SetCornerRadius(vec2(corner - 0.5, corner - 0.5))?;
+        line.SetOffset(vec2(0.5, 0.5))?;
+        let slope = |stops: &[(f32, Color)]| -> Result<CompositionBrush> {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(vec2(0.0, 0.0))?;
+            b.SetEndPoint(vec2(0.18, 1.0))?;
+            for (at, col) in stops {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, *col)?)?;
+            }
+            b.cast()
+        };
+        let round = |rx: f32, ry: f32, stops: &[(f32, Color)]| -> Result<CompositionRadialGradientBrush> {
+            let b = c.CreateRadialGradientBrush()?;
+            b.SetMappingMode(CompositionMappingMode::Absolute)?;
+            b.SetEllipseRadius(vec2(rx, ry))?;
+            for (at, col) in stops {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, *col)?)?;
+            }
+            Ok(b)
+        };
+        let fill = |v: &ShapeVisual, b: &CompositionBrush| -> Result<()> {
+            let s = c.CreateSpriteShapeWithGeometry(&full)?;
+            s.SetFillBrush(b)?;
+            v.Shapes()?.Append(&s)
+        };
+        let stroke = |v: &ShapeVisual, b: &CompositionBrush, w: f32| -> Result<()> {
+            let s = c.CreateSpriteShapeWithGeometry(&line)?;
+            s.SetStrokeBrush(b)?;
+            s.SetStrokeThickness(w)?;
+            v.Shapes()?.Append(&s)
+        };
+        let (body, halo) = (c.CreateShapeVisual()?, c.CreateShapeVisual()?);
+        // Toujours sombre : une teinte noire, puis la lumière qui vient d'en haut à gauche.
+        fill(&body, &slope(&[(0.0, color(0.34 * dark, 12)), (1.0, color(0.46 * dark, 6))])?)?;
+        fill(&body, &slope(&[(0.0, color(0.17, 255)), (0.55, color(0.055, 255)), (1.0, color(0.075, 255))])?)?;
+        stroke(&body, &slope(&[(0.0, color(0.46 * shine, 255)), (0.45, color(0.10 * shine, 255)), (1.0, color(0.24 * shine, 255))])?, 1.0)?;
+        // Le halo et le liseré éclairé, là où passe la souris.
+        let light = round(130.0, 80.0, &[(0.0, color(0.36, 255)), (0.42, color(0.12, 255)), (1.0, color(0.0, 255))])?;
+        let edge = round(110.0, 90.0, &[(0.0, color(0.95, 255)), (0.35, color(0.45, 255)), (1.0, color(0.0, 255))])?;
+        fill(&halo, &light.cast()?)?;
+        stroke(&halo, &edge.cast()?, 1.4)?;
+        halo.SetOpacity(0.0)?;
+        let root = c.CreateContainerVisual()?;
+        root.Children()?.InsertAtTop(&body)?;
+        root.Children()?.InsertAtTop(&halo)?;
+        Ok(Glass { root, body, halo, full, line, light, edge })
+    }
+
+    /// Prend toute la place de cet élément, et la suit quoi que Windows en fasse. Tout se passe dans le compositeur : il n'y a rien à
+    /// faire à chaque image.
+    pub fn follow(&self, on: &UIElement) -> Result<()> {
+        let c = self.root.Compositor()?;
+        let host: CompositionObject = ElementCompositionPreview::GetElementVisual(on)?.cast()?;
+        let tie = |what: CompositionObject, name: &str, how: &str| -> Result<()> {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(how))?;
+            let a: CompositionAnimation = e.cast()?;
+            a.SetReferenceParameter(&HSTRING::from("host"), &host)?;
+            what.StartAnimation(&HSTRING::from(name), &a)
+        };
+        for v in [self.root.cast()?, self.body.cast()?, self.halo.cast()?, self.full.cast()?] {
+            tie(v, "Size", "host.Size")?;
+        }
+        tie(self.line.cast()?, "Size", "host.Size - Vector2(1, 1)")
+    }
+    /// De quoi amener la lumière sous la souris.
+    pub fn aim(&self) -> impl Fn(Point) + 'static {
+        let (light, edge) = (self.light.clone(), self.edge.clone());
+        move |p| {
+            let _ = light.SetEllipseCenter(vec2(p.X, p.Y));
+            let _ = edge.SetEllipseCenter(vec2(p.X, p.Y));
+        }
+    }
+    /// La lumière de la souris, à allumer ou à éteindre.
+    pub fn halo(&self) -> ShapeVisual {
+        self.halo.clone()
+    }
+}
+
+/// Allume ou éteint la lumière de la souris, en douceur.
+pub fn light_up(halo: &ShapeVisual, on: bool) -> Result<()> {
+    let a = halo.Compositor()?.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(1.0, if on { 1.0 } else { 0.0 })?;
+    a.SetDuration(TimeSpan { Duration: 2_500_000 })?;
+    halo.StartAnimation(&HSTRING::from("Opacity"), &a)
+}

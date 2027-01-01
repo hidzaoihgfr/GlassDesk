@@ -208,6 +208,25 @@ fn main() {
     if what == "menus" {
         return menus(d);
     }
+    if what == "zoom" {
+        for (n, step) in [("125", 1), ("150", 2)] {
+            println!("agrandi à {n} % : {}", zoom(step));
+            pause(3000);
+            let h = open(d);
+            glass(h);
+            point(330, 330, true);
+            point(330, 420, false);
+            shot(h, &format!("{n}-dossier"));
+            unsafe {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            pause(1500);
+            photo(&format!("{n}-agrandie"));
+            close(h);
+        }
+        zoom(0);
+        return;
+    }
     let h = open(d);
     shot(h, "a-de-windows");
     glass(h);
@@ -396,4 +415,42 @@ fn key(k: &str) {
         keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0);
     }
     pause(400);
+}
+/// Agrandit tout, comme dans les paramètres de Windows : 0 pour 100 %, 1 pour 125 %, 2 pour 150 %.
+fn zoom(step: i32) -> bool {
+    use windows::Win32::Devices::Display::*;
+    #[repr(C)]
+    struct Get {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        least: i32,
+        now: i32,
+        most: i32,
+    }
+    #[repr(C)]
+    struct Set {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        to: i32,
+    }
+    unsafe {
+        let (mut n, mut m) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n, &mut m).is_err() {
+            return false;
+        }
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); n as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); m as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n, paths.as_mut_ptr(), &mut m, modes.as_mut_ptr(), None).is_err() || n == 0 {
+            return false;
+        }
+        let s = paths[0].sourceInfo;
+        // Ces deux demandes ne sont pas dans la documentation : ce sont celles des paramètres de Windows.
+        let head = |kind, size| DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(kind), size, adapterId: s.adapterId, id: s.id };
+        let mut g = Get { header: head(-3, 32), least: 0, now: 0, most: 0 };
+        if DisplayConfigGetDeviceInfo(&mut g.header) != 0 {
+            return false;
+        }
+        let to = Set { header: head(-4, 24), to: g.least + step };
+        let ok = DisplayConfigSetDeviceInfo(&to.header) == 0;
+        println!("{}", format!("agrandissement de {} à {} : {ok}", g.now - g.least, step));
+        pause(3500);
+        ok
+    }
 }

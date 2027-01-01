@@ -61,6 +61,16 @@ fn open_folder(what: &str) -> Result<(HWND, Duration)> {
     std::process::Command::new("explorer.exe").arg(what).spawn()?;
     wait_new(&old)
 }
+/// Attend que tout y soit dessiné, la liste comme le haut.
+fn settle(h: HWND) {
+    until(10, || part(h, "SHELLDLL_DefView").right > 0 && part(h, "Microsoft.UI.Content.DesktopChildSiteBridge").right > 0);
+    pause(3000);
+}
+/// Rien entre ce dossier et la couleur vive : ces machines ouvrent parfois une fenêtre de trop.
+fn clear_behind(h: HWND, red: &Paper) {
+    let _ = unsafe { SetWindowPos(red.window(), Some(h), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    pause(500);
+}
 fn wait_new(old: &[HWND]) -> Result<(HWND, Duration)> {
     let mut new = HWND::default();
     let t = until(20, || {
@@ -159,7 +169,7 @@ pub fn run(part: &str) -> Result<()> {
     let red = Paper::new("Mire", 0x2020E0, [0, 0, 1024, 720]);
     red.come();
     match part {
-        "secours" => rescue(),
+        "secours" => rescue(&red),
         _ => glass(&red),
     }
 }
@@ -168,7 +178,9 @@ pub fn run(part: &str) -> Result<()> {
 
 fn glass(red: &Paper) -> Result<()> {
     let (h, _) = open_folder(PLACE)?;
+    settle(h);
     place(h);
+    clear_behind(h, red);
     let theirs = look(h, "300-celui-de-windows");
     info(&format!("celui de Windows : {}, texte {:.0}", theirs.say(), theirs.text));
     check(theirs.red() == 0 && !is_glass(h), "sans GlassDesk, rien ne passe");
@@ -181,6 +193,21 @@ fn glass(red: &Paper) -> Result<()> {
     let ours = look(h, "301-en-verre");
     check(t.is_some() && ours.red() == 6, &format!("un dossier déjà ouvert passe en verre en {t:?} : {} endroits sur 6 laissent passer le rouge, {}", ours.red(), ours.say()));
     check(ours.is_dark() && ours.text > 200.0, &format!("le verre reste sombre, et les textes se lisent : {:.0}", ours.text));
+
+    // Éteint, puis rallumé.
+    shared.config.lock().folders = false;
+    desk.dress();
+    let t = until(10, || !is_glass(h));
+    pause(1500);
+    let back = look(h, "307-interrupteur-eteint");
+    let far = back.apart(&theirs);
+    check(t.is_some() && back.red() == 0 && far < 1.5, &format!("éteint, celui de Windows revient en {t:?}, identique à {far:.2} % près : {}", back.say()));
+    shared.config.lock().folders = true;
+    desk.dress();
+    let t = until(10, || is_glass(h));
+    pause(1500);
+    let again = look(h, "308-rallume");
+    check(t.is_some() && again.red() == 6, &format!("rallumé, il revient en {t:?} : {} sur 6", again.red()));
 
     // Une ligne choisie : une plaque aux bords lumineux, et toujours le même texte.
     let list = part(h, "SHELLDLL_DefView");
@@ -196,7 +223,7 @@ fn glass(red: &Paper) -> Result<()> {
 
     // Plus devant, le verre reste du verre.
     red.come();
-    let _ = unsafe { SetWindowPos(red.window(), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    clear_behind(h, red);
     pause(900);
     let away = look(h, "303-plus-devant");
     check(front() != h && away.red() == 6, &format!("plus devant, il reste en verre : {} sur 6, {}", away.red(), away.say()));
@@ -211,28 +238,12 @@ fn glass(red: &Paper) -> Result<()> {
     photo("305-nouvel-onglet");
     let _ = unsafe { ShowWindow(h, SW_RESTORE) };
     place(h);
+    clear_behind(h, red);
     let home = look(h, "306-accueil");
     check(home.red() >= 5 && home.is_dark(), &format!("l'accueil aussi est en verre : {} sur 6, {}", home.red(), home.say()));
     keys("ctrl+w");
     pause(1200);
 
-    // Éteint, puis rallumé.
-    go(20, 690);
-    click(list.left + 90, list.bottom - 20, false);
-    go(20, 690);
-    shared.config.lock().folders = false;
-    desk.dress();
-    let t = until(10, || !is_glass(h));
-    pause(1500);
-    let back = look(h, "307-interrupteur-eteint");
-    let far = back.apart(&theirs);
-    check(t.is_some() && back.red() == 0 && far < 1.5, &format!("éteint, celui de Windows revient en {t:?}, identique à {far:.2} % près : {}", back.say()));
-    shared.config.lock().folders = true;
-    desk.dress();
-    let t = until(10, || is_glass(h));
-    pause(1500);
-    let again = look(h, "308-rallume");
-    check(t.is_some() && again.red() == 6, &format!("rallumé, il revient en {t:?} : {} sur 6", again.red()));
     close(h);
 
     // Un dossier qui s'ouvre, des deux façons : par l'explorateur de la barre, et dans un programme à part.
@@ -244,6 +255,7 @@ fn glass(red: &Paper) -> Result<()> {
     let same = Some(pid(h)) == barre::explorer();
     pause(1500);
     place(h);
+    clear_behind(h, red);
     let l = look(h, "309-touche-windows-e");
     check(g.is_some() && l.red() >= 5, &format!("Windows + E : ouvert en {t:?}, en verre {g:?} ms après, dans l'explorateur de la barre : {same} ; {} sur 6", l.red()));
     close(h);
@@ -251,6 +263,7 @@ fn glass(red: &Paper) -> Result<()> {
     let g = soon(4000, || is_glass(h));
     pause(1200);
     place(h);
+    clear_behind(h, red);
     let l = look(h, "310-a-part");
     check(g.is_some() && l.red() == 6, &format!("dans un programme à part : ouvert en {t:?}, en verre {g:?} ms après ; {} sur 6", l.red()));
 
@@ -262,6 +275,7 @@ fn glass(red: &Paper) -> Result<()> {
     bright(false);
     let t = until(10, || is_glass(h));
     pause(1800);
+    clear_behind(h, red);
     let dark = look(h, "312-de-nouveau-en-sombre");
     check(t.is_some() && dark.red() == 6 && dark.text > 200.0, &format!("de nouveau en sombre, le verre revient en {t:?} : {} sur 6, texte {:.0}", dark.red(), dark.text));
     close(h);
@@ -289,10 +303,12 @@ fn glass(red: &Paper) -> Result<()> {
 
 // ---------------- Tout ce qui peut mal tourner ----------------
 
-fn rescue() -> Result<()> {
+fn rescue(red: &Paper) -> Result<()> {
     let bar = barre::explorer();
     let (h, _) = open_folder(PLACE)?;
+    settle(h);
     place(h);
+    clear_behind(h, red);
     let theirs = look(h, "320-celui-de-windows");
     // Arrêté net, sans pouvoir ranger.
     let mut all = vec![];

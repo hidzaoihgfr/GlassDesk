@@ -33,6 +33,8 @@ pub(super) fn ready() {
     if let Ok(h) = unsafe { FindWindowW(w!("#32770"), w!("System Properties")) } {
         let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
+    // Un dossier resté ouvert derrière se verrait à travers, et change lui aussi avec GlassDesk.
+    visible().into_iter().filter(|h| describe(*h).contains("CabinetWClass")).for_each(|h| finish(h.0 as isize));
     // Un fichier où ce programme, enfermé, a le droit d'écrire.
     let _ = std::fs::write(TREE, "");
     command(&format!("icacls {TREE} /grant *S-1-15-2-1:(M) *S-1-15-2-2:(M)"));

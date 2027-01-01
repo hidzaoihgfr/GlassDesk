@@ -6,7 +6,7 @@
 //! verre, la fonction de Windows est appelée telle quelle.
 use crate::fenetres::{is_class, is_glass, make_solid, wants_edge, wants_kind};
 use crate::liens::*;
-use crate::pixels::{glaze, tile, Tile, VEIL};
+use crate::pixels::{glass, glaze, tile, Tile, VEIL};
 use crate::{is_on, safely};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -354,11 +354,12 @@ unsafe fn direct(dc: HDC, r: *const RECT, color: u32) -> bool {
 }
 /// Réduire, agrandir et fermer : Windows les dessine derrière la fenêtre, donc derrière le verre. Les voici devant.
 fn buttons(dc: HDC, h: HWND) -> Option<()> {
-    thread_local!(static MADE: RefCell<Option<((i32, i32, i32, bool), Picture)>> = const { RefCell::new(None) });
-    let (r, full) = crate::fenetres::buttons(h)?;
-    let scale = scale(h);
+    type Made = ((i32, i32, bool, [(i32, i32); 3]), Picture);
+    thread_local!(static MADE: RefCell<Option<Made>> = const { RefCell::new(None) });
+    let (r, each) = crate::fenetres::buttons(h)?;
+    let (scale, full) = (scale(h), unsafe { IsZoomed(h) }.as_bool());
     let (w, high) = (r.right - r.left, r.bottom - r.top);
-    let key = (w, high, (scale * 100.0) as i32, full);
+    let key = (w, high, full, each);
     MADE.with(|m| {
         let mut m = m.try_borrow_mut().ok()?;
         if m.as_ref().is_none_or(|m| m.0 != key) {
@@ -369,11 +370,12 @@ fn buttons(dc: HDC, h: HWND) -> Option<()> {
                 let old = SelectObject(p.dc, HGDIOBJ(font.0));
                 SetTextColor(p.dc, COLORREF(0x00ff_ffff));
                 SetBkMode(p.dc, TRANSPARENT);
-                for (i, sign) in [0xe921u16, if full { 0xe923 } else { 0xe922 }, 0xe8bb].into_iter().enumerate() {
-                    let mut s = SIZE::default();
-                    let _ = GetTextExtentPoint32W(p.dc, &[sign], &mut s);
-                    let (from, to) = (w * i as i32 / 3, w * (i as i32 + 1) / 3);
-                    let _ = TextOutW(p.dc, (from + to - s.cx) / 2, (high - s.cy) / 2, &[sign]);
+                for (sign, (from, to)) in [0xe921u16, if full { 0xe923 } else { 0xe922 }, 0xe8bb].into_iter().zip(each) {
+                    if to > from {
+                        let mut s = SIZE::default();
+                        let _ = GetTextExtentPoint32W(p.dc, &[sign], &mut s);
+                        let _ = TextOutW(p.dc, (from + to - s.cx + 1) / 2, (high - s.cy + 1) / 2, &[sign]);
+                    }
                 }
                 let _ = GdiFlush();
                 SelectObject(p.dc, old);
@@ -381,10 +383,28 @@ fn buttons(dc: HDC, h: HWND) -> Option<()> {
             }
             // Du blanc, plus ou moins opaque.
             all.iter_mut().for_each(|p| *p = (*p >> 8 & 255) * 0x0101_0101);
+            #[cfg(feature = "essai")]
+            crate::say(&format!("boutons : {w}x{high} en {},{}, {each:?}", r.left, r.top));
             *m = Some((key, p));
         }
         let mix = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe { GdiAlphaBlend(dc, r.left, r.top, w, high, m.as_ref()?.1.dc, 0, 0, w, high, mix) }.as_bool().then_some(())
+    })
+}
+/// Change en verre ce que Windows vient de peindre ici, et qu'il dit opaque. Ce qui est déjà du verre ne l'est plus, et reste.
+pub fn soak(dc: HDC, r: RECT) -> Option<()> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    sheet(w, h, |mem, all| unsafe {
+        let go = real!(COPY, Copy9);
+        let _ = go(mem, 0, 0, w, h, dc, r.left, r.top, SRCCOPY.0);
+        let _ = GdiFlush();
+        let mut any = false;
+        for p in all.iter_mut().filter(|p| **p >> 24 == 255) {
+            (*p, any) = (glass(*p & 0x00ff_ffff, VEIL), true);
+        }
+        if any {
+            let _ = go(dc, r.left, r.top, w, h, mem, 0, 0, SRCCOPY.0);
+        }
     })
 }
 /// Du verre sombre, à la place de ce qu'il y avait.

@@ -61,8 +61,25 @@ const BAND: f32 = 0.055;
 fn round(r: f64) -> CornerRadius {
     CornerRadius { TopLeft: r, TopRight: r, BottomRight: r, BottomLeft: r }
 }
-fn white(a: f32) -> Result<Brush> {
-    SolidColorBrush::CreateInstanceWithColor(Color { A: (a * 255.0) as u8, R: 255, G: 255, B: 255 })?.cast()
+/// Nos pinceaux, un de chaque par fil, jamais libérés : Windows retient l'adresse du dernier avec lequel il a dessiné un bord arrondi, sans
+/// le garder en vie. Libéré, il y retournerait quand même, et l'explorateur tomberait.
+#[derive(Clone, Copy, PartialEq)]
+enum Paint {
+    /// Du blanc plus ou moins fort.
+    White(f32),
+    Rim,
+}
+fn paint(what: Paint) -> Result<Brush> {
+    thread_local!(static MADE: RefCell<ManuallyDrop<Vec<(Paint, Brush)>>> = RefCell::default());
+    if let Some(b) = MADE.with(|m| m.try_borrow().ok().and_then(|m| m.iter().find(|m| m.0 == what).map(|m| m.1.clone()))) {
+        return Ok(b);
+    }
+    let new: Brush = match what {
+        Paint::White(a) => SolidColorBrush::CreateInstanceWithColor(Color { A: (a * 255.0) as u8, R: 255, G: 255, B: 255 })?.cast()?,
+        Paint::Rim => rim(1.0)?,
+    };
+    MADE.with(|m| m.try_borrow_mut().map(|mut m| m.push((what, new.clone()))).ok());
+    Ok(new)
 }
 fn class(e: &DependencyObject) -> String {
     e.cast::<IInspectable>().and_then(|i| i.GetRuntimeClassName()).map(|n| n.to_string()).unwrap_or_default()
@@ -124,14 +141,14 @@ impl Piece {
                 self.bend(PLATE)?;
                 // Le champ de l'adresse se montre par-dessus sa plaque : il n'en a pas besoin d'une deuxième.
                 if is_in(&self.what, "FileExplorerSearchBox") {
-                    self.set(Border::BorderBrushProperty()?, &white(0.0)?)?;
+                    self.set(Border::BorderBrushProperty()?, &paint(Paint::White(0.0))?)?;
                     self.plate()?;
                 }
                 Ok(())
             }
-            Kind::Band => self.set(Panel::BackgroundProperty()?, &white(BAND)?),
-            Kind::Tab => self.set(Shape::FillProperty()?, &white(BAND)?),
-            Kind::TabEdge => self.set(Grid::BorderBrushProperty()?, &rim(1.0)?),
+            Kind::Band => self.set(Panel::BackgroundProperty()?, &paint(Paint::White(BAND))?),
+            Kind::Tab => self.set(Shape::FillProperty()?, &paint(Paint::White(BAND))?),
+            Kind::TabEdge => self.set(Grid::BorderBrushProperty()?, &paint(Paint::Rim)?),
         }
     }
     fn plate(&self) -> Result<()> {
@@ -326,7 +343,10 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let late: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().filter(|p| p.kind == Kind::Field).cloned().collect()).unwrap_or_default());
                 for p in late {
                     if p.pane.try_borrow().is_ok_and(|p| p.is_none()) {
-                        let _ = p.dress();
+                        let r = p.dress();
+                        #[cfg(feature = "essai")]
+                        crate::say(&format!("champ : {r:?}, recherche {}, plaque {}", is_in(&p.what, "FileExplorerSearchBox"), p.pane.borrow().is_some()));
+                        let _ = r;
                     }
                 }
             }
@@ -410,7 +430,12 @@ impl Watcher_Impl {
         }
         let p = Rc::new(Piece { kind, what, was: RefCell::default(), pane: RefCell::default() });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
-        if p.dress().is_err() {
+        let r = p.dress();
+        #[cfg(feature = "essai")]
+        if let Err(e) = &r {
+            crate::say(&format!("un morceau résiste : {} {e}", class(&p.what)));
+        }
+        if r.is_err() {
             // À moitié fait, ce serait pire que rien.
             p.undress();
         }

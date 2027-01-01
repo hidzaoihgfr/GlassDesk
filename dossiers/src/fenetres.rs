@@ -108,7 +108,7 @@ const RIM: u32 = 0x0058_5858;
 fn tend(h: HWND) {
     let (on, f) = (is_on(), with(|a| a.get(&(h.0 as isize)).copied().unwrap_or_default()));
     if on {
-        stand_behind(h);
+        stand_by(h);
     }
     if on == f.glass {
         return;
@@ -134,48 +134,81 @@ fn tend(h: HWND) {
         redraw(h, true);
     }
 }
-/// Là où l'explorateur loge ses morceaux les plus récents, comme l'accueil ou le volet « Détails ». Leur fond se verrait derrière eux.
+/// Là où l'explorateur loge ses morceaux les plus récents, comme l'accueil ou le volet « Détails ». Ils couvrent tout, alors Windows ne
+/// peint pas derrière eux : à travers le verre, on y verrait ce qu'il y avait avant.
 const ROOMS: [&str; 2] = ["FileExplorer_FolderViewIsland", "DetailsPaneHwndHostClass"];
-pub fn is_room(h: HWND) -> bool {
-    ROOMS.iter().any(|n| is_class(h, n))
+/// Le volet de gauche, pour son défilement : Windows le dessine au bord, sans passer par nous.
+const TREE: &str = "SysTreeView32";
+/// Ce morceau de la fenêtre demande-t-il un soin particulier ?
+pub fn is_special(h: HWND) -> bool {
+    is_class(h, TREE) || ROOMS.iter().any(|n| is_class(h, n))
 }
-fn stand_behind(h: HWND) {
+fn stand_by(h: HWND) {
     unsafe extern "system" fn one(h: HWND, _: LPARAM) -> BOOL {
-        if is_room(h) && SetWindowSubclass(h, Some(on_room), 1, 0).as_bool() {
-            redraw(h, false);
+        if is_class(h, TREE) {
+            if SetWindowSubclass(h, Some(on_tree), 1, 0).as_bool() {
+                edge(h);
+            }
+        } else if is_special(h) && SetWindowSubclass(h, Some(on_room), 1, 0).as_bool() {
+            behind(h);
         }
         true.into()
     }
     let _ = unsafe { EnumChildWindows(Some(h), Some(one), LPARAM(0)) };
 }
-unsafe extern "system" fn on_room(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
-    let all = || {
+/// Du verre derrière ce morceau, sous ce qu'il contient aussi.
+fn behind(h: HWND) {
+    crate::safely(|| unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(h, &mut r);
-        r
-    };
+        let dc = GetDCEx(Some(h), None, DCX_CACHE);
+        if !dc.0.is_null() {
+            peinture::darken(dc, r);
+            ReleaseDC(Some(h), dc);
+        }
+    });
+}
+unsafe extern "system" fn on_room(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    let r = DefSubclassProc(h, msg, wp, lp);
     match msg {
         WM_NCDESTROY => {
             let _ = RemoveWindowSubclass(h, Some(on_room), 1);
         }
-        WM_ERASEBKGND if is_glass(h) => {
-            crate::safely(|| {
-                peinture::darken(HDC(wp.0 as *mut _), all());
-            });
-            return LRESULT(1);
-        }
-        WM_PAINT if is_glass(h) => {
-            let r = DefSubclassProc(h, msg, wp, lp);
-            let dc = GetDC(Some(h));
-            crate::safely(|| {
-                peinture::darken(dc, all());
-            });
-            ReleaseDC(Some(h), dc);
-            return r;
-        }
+        WM_ERASEBKGND | WM_PAINT | WM_SIZE | WM_SHOWWINDOW | WM_WINDOWPOSCHANGED if is_glass(h) => behind(h),
         _ => {}
     }
-    DefSubclassProc(h, msg, wp, lp)
+    r
+}
+/// Le défilement au bord du volet, tel qu'il est maintenant.
+fn edge(h: HWND) {
+    crate::safely(|| unsafe {
+        let mut all = RECT::default();
+        let _ = GetWindowRect(h, &mut all);
+        for which in [OBJID_VSCROLL, OBJID_HSCROLL] {
+            let mut i = SCROLLBARINFO { cbSize: std::mem::size_of::<SCROLLBARINFO>() as u32, ..Default::default() };
+            const HIDDEN: u32 = 0x8000 | 0x1_0000;
+            if GetScrollBarInfo(h, which, &mut i).is_err() || i.rgstate[0] & HIDDEN != 0 {
+                continue;
+            }
+            let r = i.rcScrollBar;
+            let dc = GetWindowDC(Some(h));
+            peinture::soak(dc, RECT { left: r.left - all.left, top: r.top - all.top, right: r.right - all.left, bottom: r.bottom - all.top });
+            ReleaseDC(Some(h), dc);
+        }
+    });
+}
+unsafe extern "system" fn on_tree(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    let r = DefSubclassProc(h, msg, wp, lp);
+    match msg {
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(h, Some(on_tree), 1);
+        }
+        // Les plus fréquents, qui n'y changent rien.
+        WM_NCHITTEST | WM_SETCURSOR | WM_MOUSEMOVE => {}
+        _ if is_glass(h) => edge(h),
+        _ => {}
+    }
+    r
 }
 /// Un nouveau morceau vient d'arriver dans cette fenêtre.
 pub fn look_again(h: HWND) {
@@ -183,16 +216,31 @@ pub fn look_again(h: HWND) {
         let _ = unsafe { PostMessageW(Some(root), tend_message(), WPARAM(0), LPARAM(0)) };
     }
 }
-/// Où sont les boutons pour réduire, agrandir et fermer, vus de l'intérieur de la fenêtre.
-pub fn buttons(h: HWND) -> Option<(RECT, bool)> {
+/// Les boutons pour réduire, agrandir et fermer : leur place à tous, vue de l'intérieur de la fenêtre, et où commence et finit chacun.
+pub fn buttons(h: HWND) -> Option<(RECT, [(i32, i32); 3])> {
     unsafe {
         let (mut r, mut all, mut at) = (RECT::default(), RECT::default(), POINT::default());
         DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut r as *mut _ as *mut _, 16).ok()?;
         GetWindowRect(h, &mut all).ok()?;
         ClientToScreen(h, &mut at).ok().ok()?;
+        if r.right <= r.left || r.bottom <= r.top {
+            return None;
+        }
+        // Windows ne dit pas où s'arrête chacun, mais sait lequel est sous la souris.
+        let y = all.top + (r.top + r.bottom) / 2;
+        let mut each = [(0, 0); 3];
+        for x in r.left..r.right {
+            let (mut what, sx) = (LRESULT(0), all.left + x);
+            let to = LPARAM(((y as u16 as u32) << 16 | sx as u16 as u32) as isize);
+            if !DwmDefWindowProc(h, WM_NCHITTEST, WPARAM(0), to, &mut what).as_bool() {
+                continue;
+            }
+            let Some(n) = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].iter().position(|w| *w as isize == what.0) else { continue };
+            let e = &mut each[n];
+            *e = if e.1 == 0 { (x - r.left, x - r.left + 1) } else { (e.0, x - r.left + 1) };
+        }
         let (x, y) = (all.left - at.x, all.top - at.y);
-        let r = RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
-        (r.right > r.left && r.bottom > r.top).then(|| (r, IsZoomed(h).as_bool()))
+        Some((RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }, each))
     }
 }
 

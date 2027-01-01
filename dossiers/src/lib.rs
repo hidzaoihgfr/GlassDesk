@@ -109,7 +109,7 @@ mod entree {
         } else if is_on() && fenetres::is_class(h, "Shell Preview Extension Host") && fenetres::folder(h).is_some() {
             // D'autres programmes dessinent là, sans se douter du verre.
             fenetres::make_solid(h);
-        } else if is_on() && fenetres::is_room(h) {
+        } else if is_on() && fenetres::is_special(h) {
             fenetres::look_again(h);
         }
     }

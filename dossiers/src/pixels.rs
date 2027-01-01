@@ -18,9 +18,14 @@ pub fn glass(p: u32, veil: u32) -> u32 {
     }
     let back = (255 - a) * GREY / 255;
     let c = |s: u32| (p >> s & 255).saturating_sub(back);
-    let (b, g, r) = (c(0), c(8), c(16));
-    // Sous un texte, l'opacité est à retrouver : autant que ce qui brille.
-    let a = if a == 0 { (r.max(g).max(b) * 255 / (255 - GREY)).min(255) } else { a };
+    let (mut b, mut g, mut r) = (c(0), c(8), c(16));
+    let mut a = a;
+    if a == 0 {
+        // Sous un texte, l'opacité est à retrouver : autant que ce qui brille. Le blanc, lui, redevient tout à fait blanc.
+        let whole = |v: u32| (v * 255 + (255 - GREY) / 2) / (255 - GREY);
+        (b, g, r) = (whole(b), whole(g), whole(r));
+        a = r.max(g).max(b);
+    }
     let a = (a + (255 - a) * veil / 255).max(r).max(g).max(b);
     a << 24 | r << 16 | g << 8 | b
 }
@@ -117,18 +122,18 @@ mod tests {
         }
         // La barre du bas, un peu plus claire chez Windows, le reste à peine.
         let p = glass(0x1c1c1c, VEIL);
-        assert!((p & 255) <= 3 && p >> 24 >= VEIL);
+        assert!((p & 255) <= 4 && p >> 24 >= VEIL);
     }
 
     #[test]
     fn white_text_stays_white_and_its_edges_melt() {
-        assert_eq!(glass(0x00ffffff, VEIL) >> 24, 255);
+        assert_eq!(glass(0x00ffffff, VEIL), 0xffffffff);
         for back in [0, 90, 255] {
             // Un bord de lettre, à moitié couvert, sur le gris de Windows.
             let half = (255 + GREY) / 2;
             let got = over(glass(half << 16 | half << 8 | half, VEIL), back);
             let want = 255 / 2 + over(VEIL << 24, back) / 2;
-            assert!(got.abs_diff(want) <= 14, "fond {back} : {got} au lieu de {want}");
+            assert!(got.abs_diff(want) <= 2, "fond {back} : {got} au lieu de {want}");
         }
     }
 

@@ -1,0 +1,219 @@
+//! Les fenêtres de dossiers : le flou de Windows passe derrière toute la fenêtre, et plus seulement derrière ses onglets.
+use crate::liens::*;
+use crate::is_on;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use windows_core::{w, BOOL, PCWSTR};
+
+/// Ce qu'on retient d'une fenêtre, pour la rendre à Windows telle qu'il la voulait.
+#[derive(Clone, Copy, Default)]
+struct Frame {
+    /// Notre place est prise dans ses messages.
+    held: bool,
+    /// Le verre est posé.
+    glass: bool,
+    /// Le fond et le cadre voulus par Windows.
+    kind: Option<i32>,
+    edge: Option<[i32; 4]>,
+}
+static ALL: Mutex<Option<HashMap<isize, Frame>>> = Mutex::new(None);
+
+fn with<T>(f: impl FnOnce(&mut HashMap<isize, Frame>) -> T) -> T {
+    f(ALL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+}
+
+pub fn is_class(h: HWND, name: &str) -> bool {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) }.max(0) as usize;
+    n == name.len() && b[..n].iter().zip(name.bytes()).all(|(a, b)| *a == b as u16)
+}
+/// La fenêtre de dossier qui contient ce morceau.
+pub fn folder(h: HWND) -> Option<HWND> {
+    thread_local!(static LAST: Cell<(isize, bool)> = const { Cell::new((0, false)) });
+    if h.0.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let key = root.0 as isize;
+    if key == 0 {
+        return None;
+    }
+    let (last, ours) = LAST.get();
+    let ours = if last == key { ours } else { is_class(root, "CabinetWClass") };
+    LAST.set((key, ours));
+    ours.then_some(root)
+}
+/// Ce morceau est-il à peindre en verre ? La première fois qu'une fenêtre se dessine, elle est prise en main.
+pub fn is_glass(h: HWND) -> bool {
+    if !is_on() {
+        return false;
+    }
+    let Some(root) = folder(h) else { return false };
+    if !with(|a| a.get(&(root.0 as isize)).is_some_and(|f| f.held)) {
+        hold(root);
+    }
+    with(|a| a.get(&(root.0 as isize)).is_some_and(|f| f.held))
+}
+
+/// Notre message : la fenêtre se met en verre, ou redevient celle de Windows, selon ce qui est demandé à cet instant.
+fn tend_message() -> u32 {
+    static M: OnceLock<u32> = OnceLock::new();
+    *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("GlassDeskDossier")) })
+}
+/// Prend place dans les messages de cette fenêtre. Seulement depuis son propre fil.
+fn hold(root: HWND) {
+    unsafe {
+        if GetWindowThreadProcessId(root, None) != GetCurrentThreadId() || !SetWindowSubclass(root, Some(on_message), 1, 0).as_bool() {
+            return;
+        }
+        with(|a| a.entry(root.0 as isize).or_default().held = true);
+        let _ = PostMessageW(Some(root), tend_message(), WPARAM(0), LPARAM(0));
+    }
+}
+unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    match msg {
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(h, Some(on_message), 1);
+            with(|a| a.remove(&(h.0 as isize)));
+        }
+        // Le flou de Windows s'éteint quand une fenêtre n'est plus devant : pour lui, celle-ci l'est toujours.
+        WM_NCACTIVATE if with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.glass)) => {
+            DefSubclassProc(h, msg, WPARAM(1), lp);
+            return LRESULT(1);
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            crate::hint();
+        }
+        m if m == tend_message() => {
+            crate::safely(|| tend(h));
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefSubclassProc(h, msg, wp, lp)
+}
+pub fn redraw(h: HWND, now: bool) {
+    let how = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN;
+    let _ = unsafe { RedrawWindow(Some(h), None, None, if now { how | RDW_UPDATENOW } else { how }) };
+}
+/// Le bord de la fenêtre, là où le verre prend la lumière.
+const RIM: u32 = 0x0058_5858;
+fn tend(h: HWND) {
+    let (on, f) = (is_on(), with(|a| a.get(&(h.0 as isize)).copied().unwrap_or_default()));
+    if on == f.glass {
+        return;
+    }
+    if on {
+        let kind = f.kind.or_else(|| attribute(h, DWMWA_SYSTEMBACKDROP_TYPE));
+        // D'abord tout repeindre sur fond sombre, puis laisser passer la lumière : rien ne clignote.
+        redraw(h, true);
+        with(|a| {
+            let e = a.entry(h.0 as isize).or_default();
+            (e.glass, e.kind) = (true, kind);
+        });
+        set_edge(h, [-1; 4]);
+        set_attribute(h, DWMWA_SYSTEMBACKDROP_TYPE, 3);
+        set_attribute(h, DWMWA_BORDER_COLOR, RIM as i32);
+        let _ = unsafe { DefSubclassProc(h, WM_NCACTIVATE, WPARAM(1), LPARAM(0)) };
+    } else {
+        with(|a| a.entry(h.0 as isize).or_default().glass = false);
+        set_attribute(h, DWMWA_SYSTEMBACKDROP_TYPE, f.kind.unwrap_or(4));
+        // La couleur que Windows choisit de lui-même.
+        set_attribute(h, DWMWA_BORDER_COLOR, -1);
+        set_edge(h, f.edge.unwrap_or_else(|| [0, 0, top(h), 0]));
+        redraw(h, true);
+    }
+}
+/// Les fenêtres de dossiers de ce programme.
+fn all() -> Vec<HWND> {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == GetCurrentProcessId() && is_class(h, "CabinetWClass") {
+            (*(to.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
+    }
+    let mut v: Vec<HWND> = vec![];
+    let _ = unsafe { EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize)) };
+    v
+}
+pub fn any() -> bool {
+    !all().is_empty()
+}
+/// Toutes se mettent à jour.
+pub fn tell_all() {
+    for h in all() {
+        if with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.held)) {
+            let _ = unsafe { PostMessageW(Some(h), tend_message(), WPARAM(0), LPARAM(0)) };
+        } else if is_on() {
+            // Pas encore prise en main : elle le sera en se redessinant.
+            redraw(h, false);
+        }
+    }
+}
+/// La hauteur du cadre que Windows donne à ses onglets : jusqu'où commence le contenu. Sert quand on est arrivé après lui.
+fn top(h: HWND) -> i32 {
+    unsafe {
+        let (mut all, mut inner, mut client) = (RECT::default(), RECT::default(), RECT::default());
+        let Ok(tab) = FindWindowExW(Some(h), None, w!("ShellTabWindowClass"), PCWSTR::null()) else { return 0 };
+        let _ = (GetWindowRect(h, &mut all), GetWindowRect(tab, &mut inner), GetClientRect(h, &mut client));
+        (inner.top - all.top).clamp(0, client.bottom)
+    }
+}
+
+fn attribute(h: HWND, what: DWMWINDOWATTRIBUTE) -> Option<i32> {
+    let mut v = 0i32;
+    unsafe { DwmGetWindowAttribute(h, what, &mut v as *mut _ as *mut _, 4) }.is_ok().then_some(v)
+}
+fn set_attribute(h: HWND, what: DWMWINDOWATTRIBUTE, v: i32) {
+    let _ = unsafe { DwmSetWindowAttribute(h, what, &v as *const _ as *const _, 4) };
+}
+fn set_edge(h: HWND, m: [i32; 4]) {
+    let _ = unsafe { DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: m[0], cxRightWidth: m[1], cyTopHeight: m[2], cyBottomHeight: m[3] }) };
+}
+/// Windows règle le cadre d'une fenêtre de dossier : c'est noté, et le nôtre reste. `true` : ne pas le laisser faire.
+pub fn wants_edge(h: HWND, m: [i32; 4]) -> bool {
+    if folder(h) != Some(h) {
+        return false;
+    }
+    with(|a| {
+        let f = a.entry(h.0 as isize).or_default();
+        f.edge = Some(m);
+        f.glass
+    })
+}
+/// Pareil pour son fond.
+pub fn wants_kind(h: HWND, v: i32) -> bool {
+    if folder(h) != Some(h) {
+        return false;
+    }
+    with(|a| {
+        let f = a.entry(h.0 as isize).or_default();
+        f.kind = Some(v);
+        f.glass
+    })
+}
+
+/// Windows est-il en sombre ? En clair, ses textes sont noirs : ils ne se liraient pas sur du verre sombre.
+pub fn is_dark() -> bool {
+    unsafe {
+        let (mut v, mut n) = (1u32, 4u32);
+        let r = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n));
+        let mut c = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, c.cbSize, Some(&mut c as *mut _ as *mut _), Default::default());
+        r.0 == 0 && v == 0 && c.dwFlags.0 & HCF_HIGHCONTRASTON.0 == 0
+    }
+}
+/// Une petite fenêtre que Windows pose dans un dossier, comme celle pour renommer : opaque, sinon son texte se perdrait.
+pub fn make_solid(h: HWND) {
+    unsafe {
+        let s = GetWindowLongW(h, GWL_EXSTYLE);
+        if s as u32 & WS_EX_LAYERED.0 == 0 {
+            SetWindowLongW(h, GWL_EXSTYLE, s | WS_EX_LAYERED.0 as i32);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            redraw(h, false);
+        }
+    }
+}

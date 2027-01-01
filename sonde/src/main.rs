@@ -84,7 +84,7 @@ fn pid(h: HWND) -> u32 {
 }
 fn doors() -> Vec<HWND> {
     let (mut v, mut last) = (vec![], None);
-    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("SondePorte"), None) } {
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("GlassDeskDossiers1"), None) } {
         if h.is_invalid() || v.contains(&h) {
             break;
         }
@@ -98,7 +98,7 @@ fn door_in(p: u32) -> Option<HWND> {
 }
 fn order(h: HWND, n: u32, v: usize) {
     if let Some(d) = door_in(pid(h)) {
-        let r = unsafe { SendMessageTimeoutW(d, WM_APP + n, WPARAM(v), LPARAM(0), SMTO_NORMAL, 20000, None) };
+        let r = unsafe { SendMessageTimeoutW(d, WM_APP + n, WPARAM(v), LPARAM(std::process::id() as isize), SMTO_NORMAL, 20000, None) };
         println!("ordre {n} {v} au programme {} : {}", pid(h), r.0);
     } else {
         println!("ordre {n} {v} : pas de porte dans {}", pid(h));
@@ -112,7 +112,7 @@ fn redraw(h: HWND) {
 }
 fn inject(h: HWND) {
     unsafe {
-        let path = std::env::current_exe().unwrap().with_file_name("intrus.dll");
+        let path = std::env::current_exe().unwrap().with_file_name("dossiers.dll");
         let p = wide(&path.display().to_string());
         let m = LoadLibraryW(PCWSTR(p.as_ptr())).expect("bibliothèque");
         let f: HOOKPROC = std::mem::transmute(GetProcAddress(m, s!("entrer")));
@@ -123,7 +123,7 @@ fn inject(h: HWND) {
             let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
             door_in(pid(h)).is_some()
         });
-        println!("entré en {t:?} ms");
+        println!("entré dans {} en {t:?} ms", pid(h));
         if let Ok(k) = k {
             let _ = UnhookWindowsHookEx(k);
         }
@@ -196,93 +196,88 @@ fn main() {
         let _ = std::fs::write(format!("{d}\\Note {n:02}.txt"), "bonjour");
     }
     backdrop();
-    let what = std::env::args().nth(1).unwrap_or_default();
-    match what.as_str() {
-        "flou" => {
-            let h = open(d);
-            println!("dossier dans {}", pid(h));
-            let away = |on: bool| unsafe {
-                let _ = SetForegroundWindow(if on { bar } else { h });
-                pause(900);
-            };
-            for (m, t) in [(0, 1), (0, 0), (-1, 0)] {
-                extend(h, m);
-                backdrop_type(h, t);
-                for (n, state, color) in [("3", 3, 0u32), ("4", 4, 0x80000000)] {
-                    accent(h, state, 0, color);
-                    redraw(h);
-                    shot(h, &format!("marge{}-type{t}-accent{n}", -m));
-                }
-                away(true);
-                shot(h, &format!("marge{}-type{t}-inactive", -m));
-                away(false);
-                accent(h, 0, 0, 0);
-            }
-            extend(h, -1);
-            backdrop_type(h, 3);
-            redraw(h);
-            shot(h, "z3-active");
-            away(true);
-            shot(h, "z3-inactive");
-            close(h);
-        }
-        _ => {
-            let h = open(d);
-            println!("dossier dans {}", pid(h));
-            inject(h);
-            order(h, 1, 0);
-            order(h, 4, 0);
-            extend(h, -1);
-            backdrop_type(h, 1);
-            accent(h, 4, 0, 0x99000000);
-            redraw(h);
-            order(h, 2, 1);
-            shot(h, "e-repos");
-            // Survolée, choisie, puis plusieurs à la fois.
-            point(300, 260, false);
-            order(h, 2, 2);
-            shot(h, "f-survol");
-            point(300, 260, true);
-            order(h, 2, 3);
-            shot(h, "g-choisie");
-            point(300, 400, false);
-            point(140, 380, false);
-            order(h, 2, 4);
-            shot(h, "h-volet");
-            point(520, 179, false);
-            order(h, 2, 5);
-            shot(h, "i-entete");
-            // Le volet « Détails », tout à droite des commandes.
-            point(910, 143, true);
-            pause(2500);
-            shot(h, "j-details");
-            tree(h, 0);
-            order(h, 5, 0);
-            pause(1500);
-            // Une seconde fenêtre : même programme ?
-            for (n, w) in [("k-accueil", "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"), ("l-galerie", "shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"), ("m-pc", "shell:MyComputerFolder")] {
-                let k = open(w);
-                println!("{n} dans {}", pid(k));
-                if door_in(pid(k)).is_none() {
-                    inject(k);
-                    order(k, 1, 0);
-                    order(k, 4, 0);
-                }
-                extend(k, -1);
-                backdrop_type(k, 1);
-                accent(k, 4, 0, 0x99000000);
-                redraw(k);
-                pause(1500);
-                shot(k, n);
-                order(k, 2, 6);
-                if n != "m-pc" {
-                    tree(k, 0);
-                    order(k, 5, 0);
-                    pause(1500);
-                }
-                close(k);
-            }
-            println!("explorateur toujours là : {}", folders().len());
-        }
+    let glass = |h: HWND| {
+        inject(h);
+        order(h, 1, 1);
+        pause(1800);
+    };
+    let h = open(d);
+    shot(h, "a-de-windows");
+    glass(h);
+    shot(h, "b-en-verre");
+    point(300, 260, false);
+    shot(h, "c-survol");
+    point(300, 260, true);
+    point(330, 316, false);
+    shot(h, "d-choisie");
+    point(140, 380, false);
+    shot(h, "e-volet");
+    point(560, 94, false);
+    shot(h, "f-adresse");
+    point(560, 179, false);
+    shot(h, "g-entete");
+    // Renommer, puis l'adresse à écrire.
+    point(300, 288, true);
+    key("f2");
+    pause(700);
+    shot(h, "h-renommer");
+    key("esc");
+    point(700, 94, true);
+    pause(600);
+    shot(h, "i-adresse-ouverte");
+    key("esc");
+    key("esc");
+    point(910, 143, true);
+    pause(2500);
+    shot(h, "j-details");
+    // Plus devant.
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::keybd_event(0x12, 0, Default::default(), 0);
+        println!("la barre passe devant : {:?}", SetForegroundWindow(bar));
+        windows::Win32::UI::Input::KeyboardAndMouse::keybd_event(0x12, 0, windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_KEYUP, 0);
+        pause(1200);
+        println!("devant : {}", describe(front()));
     }
+    shot(h, "k-pas-devant");
+    unsafe {
+        let _ = SetForegroundWindow(h);
+        let _ = MoveWindow(h, 20, 20, 700, 480, true);
+    }
+    pause(900);
+    shot(h, "l-plus-petite");
+    unsafe {
+        let _ = MoveWindow(h, 40, 30, 940, 620, true);
+    }
+    pause(900);
+    order(h, 30, 0);
+    order(h, 1, 0);
+    pause(1500);
+    point(300, 700, false);
+    shot(h, "m-rendue");
+    order(h, 1, 1);
+    pause(1500);
+    shot(h, "n-rallumee");
+    close(h);
+    for (n, w) in [("o-accueil", "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"), ("p-galerie", "shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"), ("q-pc", "shell:MyComputerFolder"), ("r-images", "C:\\Windows\\Web\\Wallpaper\\Windows"), ("s-panneau", "shell:ControlPanelFolder")] {
+        let k = open(w);
+        glass(k);
+        shot(k, n);
+        if n == "o-accueil" {
+            order(k, 30, 0);
+            pause(600);
+        }
+        close(k);
+    }
+    println!("explorateur toujours là : {}, {}", folders().len(), pid(bar) != 0 && unsafe { IsWindow(Some(bar)) }.as_bool());
+}
+/// Une touche.
+fn key(k: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let k = if k == "f2" { VK_F2 } else { VK_ESCAPE };
+    unsafe {
+        keybd_event(k.0 as u8, 0, Default::default(), 0);
+        pause(40);
+        keybd_event(k.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+    pause(400);
 }

@@ -35,10 +35,8 @@ const FILL: usize = 5;
 const OUT: usize = 6;
 const EXTEND: usize = 7;
 const ATTRIBUTE: usize = 8;
-/// La même que `COPY`, pour la bibliothèque qui dessine les défilements.
-const COPY_BARS: usize = 9;
 /// Le nom de chaque fonction, et où elle est.
-const NAMES: [(&CStr, PCWSTR); 10] = [
+const NAMES: [(&CStr, PCWSTR); 9] = [
     (c"BeginBufferedPaint", w!("uxtheme.dll")),
     (c"EndBufferedPaint", w!("uxtheme.dll")),
     (c"DrawThemeBackground", w!("uxtheme.dll")),
@@ -48,7 +46,6 @@ const NAMES: [(&CStr, PCWSTR); 10] = [
     (c"ExtTextOutW", w!("gdi32.dll")),
     (c"DwmExtendFrameIntoClientArea", w!("dwmapi.dll")),
     (c"DwmSetWindowAttribute", w!("dwmapi.dll")),
-    (c"BitBlt", w!("gdi32.dll")),
 ];
 /// Les nôtres, dans le même ordre.
 fn ours(n: usize) -> usize {
@@ -61,7 +58,6 @@ fn ours(n: usize) -> usize {
         FILL => fill as *const () as usize,
         OUT => out as *const () as usize,
         EXTEND => extend as *const () as usize,
-        COPY_BARS => copy_bars as *const () as usize,
         _ => attribute as *const () as usize,
     }
 }
@@ -148,27 +144,17 @@ fn bits(key: isize) -> Option<(&'static mut [u32], usize, usize, usize)> {
 /// Le volet de gauche et les défilements passent par leur propre mémoire, et arrivent à l'écran par ici.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "system" fn copy(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32) -> BOOL {
-    let on = if is_on() { WindowFromDC(to) } else { HWND::default() };
-    let scroll = !on.0.is_null() && is_class(on, "ScrollBar");
-    copied(to, x, y, w, h, from, a, b, how, on, scroll || !on.0.is_null() && is_class(on, "SysTreeView32"), scroll)
-}
-/// Le défilement au bord du volet : Windows le dessine à part, et le dit opaque.
-#[allow(clippy::too_many_arguments)]
-unsafe extern "system" fn copy_bars(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32) -> BOOL {
-    let on = if is_on() { WindowFromDC(to) } else { HWND::default() };
-    copied(to, x, y, w, h, from, a, b, how, on, !on.0.is_null() && is_class(on, "SysTreeView32"), true)
-}
-#[allow(clippy::too_many_arguments)]
-unsafe fn copied(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32, on: HWND, ours: bool, solid: bool) -> BOOL {
     let go = real!(COPY, Copy9);
-    if ours && how == SRCCOPY.0 && w > 0 && h > 0 && is_glass(on) {
+    let on = if is_on() && how == SRCCOPY.0 && w > 0 && h > 0 { WindowFromDC(to) } else { HWND::default() };
+    let scroll = !on.0.is_null() && is_class(on, "ScrollBar");
+    if (scroll || !on.0.is_null() && is_class(on, "SysTreeView32")) && is_glass(on) {
         scale(on);
         let mut done = None;
         safely(|| {
             done = sheet(w, h, |dc, all| {
                 let _ = go(dc, 0, 0, w, h, from, a, b, how);
                 let _ = GdiFlush();
-                glaze(all, w as usize, w as usize, h as usize, solid);
+                glaze(all, w as usize, w as usize, h as usize, scroll);
                 go(to, x, y, w, h, dc, 0, 0, how)
             })
         });
@@ -467,13 +453,12 @@ unsafe extern "system" fn attribute(h: HWND, what: u32, v: *const c_void, n: u32
 // ---------------- Prendre place ----------------
 
 /// Qui passe par nous, et pour quoi.
-const WHO: [(&str, &[usize]); 13] = [
+const WHO: [(&str, &[usize]); 12] = [
     ("duser.dll", &[END, BEGIN]),
     ("dui70.dll", &[THEME_EX, THEME, EXTEND, ATTRIBUTE]),
     ("comctl32.dll", &[COPY, THEME, THEME_EX, FILL, OUT]),
     ("explorerframe.dll", &[FILL, OUT, EXTEND, ATTRIBUTE]),
     ("shlwapi.dll", &[OUT]),
-    ("uxtheme.dll", &[COPY_BARS, FILL, OUT]),
     ("shell32.dll", &[EXTEND, ATTRIBUTE]),
     ("windows.ui.fileexplorer.dll", &[EXTEND, ATTRIBUTE]),
     ("fileexplorerextensions.dll", &[EXTEND, ATTRIBUTE]),

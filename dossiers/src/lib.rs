@@ -71,13 +71,14 @@ mod entree {
         HINSTANCE(m.0)
     }
 
+    /// Son fil est lancé. Partie, elle peut revenir : la même version, si GlassDesk en reprend une ancienne.
+    static IN: AtomicBool = AtomicBool::new(false);
     /// C'est par ici que Windows la fait entrer dans l'explorateur, à la demande de GlassDesk. Ensuite, elle y reste.
     ///
     /// # Safety
     /// Appelée par Windows, comme tout crochet.
     #[no_mangle]
     pub unsafe extern "system" fn entrer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-        static IN: AtomicBool = AtomicBool::new(false);
         if !IN.swap(true, SeqCst) {
             me();
             #[cfg(feature = "essai")]
@@ -97,6 +98,7 @@ mod entree {
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
         }
+        IN.store(false, SeqCst);
     }
     static DOOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
     static TRIES: AtomicU32 = AtomicU32::new(0);

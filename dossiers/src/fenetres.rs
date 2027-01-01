@@ -240,6 +240,8 @@ pub fn buttons(h: HWND) -> Option<(RECT, [(i32, i32); 3])> {
             *e = if e.1 == 0 { (x - r.left, x - r.left + 1) } else { (e.0, x - r.left + 1) };
         }
         let (x, y) = (all.left - at.x, all.top - at.y);
+        // Agrandie, la fenêtre dépasse de l'écran : Windows compte ce bord, mais dessine ses boutons dessous.
+        let y = y + (-r.top - y).max(0);
         Some((RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }, each))
     }
 }

@@ -468,15 +468,23 @@ fn weight(pid: u32) -> (i64, f64) {
 /// Windows + E, encore et encore, sans verre puis avec : que reste-t-il après chaque fenêtre ?
 fn memory(bar: HWND) {
     let p = pid(bar);
+    let keys = || {
+        type_all(&["win+e".to_string()]);
+    };
     let turn = |n: usize| {
+        let mut opened = 0;
         for _ in 0..n {
             let old = folders();
-            chord(0x5B, b'E');
+            keys();
             let mut new = HWND::default();
-            until(8000, || {
+            until(5000, || {
                 new = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
                 !new.is_invalid()
             });
+            if new.is_invalid() {
+                continue;
+            }
+            opened += 1;
             pause(1100);
             unsafe {
                 let _ = PostMessageW(Some(new), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -485,9 +493,10 @@ fn memory(bar: HWND) {
             pause(250);
         }
         pause(1500);
-        weight(p).0
+        format!("{} Mo ({opened}/{n})", weight(p).0)
     };
     println!("au départ : {} Mo", weight(p).0);
+    println!("devant : {}", describe(front()));
     println!("sans verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
     inject(bar);
     order(bar, 1, 1);
@@ -495,7 +504,7 @@ fn memory(bar: HWND) {
     order(bar, 1, 0);
     println!("éteint, 4 puis 8 : {} {}", turn(4), turn(8));
     order(bar, 1, 1);
-    chord(0x5B, b'E');
+    keys();
     pause(9000);
     let (a, t) = (weight(p).1, std::time::Instant::now());
     pause(8000);

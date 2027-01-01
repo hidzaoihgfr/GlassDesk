@@ -208,6 +208,9 @@ fn main() {
     if what == "menus" {
         return menus(d);
     }
+    if what == "memoire" {
+        return memory(bar);
+    }
     if what == "zoom" {
         for (n, step) in [("125", 1), ("150", 2)] {
             println!("agrandi à {n} % : {}", zoom(step));
@@ -453,4 +456,49 @@ fn zoom(step: i32) -> bool {
         pause(3500);
         ok
     }
+}
+
+/// Ce que pèse l'explorateur de la barre, en mégaoctets, et le temps de processeur qu'il a déjà pris.
+fn weight(pid: u32) -> (i64, f64) {
+    let o = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Id {pid}; '{{0}} {{1}}' -f [int]($p.PrivateMemorySize64 / 1MB), $p.TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)")]).output();
+    let t = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let mut n = t.split(' ');
+    (n.next().and_then(|v| v.parse().ok()).unwrap_or(0), n.next().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+}
+/// Windows + E, encore et encore, sans verre puis avec : que reste-t-il après chaque fenêtre ?
+fn memory(bar: HWND) {
+    let p = pid(bar);
+    let turn = |n: usize| {
+        for _ in 0..n {
+            let old = folders();
+            chord(0x5B, b'E');
+            let mut new = HWND::default();
+            until(8000, || {
+                new = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
+                !new.is_invalid()
+            });
+            pause(1100);
+            unsafe {
+                let _ = PostMessageW(Some(new), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            until(4000, || !unsafe { IsWindow(Some(new)) }.as_bool());
+            pause(250);
+        }
+        pause(1500);
+        weight(p).0
+    };
+    println!("au départ : {} Mo", weight(p).0);
+    println!("sans verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
+    inject(bar);
+    order(bar, 1, 1);
+    println!("en verre, 4 puis 8 et 8 : {} {} {}", turn(4), turn(8), turn(8));
+    order(bar, 1, 0);
+    println!("éteint, 4 puis 8 : {} {}", turn(4), turn(8));
+    order(bar, 1, 1);
+    chord(0x5B, b'E');
+    pause(9000);
+    let (a, t) = (weight(p).1, std::time::Instant::now());
+    pause(8000);
+    println!("au repos, un dossier en verre ouvert : {:.2} % d'un cœur", (weight(p).1 - a) / t.elapsed().as_secs_f64() * 100.0);
+    println!("explorateur toujours là : {}", pid(unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default()) == p);
 }

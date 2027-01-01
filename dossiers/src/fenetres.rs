@@ -11,6 +11,9 @@ use windows_core::{w, BOOL, PCWSTR};
 struct Frame {
     /// Notre place est prise dans ses messages.
     held: bool,
+    /// Le fil qui la tient.
+    thread: u32,
+    closing: bool,
     /// Le verre est posé.
     glass: bool,
     /// Le fond et le cadre voulus par Windows.
@@ -69,12 +72,23 @@ fn hold(root: HWND) {
         if !is_new || GetWindowThreadProcessId(root, None) != GetCurrentThreadId() || !SetWindowSubclass(root, Some(on_message), 1, 0).as_bool() {
             return;
         }
-        with(|a| a.entry(root.0 as isize).or_default().held = true);
+        with(|a| {
+            let f = a.entry(root.0 as isize).or_default();
+            (f.held, f.thread) = (true, GetCurrentThreadId());
+        });
         let _ = PostMessageW(Some(root), tend_message(), WPARAM(0), LPARAM(0));
     }
 }
 unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     match msg {
+        // Elle se ferme, et ses morceaux sont encore là : c'est le moment de les lâcher. Retenus, ils resteraient en mémoire pour toujours.
+        WM_DESTROY => {
+            let me = GetCurrentThreadId();
+            with(|a| a.entry(h.0 as isize).or_default().closing = true);
+            if with(|a| !a.values().any(|f| f.thread == me && !f.closing)) {
+                crate::safely(crate::morceaux::let_go);
+            }
+        }
         WM_NCDESTROY => {
             let _ = RemoveWindowSubclass(h, Some(on_message), 1);
             with(|a| a.remove(&(h.0 as isize)));
@@ -264,6 +278,11 @@ fn all() -> Vec<HWND> {
 }
 pub fn any() -> bool {
     !all().is_empty()
+}
+/// Ce fil tient-il une fenêtre de dossier, qui n'est pas en train de se fermer ?
+pub fn is_mine() -> bool {
+    let me = unsafe { GetCurrentThreadId() };
+    all().into_iter().any(|h| unsafe { GetWindowThreadProcessId(h, None) } == me && !with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.closing)))
 }
 /// Toutes se mettent à jour.
 pub fn tell_all() {

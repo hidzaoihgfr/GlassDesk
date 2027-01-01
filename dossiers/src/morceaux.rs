@@ -372,6 +372,19 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     LRESULT(1)
 }
+/// La dernière fenêtre de ce fil se ferme : plus rien n'y est retenu.
+pub fn let_go() {
+    give_back();
+    let w = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.asked = false, std::mem::take(&mut h.window)).1).unwrap_or_default());
+    if !w.0.is_null() {
+        let _ = unsafe { DestroyWindow(w) };
+    }
+    CLOSED.set(true);
+}
+thread_local! {
+    /// Les dernières annonces de ce fil ne parlent que de morceaux qui s'en vont.
+    static CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// Chaque morceau de ce fil redevient comme Windows l'avait fait.
 fn give_back() {
     let (pieces, inks, _fresh) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.inks), std::mem::take(&mut h.fresh))).unwrap_or_default());
@@ -409,6 +422,13 @@ struct Watcher {
 }
 impl Watcher_Impl {
     fn seen(&self, e: &VisualElement, gone: bool) {
+        if CLOSED.get() {
+            // Windows réutilise parfois le même fil pour une fenêtre suivante.
+            if gone || !crate::fenetres::is_mine() {
+                return;
+            }
+            CLOSED.set(false);
+        }
         window();
         if gone {
             // Lâché hors de l'emprunt : cela peut rappeler cette bibliothèque.

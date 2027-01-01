@@ -35,8 +35,10 @@ const FILL: usize = 5;
 const OUT: usize = 6;
 const EXTEND: usize = 7;
 const ATTRIBUTE: usize = 8;
+/// La même que `COPY`, pour la bibliothèque qui dessine les défilements.
+const COPY_BARS: usize = 9;
 /// Le nom de chaque fonction, et où elle est.
-const NAMES: [(&CStr, PCWSTR); 9] = [
+const NAMES: [(&CStr, PCWSTR); 10] = [
     (c"BeginBufferedPaint", w!("uxtheme.dll")),
     (c"EndBufferedPaint", w!("uxtheme.dll")),
     (c"DrawThemeBackground", w!("uxtheme.dll")),
@@ -46,6 +48,7 @@ const NAMES: [(&CStr, PCWSTR); 9] = [
     (c"ExtTextOutW", w!("gdi32.dll")),
     (c"DwmExtendFrameIntoClientArea", w!("dwmapi.dll")),
     (c"DwmSetWindowAttribute", w!("dwmapi.dll")),
+    (c"BitBlt", w!("gdi32.dll")),
 ];
 /// Les nôtres, dans le même ordre.
 fn ours(n: usize) -> usize {
@@ -58,6 +61,7 @@ fn ours(n: usize) -> usize {
         FILL => fill as *const () as usize,
         OUT => out as *const () as usize,
         EXTEND => extend as *const () as usize,
+        COPY_BARS => copy_bars as *const () as usize,
         _ => attribute as *const () as usize,
     }
 }
@@ -144,26 +148,32 @@ fn bits(key: isize) -> Option<(&'static mut [u32], usize, usize, usize)> {
 /// Le volet de gauche et les défilements passent par leur propre mémoire, et arrivent à l'écran par ici.
 #[allow(clippy::too_many_arguments)]
 unsafe extern "system" fn copy(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32) -> BOOL {
+    let on = if is_on() { WindowFromDC(to) } else { HWND::default() };
+    let scroll = !on.0.is_null() && is_class(on, "ScrollBar");
+    copied(to, x, y, w, h, from, a, b, how, on, scroll || !on.0.is_null() && is_class(on, "SysTreeView32"), scroll)
+}
+/// Le défilement au bord du volet : Windows le dessine à part, et le dit opaque.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn copy_bars(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32) -> BOOL {
+    let on = if is_on() { WindowFromDC(to) } else { HWND::default() };
+    copied(to, x, y, w, h, from, a, b, how, on, !on.0.is_null() && is_class(on, "SysTreeView32"), true)
+}
+#[allow(clippy::too_many_arguments)]
+unsafe fn copied(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: i32, how: u32, on: HWND, ours: bool, solid: bool) -> BOOL {
     let go = real!(COPY, Copy9);
-    if how == SRCCOPY.0 && is_on() && w > 0 && h > 0 {
-        let on = WindowFromDC(to);
-        if !on.0.is_null() {
-            let (tree, scroll) = (is_class(on, "SysTreeView32"), is_class(on, "ScrollBar"));
-            if (tree || scroll) && is_glass(on) {
-                scale(on);
-                let mut done = None;
-                safely(|| {
-                    done = sheet(w, h, |dc, all| {
-                        let _ = go(dc, 0, 0, w, h, from, a, b, how);
-                        let _ = GdiFlush();
-                        glaze(all, w as usize, w as usize, h as usize, VEIL, scroll);
-                        go(to, x, y, w, h, dc, 0, 0, how)
-                    })
-                });
-                if let Some(r) = done.filter(|r| r.as_bool()) {
-                    return r;
-                }
-            }
+    if ours && how == SRCCOPY.0 && w > 0 && h > 0 && is_glass(on) {
+        scale(on);
+        let mut done = None;
+        safely(|| {
+            done = sheet(w, h, |dc, all| {
+                let _ = go(dc, 0, 0, w, h, from, a, b, how);
+                let _ = GdiFlush();
+                glaze(all, w as usize, w as usize, h as usize, VEIL, solid);
+                go(to, x, y, w, h, dc, 0, 0, how)
+            })
+        });
+        if let Some(r) = done.filter(|r| r.as_bool()) {
+            return r;
         }
     }
     go(to, x, y, w, h, from, a, b, how)
@@ -334,11 +344,51 @@ unsafe fn direct(dc: HDC, r: *const RECT, color: u32) -> bool {
         return false;
     }
     let (q, mut done) = (*r, false);
-    safely(|| done = darken(dc, q).is_some());
+    safely(|| {
+        done = darken(dc, q).is_some();
+        if is_class(h, "CabinetWClass") {
+            buttons(dc, h);
+        }
+    });
     done
 }
+/// Réduire, agrandir et fermer : Windows les dessine derrière la fenêtre, donc derrière le verre. Les voici devant.
+fn buttons(dc: HDC, h: HWND) -> Option<()> {
+    thread_local!(static MADE: RefCell<Option<((i32, i32, i32, bool), Picture)>> = const { RefCell::new(None) });
+    let (r, full) = crate::fenetres::buttons(h)?;
+    let scale = scale(h);
+    let (w, high) = (r.right - r.left, r.bottom - r.top);
+    let key = (w, high, (scale * 100.0) as i32, full);
+    MADE.with(|m| {
+        let mut m = m.try_borrow_mut().ok()?;
+        if m.as_ref().is_none_or(|m| m.0 != key) {
+            let p = Picture::new(w, high)?;
+            let all = unsafe { std::slice::from_raw_parts_mut(p.bits, (w * high) as usize) };
+            unsafe {
+                let font = CreateFontW(-((10.0 * scale).round() as i32), 0, 0, 0, 400, 0, 0, 0, Default::default(), Default::default(), Default::default(), ANTIALIASED_QUALITY, 0, w!("Segoe Fluent Icons"));
+                let old = SelectObject(p.dc, HGDIOBJ(font.0));
+                SetTextColor(p.dc, COLORREF(0x00ff_ffff));
+                SetBkMode(p.dc, TRANSPARENT);
+                for (i, sign) in [0xe921u16, if full { 0xe923 } else { 0xe922 }, 0xe8bb].into_iter().enumerate() {
+                    let mut s = SIZE::default();
+                    let _ = GetTextExtentPoint32W(p.dc, &[sign], &mut s);
+                    let (from, to) = (w * i as i32 / 3, w * (i as i32 + 1) / 3);
+                    let _ = TextOutW(p.dc, (from + to - s.cx) / 2, (high - s.cy) / 2, &[sign]);
+                }
+                let _ = GdiFlush();
+                SelectObject(p.dc, old);
+                let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+            // Du blanc, plus ou moins opaque.
+            all.iter_mut().for_each(|p| *p = (*p >> 8 & 255) * 0x0101_0101);
+            *m = Some((key, p));
+        }
+        let mix = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        unsafe { GdiAlphaBlend(dc, r.left, r.top, w, high, m.as_ref()?.1.dc, 0, 0, w, high, mix) }.as_bool().then_some(())
+    })
+}
 /// Du verre sombre, à la place de ce qu'il y avait.
-fn darken(dc: HDC, r: RECT) -> Option<()> {
+pub fn darken(dc: HDC, r: RECT) -> Option<()> {
     thread_local!(static DARK: RefCell<Option<Picture>> = const { RefCell::new(None) });
     DARK.with(|p| {
         let mut p = p.try_borrow_mut().ok()?;
@@ -397,12 +447,13 @@ unsafe extern "system" fn attribute(h: HWND, what: u32, v: *const c_void, n: u32
 // ---------------- Prendre place ----------------
 
 /// Qui passe par nous, et pour quoi.
-const WHO: [(&str, &[usize]); 12] = [
+const WHO: [(&str, &[usize]); 13] = [
     ("duser.dll", &[END, BEGIN]),
     ("dui70.dll", &[THEME_EX, THEME, EXTEND, ATTRIBUTE]),
     ("comctl32.dll", &[COPY, THEME, THEME_EX, FILL, OUT]),
     ("explorerframe.dll", &[FILL, OUT, EXTEND, ATTRIBUTE]),
     ("shlwapi.dll", &[OUT]),
+    ("uxtheme.dll", &[COPY_BARS, FILL, OUT]),
     ("shell32.dll", &[EXTEND, ATTRIBUTE]),
     ("windows.ui.fileexplorer.dll", &[EXTEND, ATTRIBUTE]),
     ("fileexplorerextensions.dll", &[EXTEND, ATTRIBUTE]),

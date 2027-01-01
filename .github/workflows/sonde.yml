@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        partie: [flou, uni]
+        partie: [flou, uni, coups]
     name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -46,7 +46,7 @@ jobs:
           "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
       # Sans carte graphique, Windows remplace le flou par une couleur unie. Ce réglage le lui fait dessiner quand même.
       - name: Le flou sans carte graphique
-        if: matrix.partie == 'flou'
+        if: matrix.partie != 'uni'
         shell: pwsh
         run: |
           reg add "HKLM\SOFTWARE\Microsoft\Windows\Dwm" /v ForceEffectMode /t REG_DWORD /d 2 /f
@@ -55,12 +55,20 @@ jobs:
           if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
           Start-Sleep 8
           Get-Process dwm, explorer | Format-Table Id, Name, StartTime
+      - name: Garder de quoi comprendre un plantage
+        shell: pwsh
+        run: |
+          $k = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\explorer.exe"
+          New-Item $k -Force | Out-Null
+          New-Item -ItemType Directory -Force C:\Plantages | Out-Null
+          Set-ItemProperty $k DumpFolder C:\Plantages; Set-ItemProperty $k DumpType 1 -Type DWord
+          Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
       - name: Sonder
         timeout-minutes: 5
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe
+          target\release\sonde.exe ${{ matrix.partie }}
           "code $LASTEXITCODE"
       - name: Ce que la bibliothèque a vu
         if: "!cancelled()"
@@ -69,6 +77,18 @@ jobs:
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
           Get-Content C:\Users\Public\glassdesk-dossiers.txt -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { "vu | $_" }
           Get-WinEvent -FilterHashtable @{ LogName = "Application"; Id = 1000, 1001 } -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { "incident | " + ($_.Message -replace "\s+", " ") }
+      - name: Les plantages
+        if: "!cancelled()"
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $a = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+          $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\$a\cdb.exe"
+          Get-ChildItem C:\Plantages -ErrorAction SilentlyContinue | Select-Object -First 2 | ForEach-Object {
+            "plantage | $($_.Name) $($_.Length)"
+            & $cdb -z $_.FullName -y "srv*C:\Symboles*https://msdl.microsoft.com/download/symbols;$pwd\target\release" -c ".exr -1; .ecxr; kn 40; !analyze -v; q" | ForEach-Object { "plantage | $_" }
+          }
       - name: Photos
         if: "!cancelled()"
         shell: pwsh

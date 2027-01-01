@@ -82,6 +82,7 @@ fn is_in(e: &DependencyObject, name: &str) -> bool {
 
 /// Un morceau, avec ce qu'il faudra rendre à Windows.
 struct Piece {
+    kind: Kind,
     what: DependencyObject,
     /// Chaque chose changée, et ce que c'était. `None` : Windows n'avait rien mis lui-même.
     was: RefCell<Vec<(DependencyProperty, Option<IInspectable>)>>,
@@ -112,8 +113,8 @@ impl Piece {
             self.what.cast::<Grid>()?.SetCornerRadius(round(r))
         }
     }
-    fn dress(&self, kind: Kind) -> Result<()> {
-        match kind {
+    fn dress(&self) -> Result<()> {
+        match self.kind {
             Kind::Button => self.bend(BUTTON),
             Kind::Plate => {
                 self.bend(PLATE)?;
@@ -319,7 +320,15 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         AGAIN => safely(|| {
             let all = HERE.with(|h| h.try_borrow_mut().map(|mut h| (h.asked = false, std::mem::take(&mut h.fresh)).1).unwrap_or_default());
             if is_on() {
-                all.iter().for_each(|e| drop(clear(e)));
+                for e in &all {
+                    clear(e);
+                }
+                let late: Vec<Rc<Piece>> = HERE.with(|h| h.try_borrow().map(|h| h.pieces.values().filter(|p| p.kind == Kind::Field).cloned().collect()).unwrap_or_default());
+                for p in late {
+                    if p.pane.try_borrow().is_ok_and(|p| p.is_none()) {
+                        let _ = p.dress();
+                    }
+                }
             }
         }),
         GIVE => safely(give_back),
@@ -339,22 +348,28 @@ fn give_back() {
     pieces.values().for_each(|p| p.undress());
     inks.iter().for_each(Ink::give_back);
 }
-fn each_thread(msg: u32) {
-    for t in THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let _ = unsafe { PostMessageW(Some(HWND(*t as *mut _)), msg, WPARAM(0), LPARAM(0)) };
-    }
-}
 /// Éteint : tout est rendu, et Windows cesse d'annoncer ce qu'il dessine.
 pub fn tell_all() {
-    if !is_on() && LINKED.swap(false, SeqCst) {
-        unlink();
-        each_thread(GIVE);
+    if !is_on() {
+        leave();
     }
 }
 pub fn leave() {
     if LINKED.swap(false, SeqCst) {
-        unlink();
-        each_thread(GIVE);
+        std::thread::spawn(|| {
+            // Rien de neuf ne commence avant que tout soit fini.
+            let _one = UNLINKING.lock().unwrap_or_else(|e| e.into_inner());
+            // Chaque fil rend d'abord ses morceaux : en les remettant en place, Windows les annonce encore.
+            let all: Vec<isize> = THREADS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            for t in all {
+                let _ = unsafe { SendMessageTimeoutW(HWND(t as *mut _), GIVE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 3000, None) };
+            }
+            for l in std::mem::take(&mut *LINKS.lock().unwrap_or_else(|e| e.into_inner())) {
+                let _ = unsafe { l.0 .0.UnadviseVisualTreeChange(&l.0 .1) };
+                // Une dernière annonce est peut-être encore en route : celui qui l'attend reste là. Il ne pèse rien.
+                std::mem::forget(l);
+            }
+        });
     }
 }
 
@@ -393,9 +408,9 @@ impl Watcher_Impl {
         if kind == Kind::Plate && !VisualTreeHelper::GetParent(&what).is_ok_and(|p| class(&p).ends_with(".AddressBarControl")) {
             return;
         }
-        let p = Rc::new(Piece { what, was: RefCell::default(), pane: RefCell::default() });
+        let p = Rc::new(Piece { kind, what, was: RefCell::default(), pane: RefCell::default() });
         let _old = HERE.with(|h| h.try_borrow_mut().ok().and_then(|mut h| h.pieces.insert(e.Handle, p.clone())));
-        if p.dress(kind).is_err() {
+        if p.dress().is_err() {
             // À moitié fait, ce serait pire que rien.
             p.undress();
         }
@@ -446,20 +461,15 @@ struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
 static LINKS: Mutex<Vec<Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>>> = Mutex::new(vec![]);
 static LINKED: AtomicBool = AtomicBool::new(false);
-fn unlink() {
-    let all = std::mem::take(&mut *LINKS.lock().unwrap_or_else(|e| e.into_inner()));
-    std::thread::spawn(move || {
-        for Shared((service, watcher)) in all {
-            let _ = unsafe { service.UnadviseVisualTreeChange(&watcher) };
-        }
-    });
-}
+static UNLINKING: Mutex<()> = Mutex::new(());
 
 /// Demande à Windows d'annoncer ce qu'il dessine, si ce n'est pas déjà fait. `false` : trop tôt, rien n'est encore dessiné ainsi.
 pub fn listen() -> bool {
     if LINKED.load(SeqCst) {
         return true;
     }
+    // Tout juste éteint : il rend encore ce qu'il avait changé.
+    let Ok(_one) = UNLINKING.try_lock() else { return false };
     type Attach = unsafe extern "system" fn(PCWSTR, u32, PCWSTR, PCWSTR, GUID, PCWSTR) -> HRESULT;
     const NOBODY: HRESULT = HRESULT(0x80070490u32 as i32);
     let mut path = [0u16; 520];
@@ -543,7 +553,9 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 
 #[cfg(feature = "essai")]
 pub fn dump_all() {
-    each_thread(DUMP);
+    for t in THREADS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let _ = unsafe { PostMessageW(Some(HWND(*t as *mut _)), DUMP, WPARAM(0), LPARAM(0)) };
+    }
 }
 #[cfg(feature = "essai")]
 fn dump() {

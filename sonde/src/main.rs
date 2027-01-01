@@ -196,79 +196,107 @@ fn main() {
         let _ = std::fs::write(format!("{d}\\Note {n:02}.txt"), "bonjour");
     }
     backdrop();
+    let what = std::env::args().nth(1).unwrap_or_default();
     let glass = |h: HWND| {
         inject(h);
         order(h, 1, 1);
         pause(1800);
     };
+    if what == "coups" {
+        return wear(d);
+    }
     let h = open(d);
     shot(h, "a-de-windows");
     glass(h);
     shot(h, "b-en-verre");
-    point(300, 260, false);
-    shot(h, "c-survol");
     point(300, 260, true);
     point(330, 316, false);
-    shot(h, "d-choisie");
+    shot(h, "c-choisie-et-survol");
+    point(945, 46, false);
+    shot(h, "d-sur-fermer");
+    point(903, 46, false);
+    shot(h, "e-sur-agrandir");
     point(140, 380, false);
-    shot(h, "e-volet");
-    point(560, 94, false);
-    shot(h, "f-adresse");
-    point(560, 179, false);
-    shot(h, "g-entete");
-    // Renommer, puis l'adresse à écrire.
-    point(300, 288, true);
-    key("f2");
-    pause(700);
-    shot(h, "h-renommer");
-    key("esc");
     point(700, 94, true);
     pause(600);
-    shot(h, "i-adresse-ouverte");
+    shot(h, "f-adresse-ouverte");
     key("esc");
     key("esc");
-    point(910, 143, true);
-    pause(2500);
-    shot(h, "j-details");
-    // Plus devant.
     unsafe {
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::keybd_event(0x12, 0, Default::default(), 0);
-        println!("la barre passe devant : {:?}", SetForegroundWindow(bar));
-        windows::Win32::UI::Input::KeyboardAndMouse::keybd_event(0x12, 0, windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_KEYUP, 0);
-        pause(1200);
-        println!("devant : {}", describe(front()));
-    }
-    shot(h, "k-pas-devant");
-    unsafe {
-        let _ = SetForegroundWindow(h);
         let _ = MoveWindow(h, 20, 20, 700, 480, true);
     }
     pause(900);
-    shot(h, "l-plus-petite");
+    shot(h, "g-plus-petite");
+    // Le défilement du volet, tiré à la souris.
     unsafe {
+        let _ = MoveWindow(h, 40, 30, 940, 500, true);
+    }
+    pause(600);
+    wheel(140, 380, -3);
+    shot(h, "h-volet-defile");
+    unsafe {
+        let _ = ShowWindow(h, SW_MAXIMIZE);
+    }
+    pause(1200);
+    photo("i-agrandie");
+    // Un nouvel onglet : l'accueil.
+    chord(0x11, b'T');
+    pause(2500);
+    photo("j-nouvel-onglet");
+    unsafe {
+        let _ = ShowWindow(h, SW_RESTORE);
         let _ = MoveWindow(h, 40, 30, 940, 620, true);
     }
     pause(900);
+    shot(h, "k-accueil");
+    tree(h, 0);
     order(h, 30, 0);
     order(h, 1, 0);
     pause(1500);
-    point(300, 700, false);
-    shot(h, "m-rendue");
+    shot(h, "l-rendue");
     order(h, 1, 1);
     pause(1500);
-    shot(h, "n-rallumee");
+    shot(h, "m-rallumee");
     close(h);
-    for (n, w) in [("o-accueil", "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"), ("p-galerie", "shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"), ("q-pc", "shell:MyComputerFolder"), ("r-images", "C:\\Windows\\Web\\Wallpaper\\Windows"), ("s-panneau", "shell:ControlPanelFolder")] {
+    for (n, w) in [("n-pc", "shell:MyComputerFolder"), ("o-panneau", "shell:ControlPanelFolder"), ("p-corbeille", "shell:RecycleBinFolder")] {
         let k = open(w);
         glass(k);
         shot(k, n);
-        if n == "o-accueil" {
-            order(k, 30, 0);
-            pause(600);
-        }
         close(k);
     }
     println!("explorateur toujours là : {}, {}", folders().len(), pid(bar) != 0 && unsafe { IsWindow(Some(bar)) }.as_bool());
+}
+/// Allumer et éteindre, encore et encore, en se servant de la fenêtre.
+fn wear(d: &str) {
+    let h = open(d);
+    inject(h);
+    for n in 0..14 {
+        order(h, 1, 1);
+        pause(if n % 3 == 0 { 60 } else { 700 });
+        point(300 + 10 * n, 200 + 20 * n, n % 2 == 0);
+        point(560, 94, false);
+        order(h, 1, 0);
+        pause(if n % 4 == 0 { 40 } else { 600 });
+        point(140, 300 + 10 * n, false);
+        println!("tour {n} : {}", if unsafe { IsWindow(Some(h)) }.as_bool() && door_in(pid(h)).is_some() { "debout" } else { "TOMBÉ" });
+    }
+    shot(h, "z-apres-les-coups");
+}
+fn wheel(x: i32, y: i32, by: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    point(x, y, false);
+    unsafe { mouse_event(MOUSEEVENTF_WHEEL, 0, 0, by * 120, 0) };
+    pause(600);
+}
+/// Deux touches ensemble.
+fn chord(a: u8, b: u8) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        for (k, f) in [(a, KEYBD_EVENT_FLAGS(0)), (b, KEYBD_EVENT_FLAGS(0)), (b, KEYEVENTF_KEYUP), (a, KEYEVENTF_KEYUP)] {
+            keybd_event(k, 0, f, 0);
+            pause(40);
+        }
+    }
 }
 /// Une touche.
 fn key(k: &str) {

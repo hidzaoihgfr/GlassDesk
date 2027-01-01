@@ -1,6 +1,6 @@
 //! Les fenêtres de dossiers : le flou de Windows passe derrière toute la fenêtre, et plus seulement derrière ses onglets.
 use crate::liens::*;
-use crate::is_on;
+use crate::{is_on, peinture};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -64,7 +64,9 @@ fn tend_message() -> u32 {
 /// Prend place dans les messages de cette fenêtre. Seulement depuis son propre fil.
 fn hold(root: HWND) {
     unsafe {
-        if GetWindowThreadProcessId(root, None) != GetCurrentThreadId() || !SetWindowSubclass(root, Some(on_message), 1, 0).as_bool() {
+        // Le Panneau de configuration s'ouvre aussi dans une fenêtre de dossier, mais il est resté clair, et fait autrement : il le reste.
+        let is_new = FindWindowExW(Some(root), None, w!("Microsoft.UI.Content.DesktopChildSiteBridge"), PCWSTR::null()).is_ok_and(|h| !h.0.is_null());
+        if !is_new || GetWindowThreadProcessId(root, None) != GetCurrentThreadId() || !SetWindowSubclass(root, Some(on_message), 1, 0).as_bool() {
             return;
         }
         with(|a| a.entry(root.0 as isize).or_default().held = true);
@@ -85,6 +87,10 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             crate::hint();
         }
+        // Les boutons de la fenêtre changent quand elle s'agrandit.
+        WM_SIZE if with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.glass)) => {
+            let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE);
+        }
         m if m == tend_message() => {
             crate::safely(|| tend(h));
             return LRESULT(0);
@@ -101,6 +107,9 @@ pub fn redraw(h: HWND, now: bool) {
 const RIM: u32 = 0x0058_5858;
 fn tend(h: HWND) {
     let (on, f) = (is_on(), with(|a| a.get(&(h.0 as isize)).copied().unwrap_or_default()));
+    if on {
+        stand_behind(h);
+    }
     if on == f.glass {
         return;
     }
@@ -125,6 +134,68 @@ fn tend(h: HWND) {
         redraw(h, true);
     }
 }
+/// Là où l'explorateur loge ses morceaux les plus récents, comme l'accueil ou le volet « Détails ». Leur fond se verrait derrière eux.
+const ROOMS: [&str; 2] = ["FileExplorer_FolderViewIsland", "DetailsPaneHwndHostClass"];
+pub fn is_room(h: HWND) -> bool {
+    ROOMS.iter().any(|n| is_class(h, n))
+}
+fn stand_behind(h: HWND) {
+    unsafe extern "system" fn one(h: HWND, _: LPARAM) -> BOOL {
+        if is_room(h) && SetWindowSubclass(h, Some(on_room), 1, 0).as_bool() {
+            redraw(h, false);
+        }
+        true.into()
+    }
+    let _ = unsafe { EnumChildWindows(Some(h), Some(one), LPARAM(0)) };
+}
+unsafe extern "system" fn on_room(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    let all = || {
+        let mut r = RECT::default();
+        let _ = GetClientRect(h, &mut r);
+        r
+    };
+    match msg {
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(h, Some(on_room), 1);
+        }
+        WM_ERASEBKGND if is_glass(h) => {
+            crate::safely(|| {
+                peinture::darken(HDC(wp.0 as *mut _), all());
+            });
+            return LRESULT(1);
+        }
+        WM_PAINT if is_glass(h) => {
+            let r = DefSubclassProc(h, msg, wp, lp);
+            let dc = GetDC(Some(h));
+            crate::safely(|| {
+                peinture::darken(dc, all());
+            });
+            ReleaseDC(Some(h), dc);
+            return r;
+        }
+        _ => {}
+    }
+    DefSubclassProc(h, msg, wp, lp)
+}
+/// Un nouveau morceau vient d'arriver dans cette fenêtre.
+pub fn look_again(h: HWND) {
+    if let Some(root) = folder(h) {
+        let _ = unsafe { PostMessageW(Some(root), tend_message(), WPARAM(0), LPARAM(0)) };
+    }
+}
+/// Où sont les boutons pour réduire, agrandir et fermer, vus de l'intérieur de la fenêtre.
+pub fn buttons(h: HWND) -> Option<(RECT, bool)> {
+    unsafe {
+        let (mut r, mut all, mut at) = (RECT::default(), RECT::default(), POINT::default());
+        DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut r as *mut _ as *mut _, 16).ok()?;
+        GetWindowRect(h, &mut all).ok()?;
+        ClientToScreen(h, &mut at).ok().ok()?;
+        let (x, y) = (all.left - at.x, all.top - at.y);
+        let r = RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y };
+        (r.right > r.left && r.bottom > r.top).then(|| (r, IsZoomed(h).as_bool()))
+    }
+}
+
 /// Les fenêtres de dossiers de ce programme.
 fn all() -> Vec<HWND> {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {

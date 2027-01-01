@@ -3,4 +3,4 @@ members = ["dossiers", "sonde"]
 resolver = "2"
 [profile.release]
 opt-level = 1
-debug = false
+debug = 1

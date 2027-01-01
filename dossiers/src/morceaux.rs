@@ -225,7 +225,8 @@ enum Ink {
 /// Un fond gris sombre et opaque cacherait le verre : il s'efface. Une couleur vive devient blanche.
 fn better(c: Color) -> Option<Color> {
     let (low, high) = (c.R.min(c.G).min(c.B), c.R.max(c.G).max(c.B));
-    if c.A == 255 && high - low <= 2 && high <= 0x30 {
+    // Seulement le gris des dossiers : les menus et les bulles d'aide ont le leur, à peine plus clair, et en ont besoin.
+    if c.A == 255 && low >= 0x17 && high <= 0x1c {
         return Some(Color { A: 0, ..c });
     }
     (c.A == 255 && high - low > 60).then_some(white(236))

@@ -15,13 +15,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-    name: ${{ matrix.os }}
+        partie: [flou, pieces]
+    name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Compiler
         run: cargo build --release
       - name: Un bureau ordinaire
@@ -44,12 +44,23 @@ jobs:
           Start-Sleep 2
           $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
           "Windows $($v.ProductName) $($v.DisplayVersion) $($v.CurrentBuild).$($v.UBR)"
+      # Sans carte graphique, Windows remplace le flou par une couleur unie. Ce réglage le lui fait dessiner quand même.
+      - name: Le flou sans carte graphique
+        if: matrix.partie == 'flou'
+        shell: pwsh
+        run: |
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\Dwm" /v ForceEffectMode /t REG_DWORD /d 2 /f
+          Stop-Process -Name dwm -Force; Start-Sleep 6
+          Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 4
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          Start-Sleep 8
+          Get-Process dwm, explorer | Format-Table Id, Name, StartTime
       - name: Sonder
         timeout-minutes: 5
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          target\release\sonde.exe
+          target\release\sonde.exe ${{ matrix.partie }}
           "code $LASTEXITCODE"
       - name: Ce que la bibliothèque a vu
         if: "!cancelled()"

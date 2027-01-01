@@ -77,15 +77,31 @@ fn tree(h: HWND, depth: usize) {
         }
     }
 }
-fn door() -> Option<HWND> {
-    unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("SondePorte"), None) }.ok().filter(|h| !h.is_invalid())
+fn pid(h: HWND) -> u32 {
+    let mut p = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+    p
 }
-fn order(n: u32, v: usize) {
-    if let Some(d) = door() {
+fn doors() -> Vec<HWND> {
+    let (mut v, mut last) = (vec![], None);
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), last, w!("SondePorte"), None) } {
+        if h.is_invalid() || v.contains(&h) {
+            break;
+        }
+        v.push(h);
+        last = Some(h);
+    }
+    v
+}
+fn door_in(p: u32) -> Option<HWND> {
+    doors().into_iter().find(|d| pid(*d) == p)
+}
+fn order(h: HWND, n: u32, v: usize) {
+    if let Some(d) = door_in(pid(h)) {
         let r = unsafe { SendMessageTimeoutW(d, WM_APP + n, WPARAM(v), LPARAM(0), SMTO_NORMAL, 20000, None) };
-        println!("ordre {n} {v} : {}", r.0);
+        println!("ordre {n} {v} au programme {} : {}", pid(h), r.0);
     } else {
-        println!("ordre {n} {v} : pas de porte");
+        println!("ordre {n} {v} : pas de porte dans {}", pid(h));
     }
 }
 fn redraw(h: HWND) {
@@ -105,7 +121,7 @@ fn inject(h: HWND) {
         println!("crochet : {k:?}");
         let t = until(5000, || {
             let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
-            door().is_some()
+            door_in(pid(h)).is_some()
         });
         println!("entré en {t:?} ms");
         if let Ok(k) = k {
@@ -136,74 +152,139 @@ fn accent(h: HWND, state: u32, flags: u32, color: u32) {
         println!("accent {state} {color:08x} : {:?}", f(h, &mut Data(19, &mut p, 16)));
     }
 }
+/// Une photo de cette fenêtre, avec un peu de ce qui l'entoure.
+fn shot(h: HWND, name: &str) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    photo_of(name, (r.left - 20).max(0), (r.top - 20).max(0), r.right - r.left + 40, r.bottom - r.top + 40);
+}
+fn point(x: i32, y: i32, click: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe {
+        let _ = SetCursorPos(x - 3, y);
+        pause(60);
+        let _ = SetCursorPos(x, y);
+        pause(60);
+        if click {
+            for f in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, ..Default::default() } } }], std::mem::size_of::<INPUT>() as i32);
+                pause(60);
+            }
+        }
+    }
+    pause(500);
+}
+fn close(h: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    pause(1200);
+}
 fn main() {
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    println!("écran {:?}", screen());
+    let bar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    println!("écran {:?}, barre dans {}", screen(), pid(bar));
     let d = "C:\\Sonde";
     for n in ["Musique", "Photos", "Projets"] {
         let _ = std::fs::create_dir_all(format!("{d}\\{n}"));
     }
-    for n in ["Notes.txt", "Liste.csv", "Page.html", "Archive.zip", "Reglages.ini", "Lettre.rtf"] {
-        let _ = std::fs::write(format!("{d}\\{n}"), "bonjour");
+    for n in 0..26 {
+        let _ = std::fs::write(format!("{d}\\Note {n:02}.txt"), "bonjour");
     }
     backdrop();
-    let h = open(d);
-    photo("1-avant");
-    tree(h, 0);
-    println!("fond de départ :");
-    let mut now = 0i32;
-    unsafe {
-        let _ = DwmGetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &mut now as *mut _ as *mut _, 4);
+    let what = std::env::args().nth(1).unwrap_or_default();
+    match what.as_str() {
+        "flou" => {
+            let h = open(d);
+            println!("dossier dans {}", pid(h));
+            extend(h, -1);
+            for v in [4, 3, 2] {
+                backdrop_type(h, v);
+                redraw(h);
+                shot(h, &format!("a{v}-fond"));
+            }
+            backdrop_type(h, 1);
+            redraw(h);
+            shot(h, "a1-fond");
+            for (n, state, flags, color) in [("b2", 2, 2, 0x80000000u32), ("b3", 3, 0, 0), ("b4-60", 4, 0, 0x99000000), ("b4-30", 4, 0, 0x4D000000), ("b4-1", 4, 2, 0x01000000)] {
+                accent(h, state, flags, color);
+                redraw(h);
+                shot(h, &format!("{n}-accent"));
+            }
+            accent(h, 4, 0, 0x99000000);
+            unsafe {
+                let _ = SetForegroundWindow(bar);
+            }
+            pause(900);
+            shot(h, "c-inactive");
+            unsafe {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            pause(1200);
+            shot(h, "d-agrandie");
+            close(h);
+        }
+        _ => {
+            let h = open(d);
+            println!("dossier dans {}", pid(h));
+            inject(h);
+            order(h, 1, 0);
+            order(h, 4, 0);
+            extend(h, -1);
+            backdrop_type(h, 1);
+            accent(h, 4, 0, 0x99000000);
+            redraw(h);
+            order(h, 2, 1);
+            shot(h, "e-repos");
+            // Survolée, choisie, puis plusieurs à la fois.
+            point(300, 260, false);
+            order(h, 2, 2);
+            shot(h, "f-survol");
+            point(300, 260, true);
+            order(h, 2, 3);
+            shot(h, "g-choisie");
+            point(300, 400, false);
+            point(140, 380, false);
+            order(h, 2, 4);
+            shot(h, "h-volet");
+            point(520, 179, false);
+            order(h, 2, 5);
+            shot(h, "i-entete");
+            // Le volet « Détails », tout à droite des commandes.
+            point(910, 143, true);
+            pause(2500);
+            shot(h, "j-details");
+            tree(h, 0);
+            order(h, 5, 0);
+            pause(1500);
+            // Une seconde fenêtre : même programme ?
+            for (n, w) in [("k-accueil", "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}"), ("l-galerie", "shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"), ("m-pc", "shell:MyComputerFolder")] {
+                let k = open(w);
+                println!("{n} dans {}", pid(k));
+                if door_in(pid(k)).is_none() {
+                    inject(k);
+                    order(k, 1, 0);
+                    order(k, 4, 0);
+                }
+                extend(k, -1);
+                backdrop_type(k, 1);
+                accent(k, 4, 0, 0x99000000);
+                redraw(k);
+                pause(1500);
+                shot(k, n);
+                order(k, 2, 6);
+                if n != "m-pc" {
+                    tree(k, 0);
+                    order(k, 5, 0);
+                    pause(1500);
+                }
+                close(k);
+            }
+            println!("explorateur toujours là : {}", folders().len());
+        }
     }
-    println!("    {now}");
-    inject(h);
-    order(4, 0);
-    pause(4000);
-    order(5, 0);
-    pause(1500);
-    order(1, 0);
-    redraw(h);
-    order(2, 1);
-    // Une fenêtre neuve, peinte du début à la fin sous nos yeux.
-    unsafe {
-        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-    }
-    pause(1500);
-    let h = open(d);
-    order(1, 0);
-    order(2, 2);
-    order(5, 0);
-    pause(1500);
-    photo("2-accroche");
-    order(3, 1);
-    redraw(h);
-    photo("3-trous");
-    extend(h, -1);
-    redraw(h);
-    photo("4-etendu");
-    backdrop_type(h, 3);
-    redraw(h);
-    photo("5-acrylique");
-    backdrop_type(h, 1);
-    accent(h, 4, 0, 0x99100C0C);
-    redraw(h);
-    photo("6-accent");
-    accent(h, 3, 0, 0x66000000);
-    redraw(h);
-    photo("7-flou");
-    order(2, 3);
-    unsafe {
-        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-    }
-    pause(1500);
-    let h = open("shell:MyComputerFolder");
-    accent(h, 4, 0, 0x99100C0C);
-    extend(h, -1);
-    redraw(h);
-    photo("8-pc");
-    order(5, 0);
-    pause(1500);
-    println!("explorateur toujours là : {}", folders().len());
 }

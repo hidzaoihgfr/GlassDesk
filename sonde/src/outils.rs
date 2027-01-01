@@ -33,14 +33,18 @@ pub fn screen() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
+#[allow(dead_code)]
 pub fn photo(name: &str) {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+    photo_of(name, 0, 0, w, h)
+}
+pub fn photo_of(name: &str, x: i32, y: i32, w: i32, h: i32) {
     unsafe {
         let dc = GetDC(None);
         let mem = CreateCompatibleDC(Some(dc));
         let bmp = CreateCompatibleBitmap(dc, w, h);
         let old = SelectObject(mem, bmp.into());
-        let _ = BitBlt(mem, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY | CAPTUREBLT);
+        let _ = BitBlt(mem, 0, 0, w, h, Some(dc), x, y, SRCCOPY | CAPTUREBLT);
         let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut px = vec![0u8; (w * h * 4) as usize];
         GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);

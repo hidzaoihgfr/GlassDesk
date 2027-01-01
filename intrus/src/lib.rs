@@ -194,7 +194,6 @@ unsafe extern "system" fn my_sys(n: i32) -> HBRUSH {
     real::<F>(12)(n)
 }
 unsafe extern "system" fn my_bk(dc: HDC, c: u32) -> u32 {
-    note("SetBkColor", dc, format!("{c:06x}"), String::new);
     type F = unsafe extern "system" fn(HDC, u32) -> u32;
     real::<F>(13)(dc, c)
 }
@@ -205,7 +204,6 @@ unsafe extern "system" fn my_alpha(dc: HDC, x: i32, y: i32, w: i32, h: i32, from
     real::<F>(14)(dc, x, y, w, h, from, a, b, c, d, f)
 }
 unsafe extern "system" fn my_solid(c: u32) -> HBRUSH {
-    note("CreateSolidBrush", HDC::default(), format!("{c:06x}"), String::new);
     type F = unsafe extern "system" fn(u32) -> HBRUSH;
     real::<F>(15)(c)
 }
@@ -242,22 +240,36 @@ unsafe fn real<F: Copy>(n: usize) -> F {
 unsafe fn at<T: Copy>(base: usize, rva: u32) -> T {
     std::ptr::read_unaligned((base + rva as usize) as *const T)
 }
+unsafe fn text_at(base: usize, rva: u32) -> String {
+    std::ffi::CStr::from_ptr((base + rva as usize) as *const _).to_string_lossy().to_string()
+}
 unsafe fn patch(base: usize) -> Vec<String> {
     let mut done = vec![];
     let nt = at::<u32>(base, 0x3c);
     let dir = |n: u32| at::<u32>(base, nt + 24 + 112 + n * 8);
     let all = hooks();
-    let mut table = |names: u32, slots: u32, how: &str| {
+    let mut table = |dll: String, names: u32, slots: u32, how: &str| {
         let mut i = 0;
         loop {
             let n = at::<u64>(base, names + i * 8);
             if n == 0 {
                 break;
             }
-            if n >> 63 == 0 {
-                let name = (base + n as usize + 2) as *const i8;
-                let name = std::ffi::CStr::from_ptr(name as *const _).to_bytes();
-                if let Some(h) = all.iter().find(|h| h.0.as_bytes() == name) {
+            {
+                let found = if n >> 63 == 0 {
+                    let name = std::ffi::CStr::from_ptr((base + n as usize + 2) as *const _).to_bytes();
+                    all.iter().find(|h| h.0.as_bytes() == name)
+                } else if dll.eq_ignore_ascii_case("uxtheme.dll") {
+                    let f = GetModuleHandleW(w!("uxtheme.dll")).ok().and_then(|m| GetProcAddress(m, PCSTR((n & 0xffff) as *const u8))).map_or(0, |f| f as usize);
+                    let i = (0..all.len()).find(|i| f != 0 && real::<usize>(*i) == f);
+                    if i.is_none() {
+                        done.push(format!("n°{}", n & 0xffff));
+                    }
+                    i.map(|i| &all[i])
+                } else {
+                    None
+                };
+                if let Some(h) = found {
                     let slot = (base + slots as usize + i as usize * 8) as *mut usize;
                     let mut old = PAGE_PROTECTION_FLAGS(0);
                     if VirtualProtect(slot as *const _, 8, PAGE_READWRITE, &mut old).is_ok() {
@@ -277,13 +289,13 @@ unsafe fn patch(base: usize) -> Vec<String> {
     while d != 0 && at::<u32>(base, d + 16) != 0 {
         let (names, slots) = (at::<u32>(base, d), at::<u32>(base, d + 16));
         if names != 0 {
-            table(names, slots, "");
+            table(text_at(base, at::<u32>(base, d + 12)), names, slots, "");
         }
         d += 20;
     }
     let mut d = dir(13);
     while d != 0 && at::<u32>(base, d + 4) != 0 {
-        table(at::<u32>(base, d + 16), at::<u32>(base, d + 12), "~");
+        table(text_at(base, at::<u32>(base, d + 4)), at::<u32>(base, d + 16), at::<u32>(base, d + 12), "~");
         d += 32;
     }
     done
@@ -298,7 +310,7 @@ fn patch_all() {
             let k = GetModuleFileNameW(Some(*h), &mut b);
             let path = String::from_utf16_lossy(&b[..k as usize]);
             let name = path.rsplit('\\').next().unwrap_or("").to_lowercase();
-            if name.contains("xaml") || name.contains("udk") || name.contains("microsoft.ui") || name.contains("fileexp") || name.contains("explorer") || name.contains("winui") {
+            if false && name.contains("xaml") || name.contains("udk") || name.contains("microsoft.ui") || name.contains("fileexp") || name.contains("explorer") || name.contains("winui") {
                 say(&format!("module {path}"));
             }
             if ["explorerframe.dll", "shell32.dll", "dui70.dll", "comctl32.dll", "uxtheme.dll", "duser.dll", "windows.storage.dll", "explorer.exe", "shlwapi.dll", "propsys.dll", "windows.ui.fileexplorer.dll", "fileexplorerextensions.dll", "user32.dll", "thumbcache.dll", "structuredquery.dll", "shcore.dll"].contains(&name.as_str()) {
@@ -316,7 +328,7 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 pub unsafe extern "system" fn entrer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if !STARTED.swap(true, SeqCst) {
         me();
-        say(&format!("entré dans le programme {}, fil {}", GetCurrentProcessId(), GetCurrentThreadId()));
+        say(&format!("##### entré dans le programme {}, fil {}", GetCurrentProcessId(), GetCurrentThreadId()));
         std::thread::spawn(|| unsafe { open_door() });
     }
     CallNextHookEx(None, code, w, l)

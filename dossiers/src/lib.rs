@@ -47,6 +47,10 @@ mod entree {
     const GONE: u32 = WM_APP + 2;
     /// Une version plus récente de cette bibliothèque va prendre la place.
     const LEAVE: u32 = WM_APP + 3;
+    /// Un regard sur les morceaux vient de finir.
+    const SEEN: u32 = WM_APP + 4;
+    /// Une fenêtre vient de passer en verre : ses morceaux sont à trouver.
+    const SEEK: u32 = WM_APP + 5;
     #[cfg(feature = "essai")]
     const DUMP: u32 = WM_APP + 30;
 
@@ -94,6 +98,7 @@ mod entree {
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(me()), None) else { return };
         DOOR.store(h.0 as isize, SeqCst);
         SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_event), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+        SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, None, Some(on_title), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
@@ -102,6 +107,12 @@ mod entree {
     }
     static DOOR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
     static TRIES: AtomicU32 = AtomicU32::new(0);
+    /// Une fenêtre de dossier change de titre : un autre dossier, ou un autre onglet.
+    unsafe extern "system" fn on_title(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
+        if object == OBJID_WINDOW.0 && is_on() && fenetres::is_class(h, "CabinetWClass") {
+            morceaux::look_again();
+        }
+    }
     unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
         if object != OBJID_WINDOW.0 || h.0.is_null() || !WANTED.load(SeqCst) {
             return;
@@ -113,19 +124,25 @@ mod entree {
             fenetres::make_solid(h);
         } else if is_on() && fenetres::is_special(h) {
             fenetres::look_again(h);
+        } else if is_on() && fenetres::is_part(h) {
+            glance();
         }
     }
     /// Allume ou éteint, selon ce qui est demandé et ce qui est possible.
     pub(crate) fn refresh() {
         let on = WANTED.load(SeqCst) && fenetres::is_dark() && peinture::settle();
         ON.store(on, SeqCst);
-        if on && !morceaux::listen() && fenetres::any() {
-            // Une fenêtre s'ouvre, et Windows n'a pas encore dessiné ses morceaux.
-            TRIES.store(0, SeqCst);
-            let _ = unsafe { SetTimer(Some(HWND(DOOR.load(SeqCst) as *mut _)), 1, 120, None) };
-        }
         fenetres::tell_all();
-        morceaux::tell_all();
+        if on {
+            glance();
+        } else {
+            morceaux::give_all();
+        }
+    }
+    /// Cherche les morceaux des fenêtres qui viennent de s'ouvrir, jusqu'à les avoir tous.
+    fn glance() {
+        TRIES.store(0, SeqCst);
+        let _ = unsafe { SetTimer(Some(HWND(DOOR.load(SeqCst) as *mut _)), 1, 15, None) };
     }
 
     unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -149,16 +166,25 @@ mod entree {
             LEAVE => {
                 WANTED.store(false, SeqCst);
                 safely(refresh);
-                morceaux::leave();
                 DOOR.store(0, SeqCst);
                 let _ = DestroyWindow(h);
                 PostQuitMessage(0);
             }
             WM_TIMER => {
-                if !is_on() || TRIES.fetch_add(1, SeqCst) > 40 || morceaux::listen() {
-                    let _ = KillTimer(Some(h), 1);
+                let _ = KillTimer(Some(h), 1);
+                if is_on() && morceaux::known() < fenetres::parts() {
+                    safely(|| morceaux::glance(h, SEEN));
                 }
             }
+            // Il en manque encore ? Windows n'a pas toujours fini de les dessiner.
+            SEEN => {
+                const LATER: [u32; 8] = [60, 90, 120, 180, 300, 500, 900, 1500];
+                let n = TRIES.fetch_add(1, SeqCst) as usize;
+                if is_on() && n < LATER.len() && morceaux::known() < fenetres::parts() {
+                    let _ = SetTimer(Some(h), 1, LATER[n], None);
+                }
+            }
+            SEEK => glance(),
             #[cfg(feature = "essai")]
             DUMP => morceaux::dump_all(),
             _ => return DefWindowProcW(h, msg, wp, lp),
@@ -170,6 +196,12 @@ mod entree {
         let h = DOOR.load(SeqCst);
         if h != 0 {
             let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), WM_SETTINGCHANGE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    pub(crate) fn seek() {
+        let h = DOOR.load(SeqCst);
+        if h != 0 {
+            let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), SEEK, WPARAM(0), LPARAM(0)) };
         }
     }
     /// Demande à Windows de prévenir quand GlassDesk se ferme.
@@ -206,4 +238,4 @@ mod entree {
 #[cfg(all(windows, feature = "essai"))]
 pub(crate) use entree::say;
 #[cfg(windows)]
-pub(crate) use entree::hint;
+pub(crate) use entree::{hint, seek};

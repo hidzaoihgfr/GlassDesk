@@ -53,8 +53,6 @@ Windows.Win32.UI.WindowsAndMessaging.DispatchMessageW
 Windows.Win32.UI.WindowsAndMessaging.EnumWindows
 Windows.Win32.UI.WindowsAndMessaging.EnumChildWindows
 Windows.Win32.UI.WindowsAndMessaging.IsZoomed
-Windows.Win32.UI.WindowsAndMessaging.SendMessageTimeoutW
-Windows.Win32.UI.WindowsAndMessaging.SMTO_ABORTIFHUNG
 Windows.Win32.UI.WindowsAndMessaging.WM_DESTROY
 Windows.Win32.UI.WindowsAndMessaging.WM_ERASEBKGND
 Windows.Win32.UI.WindowsAndMessaging.WM_PAINT
@@ -90,6 +88,7 @@ Windows.Win32.Graphics.Gdi.GetTextExtentPoint32W
 Windows.Win32.Graphics.Dwm.DWMWA_CAPTION_BUTTON_BOUNDS
 Windows.Win32.UI.WindowsAndMessaging.EVENT_OBJECT_CREATE
 Windows.Win32.UI.WindowsAndMessaging.EVENT_OBJECT_SHOW
+Windows.Win32.UI.WindowsAndMessaging.EVENT_OBJECT_NAMECHANGE
 Windows.Win32.UI.WindowsAndMessaging.FindWindowExW
 Windows.Win32.UI.WindowsAndMessaging.GA_ROOT
 Windows.Win32.UI.WindowsAndMessaging.GWL_EXSTYLE

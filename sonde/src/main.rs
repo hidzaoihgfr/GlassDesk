@@ -461,8 +461,7 @@ fn zoom(step: i32) -> bool {
 /// Windows + E, encore et encore, pour chaque façon d'écouter : que reste-t-il après chaque fenêtre ?
 fn memory(_: HWND) {
     let bar = || unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
-    for (v, name) in [(5, "sans écouter"), (0, "comme aujourd'hui"), (1, "écouter sans regarder"), (2, "seulement entrer"), (3, "écouter puis lâcher"), (4, "ne regarder que les morceaux connus")] {
-        let _ = std::fs::write("C:\\Users\\Public\\variante.txt", v.to_string());
+    for name in ["à chaque regard"] {
         let old = pid(bar());
         let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "explorer.exe"]).stdout(std::process::Stdio::null()).status();
         pause(2500);
@@ -503,11 +502,15 @@ fn memory(_: HWND) {
             pause(1200);
             (weight(p).0, opened)
         };
-        let a = turn(3);
+        let (a, a2) = (turn(3), turn(8));
         inject(bar());
         order(bar(), 1, 1);
-        let (b, c) = (turn(3), turn(6));
-        println!("variante {v}, {name} : {} Mo sans verre, {} puis {} en verre, soit {:.1} par dossier ({}/3 {}/6)", a.0, b.0, c.0, (c.0 - b.0) as f64 / 6.0, b.1, c.1);
+        let (b, c) = (turn(3), turn(8));
+        println!("{name} : {} puis {} Mo sans verre, {} puis {} en verre, soit {:.1} puis {:.1} par dossier ({}/8 {}/8)", a.0, a2.0, b.0, c.0, (a2.0 - a.0) as f64 / 8.0, (c.0 - b.0) as f64 / 8.0, a2.1, c.1);
+        order(bar(), 1, 0);
+        let d = turn(6);
+        println!("éteint : {} Mo, soit {:.1} par dossier", d.0, (d.0 - c.0) as f64 / 6.0);
+        order(bar(), 1, 1);
     }
 }
 fn weight(pid: u32) -> (i64, f64) {

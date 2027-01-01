@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm]
-        partie: [memoire]
+        os: [windows-11-arm, windows-latest]
+        partie: [memoire, flou, coups]
     name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -64,7 +64,7 @@ jobs:
           Set-ItemProperty $k DumpFolder C:\Plantages; Set-ItemProperty $k DumpType 1 -Type DWord
           Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
       - name: Sonder
-        timeout-minutes: 9
+        timeout-minutes: 6
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8

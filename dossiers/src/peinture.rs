@@ -123,7 +123,7 @@ unsafe extern "system" fn end(key: isize, show: BOOL) -> HRESULT {
     if ours.is_some() && show.as_bool() {
         safely(|| {
             if let Some((all, wide, w, h)) = bits(key) {
-                glaze(all, wide, w, h, VEIL, false);
+                glaze(all, wide, w, h, false);
             }
         });
     }
@@ -168,7 +168,7 @@ unsafe fn copied(to: HDC, x: i32, y: i32, w: i32, h: i32, from: HDC, a: i32, b: 
             done = sheet(w, h, |dc, all| {
                 let _ = go(dc, 0, 0, w, h, from, a, b, how);
                 let _ = GdiFlush();
-                glaze(all, w as usize, w as usize, h as usize, VEIL, solid);
+                glaze(all, w as usize, w as usize, h as usize, solid);
                 go(to, x, y, w, h, dc, 0, 0, how)
             })
         });
@@ -400,7 +400,7 @@ pub fn soak(dc: HDC, r: RECT) -> Option<()> {
         let _ = GdiFlush();
         let mut any = false;
         for p in all.iter_mut().filter(|p| **p >> 24 == 255) {
-            (*p, any) = (glass(*p & 0x00ff_ffff, VEIL), true);
+            (*p, any) = (glass(*p & 0x00ff_ffff), true);
         }
         if any {
             let _ = go(dc, r.left, r.top, w, h, mem, 0, 0, SRCCOPY.0);

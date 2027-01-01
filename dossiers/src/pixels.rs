@@ -6,42 +6,68 @@ pub const GREY: u32 = 25;
 /// La noirceur du verre, de 0 à 255.
 pub const VEIL: u32 = 168;
 
+/// Ce qui dépasse du gris de Windows : plus rien pour le fond, et le blanc reste tout à fait blanc.
+const SHINE: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut v = GREY as usize + 1;
+    while v < 256 {
+        t[v] = (((v as u32 - GREY) * 255 + (255 - GREY) / 2) / (255 - GREY)) as u8;
+        v += 1;
+    }
+    t
+};
+/// Une opacité, posée sur la noirceur du verre.
+const DEEP: [u8; 256] = {
+    let mut t = [0; 256];
+    let mut a = 0;
+    while a < 256 {
+        t[a] = (a as u32 + (255 - a as u32) * VEIL / 255) as u8;
+        a += 1;
+    }
+    t
+};
+
 /// Un pixel de Windows, tel qu'il doit être posé sur le verre.
 ///
 /// Windows peint sur du gris, et laisse l'opacité à zéro sous le fond comme sous les textes. Ce qui dépasse du gris est donc de la
 /// lumière : un texte blanc reste blanc, ses bords se fondent dans le verre, et le gris disparaît. Ce qui est opaque le reste.
 #[inline]
-pub fn glass(p: u32, veil: u32) -> u32 {
-    let a = p >> 24;
-    if a == 255 {
-        return p;
+pub fn glass(p: u32) -> u32 {
+    let [b, g, r, a] = p.to_le_bytes();
+    match a {
+        255 => p,
+        0 => {
+            let (b, g, r) = (SHINE[b as usize], SHINE[g as usize], SHINE[r as usize]);
+            // Sous un texte, l'opacité est à retrouver : autant que ce qui brille.
+            u32::from_le_bytes([b, g, r, DEEP[r.max(g).max(b) as usize]])
+        }
+        _ => {
+            let back = ((255 - a as u32) * GREY / 255) as u8;
+            let (b, g, r) = (b.saturating_sub(back), g.saturating_sub(back), r.saturating_sub(back));
+            u32::from_le_bytes([b, g, r, DEEP[a as usize].max(r).max(g).max(b)])
+        }
     }
-    let back = (255 - a) * GREY / 255;
-    let c = |s: u32| (p >> s & 255).saturating_sub(back);
-    let (mut b, mut g, mut r) = (c(0), c(8), c(16));
-    let mut a = a;
-    if a == 0 {
-        // Sous un texte, l'opacité est à retrouver : autant que ce qui brille. Le blanc, lui, redevient tout à fait blanc.
-        let whole = |v: u32| (v * 255 + (255 - GREY) / 2) / (255 - GREY);
-        (b, g, r) = (whole(b), whole(g), whole(r));
-        a = r.max(g).max(b);
-    }
-    let a = (a + (255 - a) * veil / 255).max(r).max(g).max(b);
-    a << 24 | r << 16 | g << 8 | b
 }
 
 /// Tout un dessin. `wide` : ses pixels par ligne, dont les `w` premiers comptent. `solid` : ce que Windows y dit opaque ne l'est pas.
-pub fn glaze(all: &mut [u32], wide: usize, w: usize, h: usize, veil: u32, solid: bool) {
-    // Presque tous les pixels ressemblent à leur voisin : le calcul ne se refait que quand la couleur change.
-    let (mut last, mut out) = (0, glass(0, veil));
+pub fn glaze(all: &mut [u32], wide: usize, w: usize, h: usize, solid: bool) {
+    // Presque tout est du fond : huit pixels pareils d'un coup, et le calcul ne se refait que quand la couleur change.
+    let (mut last, mut out) = (0, glass(0));
+    let keep = if solid { 0x00ff_ffff } else { u32::MAX };
     for line in all.chunks_mut(wide.max(1)).take(h) {
         let n = w.min(line.len());
-        for p in &mut line[..n] {
-            let now = if solid { *p & 0x00ff_ffff } else { *p };
-            if now != last {
-                (last, out) = (now, glass(now, veil));
+        for eight in line[..n].chunks_mut(8) {
+            if eight.iter().fold(0, |d, p| d | (*p & keep) ^ last) == 0 {
+                eight.fill(out);
+                continue;
             }
-            *p = out;
+            for p in eight {
+                let now = *p & keep;
+                if now != last {
+                    (last, out) = (now, glass(now));
+                }
+                *p = out;
+            }
         }
     }
 }
@@ -118,20 +144,20 @@ mod tests {
     #[test]
     fn grey_becomes_glass() {
         for v in [0x131313, 0x191919] {
-            assert_eq!(glass(v, VEIL), VEIL << 24, "{v:06x}");
+            assert_eq!(glass(v), VEIL << 24, "{v:06x}");
         }
         // La barre du bas, un peu plus claire chez Windows, le reste à peine.
-        let p = glass(0x1c1c1c, VEIL);
+        let p = glass(0x1c1c1c);
         assert!((p & 255) <= 4 && p >> 24 >= VEIL);
     }
 
     #[test]
     fn white_text_stays_white_and_its_edges_melt() {
-        assert_eq!(glass(0x00ffffff, VEIL), 0xffffffff);
+        assert_eq!(glass(0x00ffffff), 0xffffffff);
         for back in [0, 90, 255] {
             // Un bord de lettre, à moitié couvert, sur le gris de Windows.
             let half = (255 + GREY) / 2;
-            let got = over(glass(half << 16 | half << 8 | half, VEIL), back);
+            let got = over(glass(half << 16 | half << 8 | half), back);
             let want = 255 / 2 + over(VEIL << 24, back) / 2;
             assert!(got.abs_diff(want) <= 2, "fond {back} : {got} au lieu de {want}");
         }
@@ -142,7 +168,7 @@ mod tests {
         for a in [0u32, 1, 40, 128, 254, 255] {
             for c in [0u32, 12, 25, 26, 100, 255] {
                 let c = c.min(if a == 0 { 255 } else { a + (255 - a) * GREY / 255 });
-                let p = glass(a << 24 | c << 16 | (c / 2) << 8 | c / 3, VEIL);
+                let p = glass(a << 24 | c << 16 | (c / 2) << 8 | c / 3);
                 assert!([p >> 16 & 255, p >> 8 & 255, p & 255].iter().all(|v| *v <= p >> 24), "{a} {c} : {p:08x}");
             }
         }
@@ -150,10 +176,10 @@ mod tests {
 
     #[test]
     fn pictures_keep_their_colors() {
-        assert_eq!(glass(0xff336699, VEIL), 0xff336699);
+        assert_eq!(glass(0xff336699), 0xff336699);
         // Une icône à moitié transparente, posée par Windows sur son gris : la même, posée sur le verre.
         let under = |c: u32| c / 2 + GREY / 2;
-        let p = glass(128 << 24 | under(200) << 16 | under(100) << 8 | under(40), VEIL);
+        let p = glass(128 << 24 | under(200) << 16 | under(100) << 8 | under(40));
         for (s, c) in [(16, 200), (8, 100), (0, 40)] {
             assert!((p >> s & 255).abs_diff(c / 2) <= 2, "{p:08x}");
         }
@@ -164,7 +190,7 @@ mod tests {
         // La plaque posée par Windows sur son gris, puis la même sous un texte, où Windows efface l'opacité.
         let a = 38;
         let c = a + (255 - a) * GREY / 255;
-        let (beside, under) = (glass(a << 24 | c * 0x010101, VEIL), glass(c * 0x010101, VEIL));
+        let (beside, under) = (glass(a << 24 | c * 0x010101), glass(c * 0x010101));
         for back in [0, 128, 255] {
             assert!(over(beside, back).abs_diff(over(under, back)) <= 4, "{beside:08x} {under:08x}");
         }
@@ -173,11 +199,11 @@ mod tests {
     #[test]
     fn only_touches_its_part() {
         let mut v = vec![0x191919u32; 8 * 4];
-        glaze(&mut v, 8, 5, 3, VEIL, false);
+        glaze(&mut v, 8, 5, 3, false);
         assert!(v.iter().enumerate().all(|(i, p)| (*p == VEIL << 24) == (i % 8 < 5 && i / 8 < 3)));
         // Un fond que Windows dit opaque, comme celui de sa barre de défilement.
         let mut v = vec![0xff191919u32; 4];
-        glaze(&mut v, 4, 4, 1, VEIL, true);
+        glaze(&mut v, 4, 4, 1, true);
         assert!(v.iter().all(|p| *p == VEIL << 24));
     }
 

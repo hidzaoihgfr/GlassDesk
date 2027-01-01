@@ -205,6 +205,9 @@ fn main() {
     if what == "coups" {
         return wear(d);
     }
+    if what == "menus" {
+        return menus(d);
+    }
     let h = open(d);
     shot(h, "a-de-windows");
     glass(h);
@@ -281,6 +284,91 @@ fn wear(d: &str) {
         println!("tour {n} : {}", if unsafe { IsWindow(Some(h)) }.as_bool() && door_in(pid(h)).is_some() { "debout" } else { "TOMBÉ" });
     }
     shot(h, "z-apres-les-coups");
+}
+/// Les menus, les bulles d'aide, et toutes les façons de montrer des fichiers.
+fn menus(d: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let slide = |x: i32, y: i32| {
+        let (w, h) = screen();
+        for k in [30, 20, 10, 4, 0] {
+            unsafe { mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, (x - k) * 65536 / w, y * 65536 / h, 0, 0) };
+            pause(30);
+        }
+    };
+    let h = open(d);
+    inject(h);
+    order(h, 1, 1);
+    pause(1800);
+    slide(300, 316);
+    pause(500);
+    shot(h, "a-survol");
+    for (n, x) in [("b-nouveau", 100), ("c-trier", 486), ("d-affichage", 576), ("e-plus", 646)] {
+        slide(x, 143);
+        point(x, 143, true);
+        pause(1200);
+        photo(n);
+        key("esc");
+        pause(300);
+    }
+    slide(410, 94);
+    slide(171, 94);
+    pause(1600);
+    shot(h, "f-bulle");
+    slide(300, 260);
+    point(300, 260, true);
+    unsafe {
+        mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+    }
+    pause(2500);
+    photo("g-clic-droit");
+    key("esc");
+    key("esc");
+    chord(0x11, b'A');
+    pause(700);
+    shot(h, "h-tout-choisi");
+    close(h);
+    let h = open("C:\\Windows\\Web\\Wallpaper\\Windows");
+    inject(h);
+    order(h, 1, 1);
+    pause(1800);
+    point(420, 420, true);
+    for (n, k) in [("i-tres-grandes", b'1'), ("j-moyennes", b'3'), ("k-tuiles", b'7'), ("l-contenu", b'8')] {
+        unsafe {
+            keybd_event(0x11, 0, KEYBD_EVENT_FLAGS(0), 0);
+            pause(30);
+        }
+        chord(0x10, k);
+        unsafe { keybd_event(0x11, 0, KEYEVENTF_KEYUP, 0) };
+        pause(1800);
+        slide(330, 260);
+        pause(300);
+        shot(h, n);
+    }
+    // Chercher, puis le volet d'aperçu.
+    slide(840, 94);
+    point(840, 94, true);
+    for c in "img".bytes() {
+        unsafe {
+            keybd_event(c.to_ascii_uppercase(), 0, KEYBD_EVENT_FLAGS(0), 0);
+            pause(40);
+            keybd_event(c.to_ascii_uppercase(), 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+    pause(2500);
+    shot(h, "m-recherche");
+    close(h);
+    let h = open(d);
+    inject(h);
+    order(h, 1, 1);
+    pause(1500);
+    point(300, 316, true);
+    chord(0x12, b'P');
+    pause(3000);
+    shot(h, "n-apercu");
+    chord(0x12, b'P');
+    close(h);
+    println!("explorateur toujours là : {}", folders().len());
 }
 fn wheel(x: i32, y: i32, by: i32) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;

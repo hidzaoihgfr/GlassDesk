@@ -153,7 +153,7 @@ impl Piece {
 
 /// Une plaque de verre. Elle prend la taille d'un élément et la suit.
 struct Pane {
-    _glass: Glass,
+    glass: Glass,
     /// Là où elle est dessinée : une feuille ajoutée tout au fond de ce morceau, ou le fond lui-même.
     host: UIElement,
     room: Option<Panel>,
@@ -195,12 +195,14 @@ impl Pane {
             })
         };
         let hooks = [over.PointerEntered(&mouse(Some(true)))?, over.PointerExited(&mouse(Some(false)))?, over.PointerMoved(&mouse(None))?];
-        Ok(Pane { _glass: glass, host, room, over, hooks })
+        Ok(Pane { glass, host, room, over, hooks })
     }
     fn end(&self) {
         let _ = self.over.RemovePointerEntered(self.hooks[0]);
         let _ = self.over.RemovePointerExited(self.hooks[1]);
         let _ = self.over.RemovePointerMoved(self.hooks[2]);
+        // Vidée d'abord : sur un simple fond, Windows ne veut pas toujours la lâcher.
+        let _ = self.glass.root.Children().and_then(|c| c.RemoveAll());
         let _ = ElementCompositionPreview::SetElementChildVisual(&self.host, None);
         if let Some(all) = self.room.as_ref().and_then(|p| p.Children().ok()) {
             let mut at = 0;
@@ -223,7 +225,8 @@ enum Ink {
 /// Un fond gris sombre et opaque cacherait le verre : il s'efface. Une couleur vive devient blanche.
 fn better(c: Color) -> Option<Color> {
     let (low, high) = (c.R.min(c.G).min(c.B), c.R.max(c.G).max(c.B));
-    if c.A == 255 && high - low <= 2 && high <= 0x30 {
+    // Seulement le gris des dossiers : les menus et les bulles d'aide ont le leur, à peine plus clair, et en ont besoin.
+    if c.A == 255 && low >= 0x17 && high <= 0x1c {
         return Some(Color { A: 0, ..c });
     }
     (c.A == 255 && high - low > 60).then_some(white(236))

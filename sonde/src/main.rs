@@ -201,31 +201,29 @@ fn main() {
         "flou" => {
             let h = open(d);
             println!("dossier dans {}", pid(h));
+            let away = |on: bool| unsafe {
+                let _ = SetForegroundWindow(if on { bar } else { h });
+                pause(900);
+            };
+            for (m, t) in [(0, 1), (0, 0), (-1, 0)] {
+                extend(h, m);
+                backdrop_type(h, t);
+                for (n, state, color) in [("3", 3, 0u32), ("4", 4, 0x80000000)] {
+                    accent(h, state, 0, color);
+                    redraw(h);
+                    shot(h, &format!("marge{}-type{t}-accent{n}", -m));
+                }
+                away(true);
+                shot(h, &format!("marge{}-type{t}-inactive", -m));
+                away(false);
+                accent(h, 0, 0, 0);
+            }
             extend(h, -1);
-            for v in [4, 3, 2] {
-                backdrop_type(h, v);
-                redraw(h);
-                shot(h, &format!("a{v}-fond"));
-            }
-            backdrop_type(h, 1);
+            backdrop_type(h, 3);
             redraw(h);
-            shot(h, "a1-fond");
-            for (n, state, flags, color) in [("b2", 2, 2, 0x80000000u32), ("b3", 3, 0, 0), ("b4-60", 4, 0, 0x99000000), ("b4-30", 4, 0, 0x4D000000), ("b4-1", 4, 2, 0x01000000)] {
-                accent(h, state, flags, color);
-                redraw(h);
-                shot(h, &format!("{n}-accent"));
-            }
-            accent(h, 4, 0, 0x99000000);
-            unsafe {
-                let _ = SetForegroundWindow(bar);
-            }
-            pause(900);
-            shot(h, "c-inactive");
-            unsafe {
-                let _ = ShowWindow(h, SW_MAXIMIZE);
-            }
-            pause(1200);
-            shot(h, "d-agrandie");
+            shot(h, "z3-active");
+            away(true);
+            shot(h, "z3-inactive");
             close(h);
         }
         _ => {

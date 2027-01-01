@@ -363,14 +363,35 @@ fn rescue(red: &Paper) -> Result<()> {
     let m = weight();
     let n = turns(12);
     let after = weight();
-    check(n == 12 && after < m + 60, &format!("Windows + E douze fois : {n} en verre, {m} Mo puis {after}"));
+    // Le même compte avec ceux de Windows : l'explorateur en garde toujours un peu.
+    shared.config.lock().folders = false;
+    desk.dress();
+    pause(1500);
+    let plain = {
+        let before = weight();
+        (0..12).for_each(|_| {
+            let old = folders();
+            keys("win+e");
+            if let Ok((h, _)) = wait_new(&old) {
+                pause(900);
+                close(h);
+            }
+        });
+        weight() - before
+    };
+    shared.config.lock().folders = true;
+    desk.dress();
+    pause(1500);
+    info(&format!("les mêmes sans verre : {plain} Mo de plus"));
+    check(n == 12 && after - m < plain.max(0) + 45, &format!("Windows + E douze fois : {n} en verre, {m} Mo puis {after}"));
     check(barre::explorer() == bar, &format!("l'explorateur n'est jamais tombé : {bar:?}, puis {:?}", barre::explorer()));
 
     // Au repos, rien ne travaille.
     let (h, _) = open_folder(PLACE)?;
     until(5, || is_glass(h));
     place(h);
-    pause(2500);
+    // Un dossier tout juste ouvert cherche encore des images et des nouvelles.
+    pause(8000);
     let pids = [pid(h), std::process::id()];
     let (a, t) = (pids.map(busy), Instant::now());
     pause(6000);

@@ -55,6 +55,7 @@ Windows.Win32.UI.WindowsAndMessaging.EnumChildWindows
 Windows.Win32.UI.WindowsAndMessaging.IsZoomed
 Windows.Win32.UI.WindowsAndMessaging.SendMessageTimeoutW
 Windows.Win32.UI.WindowsAndMessaging.SMTO_ABORTIFHUNG
+Windows.Win32.UI.WindowsAndMessaging.WM_DESTROY
 Windows.Win32.UI.WindowsAndMessaging.WM_ERASEBKGND
 Windows.Win32.UI.WindowsAndMessaging.WM_PAINT
 Windows.Win32.UI.WindowsAndMessaging.WM_SIZE

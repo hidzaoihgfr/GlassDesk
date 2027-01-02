@@ -208,6 +208,9 @@ fn main() {
     if what == "menus" {
         return menus(d);
     }
+    if what == "facons" {
+        return ways();
+    }
     if what == "rafale" {
         return burst(d);
     }
@@ -596,4 +599,48 @@ fn burst(d: &str) {
     }
     pause(4000);
     println!("dans la barre : {n} sur 22, explorateur debout : {}", pid(bar()) == first);
+}
+
+/// Chaque façon de fermer un dossier : par où passe Windows ?
+fn ways() {
+    let bar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    inject(bar);
+    order(bar, 1, 1);
+    for way in ["message", "menu", "ctrl+w", "alt+f4", "croix", "onglet", "ctrl+w aussitôt", "message aussitôt"] {
+        for _ in 0..2 {
+            let old = folders();
+            type_all(&["win+e".to_string()]);
+            let mut h = HWND::default();
+            until(8000, || {
+                h = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
+                !h.is_invalid()
+            });
+            pause(if way.ends_with("aussitôt") { 250 } else { 1800 });
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(h, &mut r) };
+            note(&format!("--- {way}, devant : {}", front() == h));
+            match way.trim_end_matches(" aussitôt") {
+                "message" => drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }),
+                "menu" => drop(unsafe { PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) }),
+                "croix" => type_all(&[format!("clic:{},{}", r.right - 30, r.top + 16)]),
+                "onglet" => type_all(&[format!("clic:{},{}", r.left + 237, r.top + 20)]),
+                k => type_all(&[k.to_string()]),
+            }
+            let gone = until(4000, || !unsafe { IsWindow(Some(h)) }.as_bool()).is_some();
+            println!("{way} : fermée {gone}");
+            if !gone {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            pause(700);
+        }
+    }
+}
+/// Dans le même journal que la bibliothèque, pour lire les deux dans l'ordre.
+fn note(t: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open("C:\\Users\\Public\\glassdesk-dossiers.txt") {
+        let _ = writeln!(f, "{t}");
+    }
 }

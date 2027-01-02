@@ -80,6 +80,22 @@ fn hold(root: HWND) {
     }
 }
 unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    thread_local!(static SEEN: std::cell::RefCell<Vec<(u32, usize, isize, std::time::Instant)>> = const { std::cell::RefCell::new(vec![]) });
+    SEEN.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if !matches!(msg, 0x20 | 0x84 | 0xA0 | 0x200 | 0x7f | 0xd | 0xe) {
+                s.push((msg, wp.0, lp.0, std::time::Instant::now()));
+            }
+            let n = s.len();
+            if n > 60 {
+                s.drain(..n - 30);
+            }
+            if msg == WM_DESTROY {
+                let t: Vec<String> = s.iter().rev().take(22).rev().map(|(m, w, l, t)| format!("{m:#x}({w:x},{l:x}) -{}", t.elapsed().as_millis())).collect();
+                crate::say(&format!("chemin : {}", t.join(" ")));
+            }
+        }
+    });
     match msg {
         WM_CLOSE if !crate::attente::may_close(h) => return LRESULT(0),
         // Elle se ferme, et ses morceaux sont encore là : c'est le moment de les lâcher. Retenus, ils resteraient en mémoire pour toujours.

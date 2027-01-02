@@ -391,6 +391,20 @@ fn rescue(red: &Paper) -> Result<()> {
     check(plain == 12 && glass == 12 && d - c < (b - a).max(0) + 30, &format!("douze dossiers ouverts et fermés : {a} Mo puis {b} sans verre, {c} puis {d} en verre ({plain} et {glass} fois)"));
     check(barre::explorer() == bar, &format!("l'explorateur n'est pas tombé : {bar:?}, puis {:?}", barre::explorer()));
 
+    // Fermés à peine ouverts, de plus en plus tard : pendant que la bibliothèque les découvre, ou juste après.
+    let quick = (0..16u64)
+        .filter(|k| {
+            let old = folders();
+            keys("win+e");
+            let Ok((h, _)) = wait_new(&old) else { return false };
+            pause(k * 25);
+            close(h);
+            true
+        })
+        .count();
+    pause(3000);
+    check(quick == 16 && barre::explorer() == bar, &format!("fermés à peine ouverts, {quick} fois sur 16 : l'explorateur est debout, {bar:?} puis {:?}", barre::explorer()));
+
     // Au repos, rien ne travaille.
     let (h, _) = open_folder(PLACE)?;
     until(5, || is_glass(h));

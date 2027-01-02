@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows_core::{implement, w, IInspectable, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCSTR, PCWSTR};
 
 /// Le nom sous lequel l'explorateur demande cette bibliothèque pour ses morceaux.
@@ -21,6 +22,10 @@ const CLASS: PCWSTR = w!("GlassDeskDossiersFil");
 const AGAIN: u32 = WM_APP + 1;
 /// Tout rendre à Windows.
 const GIVE: u32 = WM_APP + 2;
+/// Tout rendre, et ne plus rien suivre.
+const FORGET: u32 = WM_APP + 3;
+/// Lâcher ce qui a servi à regarder.
+const RELEASE: u32 = WM_APP + 4;
 #[cfg(feature = "essai")]
 const DUMP: u32 = WM_APP + 30;
 
@@ -314,12 +319,57 @@ fn recolor(e: &DependencyObject, kind: Option<Kind>) -> Option<()> {
 
 // ---------------- Les morceaux de chaque fenêtre ----------------
 
+/// Le morceau qui contient tous les autres.
+#[derive(Clone)]
+struct Top {
+    what: DependencyObject,
+    /// S'est-il déjà montré ? Tout neuf, il n'est pas encore là, mais il arrive.
+    seen: bool,
+    since: Instant,
+}
+fn highest(e: &DependencyObject) -> DependencyObject {
+    let mut at = e.clone();
+    while let Ok(up) = VisualTreeHelper::GetParent(&at) {
+        at = up;
+    }
+    at
+}
+/// Une nouvelle partie de la fenêtre. Seulement depuis son fil.
+fn welcome(e: &DependencyObject) {
+    let what = highest(e);
+    let w = window();
+    let new = HERE.with(|h| {
+        h.try_borrow_mut().is_ok_and(|mut h| {
+            let new = !h.tops.iter().any(|t| t.what == what);
+            if new {
+                h.tops.push(Top { what: what.clone(), seen: false, since: Instant::now() });
+            }
+            new
+        })
+    });
+    if !new || w.0.is_null() {
+        return;
+    }
+    count();
+    let at = w.0 as isize;
+    let again = move || {
+        let _ = unsafe { PostMessageW(Some(HWND(at as *mut _)), AGAIN, WPARAM(0), LPARAM(0)) };
+    };
+    again();
+    // Dès qu'elle se montre vraiment.
+    if let Ok(f) = e.cast::<FrameworkElement>() {
+        let _ = f.Loaded(&RoutedEventHandler::new(move |_, _| {
+            again();
+            Ok(())
+        }));
+    }
+}
 /// Ce que chaque fil d'affichage connaît : ces objets ne se touchent que depuis leur fil.
 #[derive(Default)]
 struct Here {
     window: HWND,
-    /// Le morceau qui contient tous les autres, pour chaque partie de la fenêtre : le haut, l'accueil, le volet « Détails ».
-    tops: Vec<DependencyObject>,
+    /// Chaque partie de la fenêtre : le haut, l'accueil, le volet « Détails ».
+    tops: Vec<Top>,
     pieces: HashMap<usize, Rc<Piece>>,
     inks: Vec<Ink>,
     /// Combien de fois regarder encore : Windows n'a pas toujours fini de tout poser.
@@ -377,6 +427,8 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             safely(look);
         }
         GIVE => safely(give_back),
+        FORGET => safely(let_go),
+        RELEASE => safely(|| release(h)),
         #[cfg(feature = "essai")]
         DUMP => safely(dump),
         WM_NCDESTROY => {
@@ -397,14 +449,25 @@ fn look() {
     let (tops, _old) = HERE.with(|h| {
         let Ok(mut h) = h.try_borrow_mut() else { return Default::default() };
         let h = &mut **h;
-        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut h.tops).into_iter().partition(is_here);
+        let (mut stay, mut gone): (Vec<Top>, Vec<Top>) = (vec![], vec![]);
+        for mut t in std::mem::take(&mut h.tops) {
+            // Rangée depuis dans un morceau plus grand, elle est peut-être déjà connue sous ce nom.
+            let (here, what) = (is_here(&t.what), highest(&t.what));
+            t.seen |= here;
+            let stays = (here || !t.seen && t.since.elapsed() < Duration::from_secs(20)) && !stay.iter().any(|s| s.what == what);
+            if stays {
+                stay.push(Top { what, ..t });
+            } else {
+                gone.push(t);
+            }
+        }
         let (keep, drop): (HashMap<_, _>, HashMap<_, _>) = std::mem::take(&mut h.pieces).into_iter().partition(|(_, p)| is_here(&p.what));
         (h.tops, h.pieces) = (stay.clone(), keep);
         (stay, (gone, drop))
     });
     count();
     if is_on() {
-        tops.iter().for_each(|t| walk(t, 0));
+        tops.iter().for_each(|t| walk(&t.what, 0));
     }
 }
 fn walk(e: &DependencyObject, deep: u32) {
@@ -444,17 +507,17 @@ fn meet(e: &DependencyObject) {
 /// La dernière fenêtre de ce fil se ferme : plus rien n'y est retenu.
 pub fn let_go() {
     give_back();
-    let w = HERE.with(|h| h.try_borrow_mut().map(|mut h| std::mem::take(&mut h.window)).unwrap_or_default());
+    let (w, _tops) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.window), std::mem::take(&mut h.tops))).unwrap_or_default());
     if !w.0.is_null() {
+        release(w);
         let _ = unsafe { DestroyWindow(w) };
     }
 }
 /// Chaque morceau de ce fil redevient comme Windows l'avait fait.
 fn give_back() {
-    let (pieces, inks, _tops) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.inks), std::mem::take(&mut h.tops))).unwrap_or_default());
+    let (pieces, inks) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.pieces), std::mem::take(&mut h.inks))).unwrap_or_default());
     pieces.values().for_each(|p| p.undress());
     inks.iter().for_each(Ink::give_back);
-    count();
 }
 fn each_thread(msg: u32) {
     for (t, _) in threads() {
@@ -465,6 +528,15 @@ fn each_thread(msg: u32) {
 pub fn give_all() {
     each_thread(GIVE);
 }
+/// Une version plus récente prend la place : plus rien n'est suivi.
+pub fn leave() {
+    LEFT.store(true, SeqCst);
+    each_thread(FORGET);
+}
+static LEFT: AtomicBool = AtomicBool::new(false);
+pub fn stay() {
+    LEFT.store(false, SeqCst);
+}
 /// Une fenêtre a changé de dossier ou d'onglet : de nouveaux morceaux y sont peut-être.
 pub fn look_again() {
     each_thread(AGAIN);
@@ -472,30 +544,25 @@ pub fn look_again() {
 
 // ---------------- Ce que Windows annonce ----------------
 
-/// Il ne sert qu'à trouver les morceaux qui contiennent les autres, le temps d'un regard.
+/// Il ne sert qu'à trouver les parties des fenêtres déjà ouvertes, le temps d'un regard.
 #[implement(IVisualTreeServiceCallback2)]
 struct Watcher {
     tools: IXamlDiagnostics,
 }
 impl Watcher_Impl {
     fn seen(&self, e: &VisualElement) {
-        // Chaque partie de la fenêtre tient dans un morceau qui sait défiler : lui suffit. Les noms sont comparés sans être copiés.
-        const TOP: &str = "Microsoft.UI.Xaml.Controls.ScrollViewer";
-        if e.Type.len() != TOP.len() || !e.Type.iter().zip(TOP.bytes()).all(|(a, b)| *a == b as u16) {
+        // Ce qui loge une partie de la fenêtre. Les noms sont comparés sans être copiés.
+        const HOST: &str = "Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource";
+        if e.Type.len() != HOST.len() || !e.Type.iter().zip(HOST.bytes()).all(|(a, b)| *a == b as u16) {
             return;
         }
-        let Ok(mut at) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DependencyObject>()) else { return };
-        while let Ok(up) = VisualTreeHelper::GetParent(&at) {
-            at = up;
+        let Ok(host) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DesktopWindowXamlSource>()) else { return };
+        follow(&host);
+        if crate::fenetres::has_folder() {
+            VISITED.lock().unwrap_or_else(|e| e.into_inner()).push(unsafe { GetCurrentThreadId() });
         }
-        if class(&at) != TOP || !crate::fenetres::is_mine() {
-            return;
-        }
-        let w = window();
-        let new = HERE.with(|h| h.try_borrow_mut().is_ok_and(|mut h| !h.tops.contains(&at) && (h.tops.push(at), true).1));
-        if new {
-            count();
-            let _ = unsafe { PostMessageW(Some(w), AGAIN, WPARAM(0), LPARAM(0)) };
+        if let (Ok(c), true) = (host.Content().and_then(|c| c.cast()), crate::fenetres::is_mine()) {
+            welcome(&c);
         }
     }
 }
@@ -540,10 +607,81 @@ fn free_texts(e: &VisualElement) {
     }
 }
 
+// ---------------- Les parties à venir ----------------
+
+/// La fonction de Windows par laquelle une nouvelle partie reçoit son contenu. 0 : pas encore trouvée.
+static THEIRS: AtomicUsize = AtomicUsize::new(0);
+/// Les prochaines parties s'annonceront d'elles-mêmes, sur leur fil et dès leur naissance : plus besoin de regarder.
+fn follow(host: &DesktopWindowXamlSource) {
+    if THEIRS.load(SeqCst) != 0 {
+        return;
+    }
+    unsafe {
+        let table = *(host.as_raw() as *const *mut IDesktopWindowXamlSource_Vtbl);
+        let slot = &raw mut (*table).SetContent as *mut usize;
+        let (mut old, mut last) = (PAGE_PROTECTION_FLAGS(0), PAGE_PROTECTION_FLAGS(0));
+        if VirtualProtect(slot as *const _, 8, PAGE_READWRITE, &mut old).is_ok() {
+            THEIRS.store(slot.read_volatile(), SeqCst);
+            slot.write_volatile(set_content as *const () as usize);
+            let _ = VirtualProtect(slot as *const _, 8, old, &mut last);
+        }
+    }
+}
+pub fn follows() -> bool {
+    THEIRS.load(SeqCst) != 0
+}
+unsafe extern "system" fn set_content(host: *mut c_void, what: *mut c_void) -> HRESULT {
+    type F = unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT;
+    let r = std::mem::transmute::<usize, F>(THEIRS.load(SeqCst))(host, what);
+    if r.is_ok() && !what.is_null() && !LEFT.load(SeqCst) {
+        safely(|| {
+            if let (Some(e), true) = (UIElement::from_raw_borrowed(&what), crate::fenetres::is_mine()) {
+                if let Ok(e) = e.cast() {
+                    welcome(&e);
+                }
+            }
+        });
+    }
+    r
+}
+
 // ---------------- Le lien avec Windows ----------------
 
 struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
+type Used = (isize, Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>);
+/// Ce qui a servi à regarder, et le fil qui doit le lâcher.
+static USED: Mutex<Vec<Used>> = Mutex::new(vec![]);
+fn release(h: HWND) {
+    let mine: Vec<Used> = {
+        let mut all = USED.lock().unwrap_or_else(|e| e.into_inner());
+        let (mine, rest) = std::mem::take(&mut *all).into_iter().partition(|u| u.0 == h.0 as isize);
+        *all = rest;
+        mine
+    };
+    drop(mine);
+}
+/// Les fils vus pendant ce regard.
+static VISITED: Mutex<Vec<u32>> = Mutex::new(vec![]);
+/// Lâche ce qui a servi à regarder. Si une partie s'est fermée pendant ce temps, ses derniers morceaux ne tiennent plus que par là, et ne
+/// supportent d'être détruits que sur leur fil, sinon l'explorateur tombe : c'est donc lui qui lâche.
+fn part_ways(used: (IVisualTreeService3, IVisualTreeServiceCallback)) {
+    let seen = std::mem::take(&mut *VISITED.lock().unwrap_or_else(|e| e.into_inner()));
+    // Rien n'était encore dessiné ainsi : rien n'est retenu.
+    if seen.is_empty() {
+        return;
+    }
+    let here: Vec<(u32, isize, usize)> = threads().into_iter().map(|(w, n)| (unsafe { GetWindowThreadProcessId(HWND(w as *mut _), None) }, w, n)).collect();
+    let whole = seen.iter().all(|t| here.iter().any(|h| h.0 == *t));
+    match here.iter().filter(|h| seen.contains(&h.0)).max_by_key(|h| h.2) {
+        Some((_, w, _)) if whole => {
+            USED.lock().unwrap_or_else(|e| e.into_inner()).push((*w, Shared(used)));
+            let _ = unsafe { PostMessageW(Some(HWND(*w as *mut _)), RELEASE, WPARAM(0), LPARAM(0)) };
+        }
+        // Un de ces fils n'est plus là pour le faire : mieux vaut un peu de mémoire retenue qu'un explorateur qui tombe.
+        _ => std::mem::forget(used),
+    }
+}
 /// Un regard est en cours.
 static LOOKING: AtomicBool = AtomicBool::new(false);
 
@@ -607,14 +745,13 @@ impl IObjectWithSite_Impl for Entry_Impl {
         let all = Shared((site.cast::<IVisualTreeService3>()?, site.cast::<IXamlDiagnostics>()?));
         std::thread::spawn(move || {
             let all = all;
-            {
-                let (service, tools) = all.0;
-                let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
-                if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
-                    // Windows annonce tout ce qui est déjà là avant de rendre la main.
-                    let _ = unsafe { service.AdviseVisualTreeChange(&w) };
-                    let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
-                }
+            let (service, tools) = all.0;
+            let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
+            if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
+                // Windows annonce tout ce qui est déjà là avant de rendre la main.
+                let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
+                part_ways((service, w));
             }
             finish();
         });

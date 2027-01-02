@@ -1,0 +1,126 @@
+//! Windows s'arrête net si on regarde ses morceaux pendant qu'une fenêtre de dossier se ferme. L'un attend donc toujours l'autre : une
+//! fenêtre qu'on ferme pendant un regard se ferme juste après, et aucun regard ne commence tant qu'une fenêtre finit de partir.
+use crate::fenetres;
+use crate::liens::*;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Un fil qui dessine, ou a dessiné, une fenêtre de dossier.
+struct Thread {
+    id: u32,
+    handle: isize,
+    /// Depuis quand sa fenêtre n'est plus là, ou pas encore en main.
+    alone: Option<Instant>,
+}
+struct Gate {
+    looking: Option<Instant>,
+    /// Les fenêtres à qui on a demandé de se fermer.
+    leaving: Vec<(isize, Instant)>,
+    threads: Vec<Thread>,
+}
+static GATE: Mutex<Gate> = Mutex::new(Gate { looking: None, leaving: vec![], threads: vec![] });
+static FREE: Condvar = Condvar::new();
+/// Jamais plus : une fenêtre doit toujours finir par se fermer, même si Windows ne répond pas.
+const MOST: Duration = Duration::from_secs(2);
+
+fn gate() -> MutexGuard<'static, Gate> {
+    GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+impl Gate {
+    fn meet(&mut self, id: u32) {
+        if id != 0 && !self.threads.iter().any(|t| t.id == id) {
+            if let Ok(h) = unsafe { OpenThread(THREAD_SYNCHRONIZE, false, id) } {
+                self.threads.push(Thread { id, handle: h.0 as isize, alone: None });
+            }
+        }
+    }
+}
+/// Ce morceau appartient à une fenêtre de dossier : son fil est à surveiller.
+pub fn meet(h: HWND) {
+    let id = unsafe { GetWindowThreadProcessId(h, None) };
+    gate().meet(id);
+}
+
+#[derive(PartialEq)]
+pub enum Start {
+    Go,
+    /// Un regard est déjà en cours.
+    Already,
+    /// Une fenêtre finit de se fermer : à redemander un peu plus tard.
+    Later,
+}
+pub fn begin() -> Start {
+    let mut g = gate();
+    if g.looking.is_some() {
+        return Start::Already;
+    }
+    let now = Instant::now();
+    let open = fenetres::open();
+    open.iter().for_each(|o| g.meet(o.thread));
+    // Encore là bien après qu'on lui a demandé de se fermer ? Elle a refusé, et reste.
+    g.leaving.retain(|(h, since)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool() && since.elapsed() < Duration::from_secs(4));
+    g.threads.retain(|t| {
+        let h = HANDLE(t.handle as *mut _);
+        let over = unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0;
+        if over {
+            let _ = unsafe { CloseHandle(h) };
+        }
+        !over
+    });
+    let Gate { leaving, threads, .. } = &mut *g;
+    let mut busy = false;
+    for t in threads {
+        let there = open.iter().find(|o| o.thread == t.id && !leaving.iter().any(|l| l.0 == o.window));
+        if there.is_some_and(|o| o.held) {
+            t.alone = None;
+            continue;
+        }
+        // Un fil peut aussi servir à autre chose ensuite, et une fenêtre ne jamais passer en verre : on n'attend pas sans fin.
+        let most = Duration::from_secs(if there.is_some() { 1 } else { 15 });
+        busy |= t.alone.get_or_insert(now).elapsed() < most;
+    }
+    if busy {
+        return Start::Later;
+    }
+    g.looking = Some(now);
+    Start::Go
+}
+pub fn end() {
+    let t = gate().looking.take();
+    FREE.notify_all();
+    #[cfg(feature = "essai")]
+    crate::say(&format!("regard : {:.0?}", t.map(|t| t.elapsed()).unwrap_or_default()));
+    let _ = t;
+}
+
+/// Cette fenêtre peut-elle se fermer tout de suite ? Sinon, elle le fera dès la fin du regard.
+pub fn may_close(h: HWND) -> bool {
+    let mut g = gate();
+    let at = h.0 as isize;
+    if g.looking.is_some_and(|t| t.elapsed() < MOST) {
+        let later = std::thread::Builder::new().spawn(move || {
+            drop(FREE.wait_timeout_while(gate(), MOST, |g| g.looking.is_some()));
+            let _ = unsafe { PostMessageW(Some(HWND(at as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        });
+        if later.is_ok() {
+            #[cfg(feature = "essai")]
+            crate::say("fermeture : attend la fin du regard");
+            return false;
+        }
+    }
+    g.leaving.retain(|l| l.0 != at);
+    g.leaving.push((at, Instant::now()));
+    true
+}
+/// Elle se ferme, qu'on le lui ait demandé ou non.
+pub fn closes(h: HWND) {
+    let mut g = gate();
+    #[cfg(feature = "essai")]
+    if g.looking.is_some() {
+        crate::say("fermeture : pendant un regard");
+    }
+    let at = h.0 as isize;
+    if !g.leaving.iter().any(|l| l.0 == at) {
+        g.leaving.push((at, Instant::now()));
+    }
+}

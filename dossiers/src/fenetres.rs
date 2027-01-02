@@ -81,9 +81,11 @@ fn hold(root: HWND) {
 }
 unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     match msg {
+        WM_CLOSE if !crate::attente::may_close(h) => return LRESULT(0),
         // Elle se ferme, et ses morceaux sont encore là : c'est le moment de les lâcher. Retenus, ils resteraient en mémoire pour toujours.
         WM_DESTROY => {
             let me = GetCurrentThreadId();
+            crate::attente::closes(h);
             with(|a| a.entry(h.0 as isize).or_default().closing = true);
             if with(|a| !a.values().any(|f| f.thread == me && !f.closing)) {
                 crate::safely(crate::morceaux::let_go);
@@ -276,6 +278,19 @@ fn all() -> Vec<HWND> {
     let mut v: Vec<HWND> = vec![];
     let _ = unsafe { EnumWindows(Some(one), LPARAM(&mut v as *mut _ as isize)) };
     v
+}
+/// Une fenêtre de dossier ouverte dans ce programme, et si elle est en main.
+pub struct Open {
+    pub window: isize,
+    pub thread: u32,
+    pub held: bool,
+}
+pub fn open() -> Vec<Open> {
+    all()
+        .into_iter()
+        .filter(|h| unsafe { FindWindowExW(Some(*h), None, w!("Microsoft.UI.Content.DesktopChildSiteBridge"), PCWSTR::null()) }.is_ok_and(|p| !p.0.is_null()))
+        .map(|h| Open { window: h.0 as isize, thread: unsafe { GetWindowThreadProcessId(h, None) }, held: with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.held)) })
+        .collect()
 }
 /// Une partie d'une fenêtre de dossier dessinée avec WinUI : le haut, l'accueil, le volet « Détails ».
 pub fn is_part(h: HWND) -> bool {

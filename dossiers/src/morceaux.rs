@@ -4,7 +4,7 @@
 use crate::liens::*;
 use crate::verre::{light_up, Glass};
 use crate::winui::*;
-use crate::{is_on, me, safely};
+use crate::{attente, is_on, me, safely};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -682,27 +682,27 @@ fn part_ways(used: (IVisualTreeService3, IVisualTreeServiceCallback)) {
         _ => std::mem::forget(used),
     }
 }
-/// Un regard est en cours.
-static LOOKING: AtomicBool = AtomicBool::new(false);
-
 /// Demande à Windows ce qu'il dessine, le temps d'un regard. `done` : prévenu quand c'est fini.
 ///
 /// Jamais plus : tant que quelqu'un l'écoute, Windows garde en mémoire tout ce que contenait chaque fenêtre fermée, une vingtaine de
-/// mégaoctets, et ne les rend pas.
-pub fn glance(done: HWND, msg: u32) {
-    if LOOKING.swap(true, SeqCst) {
-        return;
+/// mégaoctets, et ne les rend pas. `false` : une fenêtre finit de se fermer, c'est à redemander.
+pub fn glance(done: HWND, msg: u32) -> bool {
+    match attente::begin() {
+        attente::Start::Go => {}
+        attente::Start::Already => return true,
+        attente::Start::Later => return false,
     }
     DONE.store(done.0 as isize, SeqCst);
     SAY.store(msg, SeqCst);
     if !attach() {
         finish();
     }
+    true
 }
 static DONE: AtomicIsize = AtomicIsize::new(0);
 static SAY: AtomicU32 = AtomicU32::new(0);
 fn finish() {
-    LOOKING.store(false, SeqCst);
+    attente::end();
     let _ = unsafe { PostMessageW(Some(HWND(DONE.load(SeqCst) as *mut _)), SAY.load(SeqCst), WPARAM(0), LPARAM(0)) };
 }
 /// `false` : trop tôt, rien n'est encore dessiné ainsi.

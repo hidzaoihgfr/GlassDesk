@@ -527,9 +527,20 @@ fn weight(pid: u32) -> (i64, f64) {
 fn burst(d: &str) {
     let bar = || unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
     let first = pid(bar());
+    // Comme un clic sur la croix, comme Alt + F4, ou en fermant le dernier onglet.
+    let way = std::cell::Cell::new(0);
     let shut = |h: HWND| {
-        unsafe {
-            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        way.set(way.get() + 1);
+        if way.get() % 4 == 0 && front() == h {
+            type_all(&["ctrl+w".to_string()]);
+        } else if way.get() % 4 == 2 {
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+            }
+        } else {
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
         }
         until(4000, || !unsafe { IsWindow(Some(h)) }.as_bool());
     };

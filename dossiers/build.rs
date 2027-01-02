@@ -29,6 +29,12 @@ Windows.Win32.System.Threading.GetCurrentProcess
 Windows.Win32.System.Threading.GetCurrentProcessId
 Windows.Win32.System.Threading.GetCurrentThreadId
 Windows.Win32.System.Threading.OpenProcess
+Windows.Win32.System.Threading.OpenThread
+Windows.Win32.System.Threading.THREAD_SYNCHRONIZE
+Windows.Win32.System.Threading.WaitForSingleObject
+Windows.Win32.Foundation.WAIT_OBJECT_0
+Windows.Win32.UI.WindowsAndMessaging.IsWindow
+Windows.Win32.UI.WindowsAndMessaging.WM_CLOSE
 Windows.Win32.System.Threading.PROCESS_SYNCHRONIZE
 Windows.Win32.System.Threading.RegisterWaitForSingleObject
 Windows.Win32.System.Threading.WT_EXECUTEONLYONCE

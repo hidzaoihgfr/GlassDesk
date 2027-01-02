@@ -16,7 +16,12 @@ jobs:
       matrix:
         os: [windows-11-arm, windows-latest]
         partie: [rafale]
-        tour: [1, 2, 3, 4]
+        tour: [1, 2, 3, 4, 5]
+        include:
+          - { os: windows-11-arm, partie: memoire, tour: 1 }
+          - { os: windows-latest, partie: memoire, tour: 1 }
+          - { os: windows-11-arm, partie: coups, tour: 1 }
+          - { os: windows-latest, partie: coups, tour: 1 }
     name: ${{ matrix.os }} ${{ matrix.partie }}${{ matrix.tour }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

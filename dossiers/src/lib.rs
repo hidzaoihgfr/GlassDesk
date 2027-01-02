@@ -7,6 +7,8 @@
 
 mod pixels;
 #[cfg(windows)]
+mod attente;
+#[cfg(windows)]
 mod fenetres;
 #[cfg(windows)]
 #[allow(warnings)]
@@ -30,7 +32,7 @@ pub(crate) use entree::{is_on, me, safely};
 #[cfg(windows)]
 mod entree {
     use crate::liens::*;
-    use crate::{fenetres, morceaux, peinture};
+    use crate::{attente, fenetres, morceaux, peinture};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
     use windows_core::{w, PCWSTR};
@@ -124,8 +126,11 @@ mod entree {
             fenetres::make_solid(h);
         } else if is_on() && fenetres::is_special(h) {
             fenetres::look_again(h);
-        } else if is_on() && fenetres::is_part(h) {
-            glance();
+        } else if fenetres::is_part(h) {
+            attente::meet(h);
+            if is_on() {
+                glance();
+            }
         }
     }
     /// Allume ou éteint, selon ce qui est demandé et ce qui est possible.
@@ -178,7 +183,11 @@ mod entree {
             WM_TIMER => {
                 let _ = KillTimer(Some(h), 1);
                 if is_on() && morceaux::known() < fenetres::parts() {
-                    safely(|| morceaux::glance(h, SEEN));
+                    safely(|| {
+                        if !morceaux::glance(h, SEEN) {
+                            let _ = SetTimer(Some(h), 1, 200, None);
+                        }
+                    });
                 }
             }
             // Il en manque encore ? Windows n'a pas toujours fini de les dessiner.

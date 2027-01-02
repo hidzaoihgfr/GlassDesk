@@ -208,6 +208,9 @@ fn main() {
     if what == "menus" {
         return menus(d);
     }
+    if what == "rafale" {
+        return burst(d);
+    }
     if what == "memoire" {
         return memory(bar);
     }
@@ -518,4 +521,68 @@ fn weight(pid: u32) -> (i64, f64) {
     let t = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let mut n = t.split(' ');
     (n.next().and_then(|v| v.parse().ok()).unwrap_or(0), n.next().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+}
+
+/// Des dossiers fermés à peine ouverts, à tous les moments possibles.
+fn burst(d: &str) {
+    let bar = || unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap_or_default();
+    let first = pid(bar());
+    let shut = |h: HWND| {
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        until(4000, || !unsafe { IsWindow(Some(h)) }.as_bool());
+    };
+    let fresh = |old: &[HWND]| {
+        let mut new = HWND::default();
+        until(8000, || {
+            new = folders().into_iter().find(|h| !old.contains(h)).unwrap_or_default();
+            !new.is_invalid()
+        });
+        new
+    };
+    // Chacun dans son programme : à chaque fois, c'est la première fenêtre, celle qu'il faut regarder.
+    let mut n = 0;
+    for k in 0..26u64 {
+        let old = folders();
+        let _ = std::process::Command::new("explorer.exe").arg(d).spawn();
+        let h = fresh(&old);
+        if h.is_invalid() {
+            continue;
+        }
+        n += 1;
+        inject(h);
+        order(h, 1, 1);
+        pause(k * 18);
+        shut(h);
+    }
+    println!("à part : {n} sur 26");
+    // Dans l'explorateur de la barre, l'un après l'autre, puis deux à la fois.
+    inject(bar());
+    order(bar(), 1, 1);
+    let mut n = 0;
+    for k in 0..22u64 {
+        let old = folders();
+        type_all(&["win+e".to_string()]);
+        let h = fresh(&old);
+        if h.is_invalid() {
+            continue;
+        }
+        n += 1;
+        pause(k * 22);
+        if k % 3 == 2 {
+            let old = folders();
+            type_all(&["win+e".to_string()]);
+            let other = fresh(&old);
+            pause(k * 9);
+            shut(h);
+            if !other.is_invalid() {
+                shut(other);
+            }
+        } else {
+            shut(h);
+        }
+    }
+    pause(4000);
+    println!("dans la barre : {n} sur 22, explorateur debout : {}", pid(bar()) == first);
 }

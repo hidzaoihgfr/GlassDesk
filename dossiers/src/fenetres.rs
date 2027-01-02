@@ -299,7 +299,12 @@ pub fn parts() -> usize {
     }
     n
 }
-/// Ce fil tient-il une fenêtre de dossier, qui n'est pas en train de se fermer ?
+/// Ce fil tient-il une fenêtre de dossier, même en train de se fermer ?
+pub fn has_folder() -> bool {
+    let me = unsafe { GetCurrentThreadId() };
+    all().into_iter().any(|h| unsafe { GetWindowThreadProcessId(h, None) } == me)
+}
+/// Et qui n'est pas en train de se fermer ?
 pub fn is_mine() -> bool {
     let me = unsafe { GetCurrentThreadId() };
     all().into_iter().any(|h| unsafe { GetWindowThreadProcessId(h, None) } == me && !with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.closing)))

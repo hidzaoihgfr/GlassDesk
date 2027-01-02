@@ -134,6 +134,8 @@ mod entree {
         ON.store(on, SeqCst);
         fenetres::tell_all();
         if on {
+            morceaux::stay();
+            morceaux::look_again();
             glance();
         } else {
             morceaux::give_all();
@@ -142,7 +144,9 @@ mod entree {
     /// Cherche les morceaux des fenêtres qui viennent de s'ouvrir, jusqu'à les avoir tous.
     fn glance() {
         TRIES.store(0, SeqCst);
-        let _ = unsafe { SetTimer(Some(HWND(DOOR.load(SeqCst) as *mut _)), 1, 15, None) };
+        // La toute première fenêtre est à trouver. Les suivantes s'annoncent d'elles-mêmes : ce n'est plus qu'une vérification.
+        let wait = if morceaux::follows() { 2500 } else { 15 };
+        let _ = unsafe { SetTimer(Some(HWND(DOOR.load(SeqCst) as *mut _)), 1, wait, None) };
     }
 
     unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -166,6 +170,7 @@ mod entree {
             LEAVE => {
                 WANTED.store(false, SeqCst);
                 safely(refresh);
+                morceaux::leave();
                 DOOR.store(0, SeqCst);
                 let _ = DestroyWindow(h);
                 PostQuitMessage(0);
@@ -180,7 +185,7 @@ mod entree {
             SEEN => {
                 const LATER: [u32; 8] = [60, 90, 120, 180, 300, 500, 900, 1500];
                 let n = TRIES.fetch_add(1, SeqCst) as usize;
-                if is_on() && n < LATER.len() && morceaux::known() < fenetres::parts() {
+                if is_on() && n < if morceaux::follows() { 1 } else { LATER.len() } && morceaux::known() < fenetres::parts() {
                     let _ = SetTimer(Some(h), 1, LATER[n], None);
                 }
             }

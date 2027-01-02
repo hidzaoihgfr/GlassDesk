@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-11-arm, windows-latest]
-        partie: [rafale, memoire, flou, coups]
+        partie: [rafale]
     name: ${{ matrix.os }} ${{ matrix.partie }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

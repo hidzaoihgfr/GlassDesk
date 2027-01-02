@@ -207,21 +207,6 @@ impl Border {
             .map(|| result__)
         }
     }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
     pub fn Opacity(&self) -> windows_core::Result<f64> {
         let this = &windows_core::Interface::cast::<IUIElement>(self)?;
         unsafe {
@@ -2264,19 +2249,6 @@ impl ContentPresenter {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
-    pub fn SetContent<P0>(&self, value: P0) -> windows_core::Result<()>
-    where
-        P0: windows_core::Param<windows_core::IInspectable>,
-    {
-        let this = self;
-        unsafe {
-            (windows_core::Interface::vtable(this).SetContent)(
-                windows_core::Interface::as_raw(this),
-                value.param().abi(),
-            )
-            .ok()
-        }
-    }
     pub fn BorderBrush(&self) -> windows_core::Result<Brush> {
         let this = self;
         unsafe {
@@ -2463,21 +2435,6 @@ impl ContentPresenter {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)
@@ -2840,21 +2797,6 @@ impl Control {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)
@@ -3329,78 +3271,6 @@ impl<
 }
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DesktopWindowXamlSource(windows_core::IUnknown);
-windows_core::imp::interface_hierarchy!(
-    DesktopWindowXamlSource,
-    windows_core::IUnknown,
-    windows_core::IInspectable
-);
-windows_core::imp::required_hierarchy!(DesktopWindowXamlSource, IClosable);
-impl DesktopWindowXamlSource {
-    pub fn Content(&self) -> windows_core::Result<UIElement> {
-        let this = self;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Content)(
-                windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        }
-    }
-    pub fn SetContent<P0>(&self, value: P0) -> windows_core::Result<()>
-    where
-        P0: windows_core::Param<UIElement>,
-    {
-        let this = self;
-        unsafe {
-            (windows_core::Interface::vtable(this).SetContent)(
-                windows_core::Interface::as_raw(this),
-                value.param().abi(),
-            )
-            .ok()
-        }
-    }
-    pub fn new() -> windows_core::Result<DesktopWindowXamlSource> {
-        Self::IDesktopWindowXamlSourceFactory(|this| unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).CreateInstance)(
-                windows_core::Interface::as_raw(this),
-                core::ptr::null_mut(),
-                &mut core::ptr::null_mut(),
-                &mut result__,
-            )
-            .and_then(|| windows_core::Type::from_abi(result__))
-        })
-    }
-    fn IDesktopWindowXamlSourceFactory<
-        R,
-        F: FnOnce(&IDesktopWindowXamlSourceFactory) -> windows_core::Result<R>,
-    >(
-        callback: F,
-    ) -> windows_core::Result<R> {
-        static SHARED: windows_core::imp::FactoryCache<
-            DesktopWindowXamlSource,
-            IDesktopWindowXamlSourceFactory,
-        > = windows_core::imp::FactoryCache::new();
-        SHARED.call(callback)
-    }
-}
-impl windows_core::RuntimeType for DesktopWindowXamlSource {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_class::<Self, IDesktopWindowXamlSource>();
-}
-unsafe impl windows_core::Interface for DesktopWindowXamlSource {
-    type Vtable = <IDesktopWindowXamlSource as windows_core::Interface>::Vtable;
-    const IID: windows_core::GUID = <IDesktopWindowXamlSource as windows_core::Interface>::IID;
-}
-impl windows_core::RuntimeName for DesktopWindowXamlSource {
-    const NAME: &'static str = "Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource";
-}
-unsafe impl Send for DesktopWindowXamlSource {}
-unsafe impl Sync for DesktopWindowXamlSource {}
-#[repr(transparent)]
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ElementCompositionPreview(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     ElementCompositionPreview,
@@ -3704,21 +3574,6 @@ impl FrameworkElement {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = self;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)
@@ -4506,21 +4361,6 @@ impl Grid {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)
@@ -6868,61 +6708,6 @@ pub struct IDependencyPropertyStatics_Vtbl {
     RegisterAttached: usize,
 }
 windows_core::imp::define_interface!(
-    IDesktopWindowXamlSource,
-    IDesktopWindowXamlSource_Vtbl,
-    0x553af92c_1381_51d6_bee0_f34beb042ea8
-);
-impl windows_core::RuntimeType for IDesktopWindowXamlSource {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-}
-#[repr(C)]
-#[doc(hidden)]
-pub struct IDesktopWindowXamlSource_Vtbl {
-    pub base__: windows_core::IInspectable_Vtbl,
-    pub Content: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
-    pub SetContent: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
-    pub HasFocus:
-        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
-    SystemBackdrop: usize,
-    SetSystemBackdrop: usize,
-    SiteBridge: usize,
-    TakeFocusRequested: usize,
-    pub RemoveTakeFocusRequested:
-        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    GotFocus: usize,
-    pub RemoveGotFocus:
-        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    NavigateFocus: usize,
-    Initialize: usize,
-}
-windows_core::imp::define_interface!(
-    IDesktopWindowXamlSourceFactory,
-    IDesktopWindowXamlSourceFactory_Vtbl,
-    0x7d2db617_14e7_5d49_aeec_ae10887e595d
-);
-impl windows_core::RuntimeType for IDesktopWindowXamlSourceFactory {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-}
-#[repr(C)]
-#[doc(hidden)]
-pub struct IDesktopWindowXamlSourceFactory_Vtbl {
-    pub base__: windows_core::IInspectable_Vtbl,
-    pub CreateInstance: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut *mut core::ffi::c_void,
-        *mut *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
-}
-windows_core::imp::define_interface!(
     IElementCompositionPreview,
     IElementCompositionPreview_Vtbl,
     0xc8ad1ef4_a93f_5a25_85bd_7c498d9856d3
@@ -7142,18 +6927,10 @@ pub struct IFrameworkElement_Vtbl {
         *mut core::ffi::c_void,
         *mut ElementTheme,
     ) -> windows_core::HRESULT,
-    pub Loaded: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
+    Loaded: usize,
     pub RemoveLoaded:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    pub Unloaded: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
+    Unloaded: usize,
     pub RemoveUnloaded:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     DataContextChanged: usize,
@@ -8772,18 +8549,10 @@ pub struct IUIElement_Vtbl {
     KeyDown: usize,
     pub RemoveKeyDown:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    pub GotFocus: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
+    GotFocus: usize,
     pub RemoveGotFocus:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    pub LostFocus: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
+    LostFocus: usize,
     pub RemoveLostFocus:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     DragStarting: usize,
@@ -10125,21 +9894,6 @@ impl Panel {
             .map(|| result__)
         }
     }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
     pub fn Children(&self) -> windows_core::Result<UIElementCollection> {
         let this = self;
         unsafe {
@@ -10583,137 +10337,6 @@ impl windows_core::RuntimeName for RoutedEventArgs {
 }
 unsafe impl Send for RoutedEventArgs {}
 unsafe impl Sync for RoutedEventArgs {}
-windows_core::imp::define_interface!(
-    RoutedEventHandler,
-    RoutedEventHandler_Vtbl,
-    0xdae23d85_69ca_5bdf_805b_6161a3a215cc
-);
-impl windows_core::RuntimeType for RoutedEventHandler {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-}
-impl RoutedEventHandler {
-    pub fn new<
-        F: Fn(
-                windows_core::Ref<windows_core::IInspectable>,
-                windows_core::Ref<RoutedEventArgs>,
-            ) -> windows_core::Result<()>
-            + Send
-            + 'static,
-    >(
-        invoke: F,
-    ) -> Self {
-        let com = RoutedEventHandlerBox {
-            vtable: &RoutedEventHandlerBox::<F>::VTABLE,
-            count: windows_core::imp::RefCount::new(1),
-            invoke,
-        };
-        unsafe { core::mem::transmute(windows_core::imp::Box::new(com)) }
-    }
-}
-#[repr(C)]
-#[doc(hidden)]
-pub struct RoutedEventHandler_Vtbl {
-    base__: windows_core::IUnknown_Vtbl,
-    Invoke: unsafe extern "system" fn(
-        this: *mut core::ffi::c_void,
-        sender: *mut core::ffi::c_void,
-        e: *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
-}
-#[repr(C)]
-struct RoutedEventHandlerBox<
-    F: Fn(
-            windows_core::Ref<windows_core::IInspectable>,
-            windows_core::Ref<RoutedEventArgs>,
-        ) -> windows_core::Result<()>
-        + Send
-        + 'static,
-> {
-    vtable: *const RoutedEventHandler_Vtbl,
-    invoke: F,
-    count: windows_core::imp::RefCount,
-}
-impl<
-        F: Fn(
-                windows_core::Ref<windows_core::IInspectable>,
-                windows_core::Ref<RoutedEventArgs>,
-            ) -> windows_core::Result<()>
-            + Send
-            + 'static,
-    > RoutedEventHandlerBox<F>
-{
-    const VTABLE: RoutedEventHandler_Vtbl = RoutedEventHandler_Vtbl {
-        base__: windows_core::IUnknown_Vtbl {
-            QueryInterface: Self::QueryInterface,
-            AddRef: Self::AddRef,
-            Release: Self::Release,
-        },
-        Invoke: Self::Invoke,
-    };
-    unsafe extern "system" fn QueryInterface(
-        this: *mut core::ffi::c_void,
-        iid: *const windows_core::GUID,
-        interface: *mut *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT {
-        unsafe {
-            let this = this as *mut *mut core::ffi::c_void as *mut Self;
-            if iid.is_null() || interface.is_null() {
-                return windows_core::HRESULT(-2147467261);
-            }
-            *interface = if *iid == <RoutedEventHandler as windows_core::Interface>::IID
-                || *iid == <windows_core::IUnknown as windows_core::Interface>::IID
-                || *iid == <windows_core::imp::IAgileObject as windows_core::Interface>::IID
-            {
-                &mut (*this).vtable as *mut _ as _
-            } else if *iid == <windows_core::imp::IMarshal as windows_core::Interface>::IID {
-                (*this).count.add_ref();
-                return windows_core::imp::marshaler(
-                    core::mem::transmute(&mut (*this).vtable as *mut _ as *mut core::ffi::c_void),
-                    interface,
-                );
-            } else {
-                core::ptr::null_mut()
-            };
-            if (*interface).is_null() {
-                windows_core::HRESULT(-2147467262)
-            } else {
-                (*this).count.add_ref();
-                windows_core::HRESULT(0)
-            }
-        }
-    }
-    unsafe extern "system" fn AddRef(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let this = this as *mut *mut core::ffi::c_void as *mut Self;
-            (*this).count.add_ref()
-        }
-    }
-    unsafe extern "system" fn Release(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let this = this as *mut *mut core::ffi::c_void as *mut Self;
-            let remaining = (*this).count.release();
-            if remaining == 0 {
-                let _ = windows_core::imp::Box::from_raw(this);
-            }
-            remaining
-        }
-    }
-    unsafe extern "system" fn Invoke(
-        this: *mut core::ffi::c_void,
-        sender: *mut core::ffi::c_void,
-        e: *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT {
-        unsafe {
-            let this = &mut *(this as *mut *mut core::ffi::c_void as *mut Self);
-            (this.invoke)(
-                core::mem::transmute_copy(&sender),
-                core::mem::transmute_copy(&e),
-            )
-            .into()
-        }
-    }
-}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScalarKeyFrameAnimation(windows_core::IUnknown);
@@ -10975,21 +10598,6 @@ impl Shape {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)
@@ -11668,21 +11276,6 @@ impl StackPanel {
             let mut result__ = core::mem::zeroed();
             (windows_core::Interface::vtable(this).IsLoaded)(
                 windows_core::Interface::as_raw(this),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-    pub fn Loaded<P0>(&self, handler: P0) -> windows_core::Result<i64>
-    where
-        P0: windows_core::Param<RoutedEventHandler>,
-    {
-        let this = &windows_core::Interface::cast::<IFrameworkElement>(self)?;
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(this).Loaded)(
-                windows_core::Interface::as_raw(this),
-                handler.param().abi(),
                 &mut result__,
             )
             .map(|| result__)

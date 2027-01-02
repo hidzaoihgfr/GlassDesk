@@ -727,6 +727,8 @@ fn attach() -> bool {
                 let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
                 let r = f(PCWSTR(wide.as_ptr()), GetCurrentProcessId(), PCWSTR::null(), PCWSTR(path.as_ptr()), ID, PCWSTR::null());
                 if r != NOBODY {
+                    #[cfg(feature = "essai")]
+                    crate::say(&format!("branché sur {name} : {:#010x}", r.0));
                     if r.is_ok() {
                         return true;
                     }

@@ -66,12 +66,6 @@ pub enum Start {
     /// Une fenêtre finit de se fermer : à redemander un peu plus tard.
     Later,
 }
-/// Essai : 3, regarder sans arrêt ; 0, comme chez les gens.
-pub fn variant() -> u32 {
-    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::fs::read_to_string("C:\\Users\\Public\\variante.txt").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
-}
-pub static LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn begin() -> Start {
     let mut g = gate();
     // Au-delà, plus personne ne viendra dire qu'il est fini.
@@ -115,13 +109,7 @@ pub fn end() {
     let t = gate().looking.take();
     FREE.notify_all();
     #[cfg(feature = "essai")]
-    {
-        let n = LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        let long = t.map(|t| t.elapsed()).unwrap_or_default();
-        if long.as_millis() > 400 || n % 100 == 0 || variant() == 0 {
-            crate::say(&format!("regard {n} de {} : {} ms", std::process::id(), long.as_millis()));
-        }
-    }
+    crate::say(&format!("regard : {:.0?}", t.map(|t| t.elapsed()).unwrap_or_default()));
     let _ = t;
 }
 

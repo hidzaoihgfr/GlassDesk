@@ -694,6 +694,7 @@ pub fn glance(done: HWND, msg: u32) -> bool {
     }
     DONE.store(done.0 as isize, SeqCst);
     SAY.store(msg, SeqCst);
+    attente::stage(1);
     if !attach() {
         finish();
     }
@@ -723,8 +724,6 @@ fn attach() -> bool {
                 let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
                 let r = f(PCWSTR(wide.as_ptr()), GetCurrentProcessId(), PCWSTR::null(), PCWSTR(path.as_ptr()), ID, PCWSTR::null());
                 if r != NOBODY {
-                    #[cfg(feature = "essai")]
-                    crate::say(&format!("branché sur {name} : {:#010x}", r.0));
                     if r.is_ok() {
                         return true;
                     }
@@ -741,6 +740,7 @@ struct Entry;
 impl IObjectWithSite_Impl for Entry_Impl {
     fn SetSite(&self, site: Ref<IUnknown>) -> Result<()> {
         let Some(site) = site.as_ref() else { return Ok(()) };
+        attente::stage(2);
         // Depuis un autre fil : appelée d'ici, cette fonction attendrait le fil qui l'attend.
         let all = Shared((site.cast::<IVisualTreeService3>()?, site.cast::<IXamlDiagnostics>()?));
         std::thread::spawn(move || {
@@ -749,8 +749,11 @@ impl IObjectWithSite_Impl for Entry_Impl {
             let w: IVisualTreeServiceCallback2 = Watcher { tools }.into();
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 // Windows annonce tout ce qui est déjà là avant de rendre la main.
+                attente::stage(3);
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
+                attente::stage(4);
                 let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
+                attente::stage(5);
                 part_ways((service, w));
             }
             finish();

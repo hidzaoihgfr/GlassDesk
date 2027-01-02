@@ -534,6 +534,7 @@ fn burst(d: &str) {
     let way = std::cell::Cell::new(0);
     let shut = |h: HWND| {
         way.set(way.get() + 1);
+        note(&format!("--- {}", ["message", "message", "menu", "message"][way.get() % 4].to_string() + if way.get() % 4 == 0 && front() == h { ", ctrl+w" } else { "" }));
         if way.get() % 4 == 0 && front() == h {
             type_all(&["ctrl+w".to_string()]);
         } else if way.get() % 4 == 2 {

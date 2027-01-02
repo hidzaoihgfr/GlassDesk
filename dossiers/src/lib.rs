@@ -182,7 +182,7 @@ mod entree {
             }
             WM_TIMER => {
                 let _ = KillTimer(Some(h), 1);
-                if is_on() && (attente::variant() > 0 || morceaux::known() < fenetres::parts()) {
+                if is_on() && (attente::variant() > 0 && fenetres::parts() > 0 || morceaux::known() < fenetres::parts()) {
                     safely(|| {
                         if !morceaux::glance(h, SEEN) {
                             let _ = SetTimer(Some(h), 1, 200, None);

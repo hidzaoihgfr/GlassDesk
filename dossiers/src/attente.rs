@@ -2,6 +2,7 @@
 //! fenêtre qu'on ferme pendant un regard se ferme juste après, et aucun regard ne commence tant qu'une fenêtre finit de partir.
 use crate::fenetres;
 use crate::liens::*;
+use crate::winui::DispatcherQueue;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -49,10 +50,14 @@ pub enum Start {
     /// Une fenêtre finit de se fermer : à redemander un peu plus tard.
     Later,
 }
-/// Essai : 1, regarder sans arrêt, avec la barrière ; 2, sans arrêt et sans barrière.
+/// Essai : regarder sans arrêt. 1, attente simple ; 2, sans barrière ; 3, la boucle de WinUI.
 pub fn variant() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::fs::read_to_string("C:\\Users\\Public\\variante.txt").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
+}
+pub static STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn stage(n: u32) {
+    STAGE.store(n, std::sync::atomic::Ordering::SeqCst);
 }
 pub fn begin() -> Start {
     let mut g = gate();
@@ -98,7 +103,9 @@ pub fn end() {
     let t = gate().looking.take();
     FREE.notify_all();
     #[cfg(feature = "essai")]
-    crate::say(&format!("regard : {:.0?}", t.map(|t| t.elapsed()).unwrap_or_default()));
+    if t.is_some_and(|t| t.elapsed().as_millis() > 150) {
+        crate::say(&format!("regard : {:.0?}", t.map(|t| t.elapsed()).unwrap_or_default()));
+    }
     let _ = t;
 }
 
@@ -136,6 +143,12 @@ pub fn hides(h: HWND) {
         return;
     }
     let t = Instant::now();
+    let from = STAGE.load(std::sync::atomic::Ordering::SeqCst);
+    let since = gate().looking.map(|t| t.elapsed().as_millis());
+    if variant() == 3 {
+        let r = wait_inside();
+        crate::say(&format!("boucle : {r:?} en {} ms", t.elapsed().as_millis()));
+    }
     while looking() && t.elapsed() < MOST {
         let mut m = MSG::default();
         unsafe {
@@ -151,7 +164,19 @@ pub fn hides(h: HWND) {
         }
     }
     #[cfg(feature = "essai")]
-    crate::say(&format!("cachée : a attendu le regard {} ms", t.elapsed().as_millis()));
+    crate::say(&format!("cachée : a attendu le regard {} ms, étape {from} puis {}, commencé depuis {since:?}, fini {}", t.elapsed().as_millis(), STAGE.load(std::sync::atomic::Ordering::SeqCst), !looking()));
+}
+/// Attend dans la boucle que WinUI prévoit pour cela : elle sait continuer même au milieu d'une de ses propres réponses.
+fn wait_inside() -> windows_core::Result<()> {
+    let queue = DispatcherQueue::GetForCurrentThread()?;
+    let end = queue.clone();
+    std::thread::Builder::new()
+        .spawn(move || {
+            drop(FREE.wait_timeout_while(gate(), MOST, |g| g.looking.is_some()));
+            let _ = end.EnqueueEventLoopExit();
+        })
+        .map_err(|_| windows_core::Error::empty())?;
+    queue.RunEventLoop()
 }
 /// Elle se ferme, qu'on le lui ait demandé ou non.
 pub fn closes(h: HWND) {

@@ -2,6 +2,7 @@
 //! fenêtre qu'on ferme pendant un regard se ferme juste après, et aucun regard ne commence tant qu'une fenêtre finit de partir.
 use crate::fenetres;
 use crate::liens::*;
+use crate::winui::DispatcherQueue;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -121,6 +122,7 @@ pub fn hides(h: HWND) {
         return;
     }
     let t = Instant::now();
+    let _ = wait_inside();
     while looking() && t.elapsed() < MOST {
         let mut m = MSG::default();
         unsafe {
@@ -137,6 +139,18 @@ pub fn hides(h: HWND) {
     }
     #[cfg(feature = "essai")]
     crate::say(&format!("cachée : a attendu le regard {} ms", t.elapsed().as_millis()));
+}
+/// Attend dans la boucle que WinUI prévoit pour cela : elle sait continuer même au milieu d'une de ses propres réponses.
+fn wait_inside() -> windows_core::Result<()> {
+    let queue = DispatcherQueue::GetForCurrentThread()?;
+    let end = queue.clone();
+    std::thread::Builder::new()
+        .spawn(move || {
+            drop(FREE.wait_timeout_while(gate(), MOST, |g| g.looking.is_some()));
+            let _ = end.EnqueueEventLoopExit();
+        })
+        .map_err(|_| windows_core::Error::empty())?;
+    queue.RunEventLoop()
 }
 /// Elle se ferme, qu'on le lui ait demandé ou non.
 pub fn closes(h: HWND) {

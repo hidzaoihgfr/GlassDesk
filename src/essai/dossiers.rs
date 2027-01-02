@@ -398,8 +398,15 @@ fn rescue(red: &Paper) -> Result<()> {
             keys("win+e");
             let Ok((h, _)) = wait_new(&old) else { return false };
             pause(k * 25);
+            // Ctrl + W ferme sans prévenir de la même façon que la croix.
+            if k % 3 == 2 && unsafe { GetForegroundWindow() } == h {
+                keys("ctrl+w");
+                if until(4, || !unsafe { IsWindow(Some(h)) }.as_bool()).is_some() {
+                    return true;
+                }
+            }
             close(h);
-            true
+            !unsafe { IsWindow(Some(h)) }.as_bool()
         })
         .count();
     pause(3000);

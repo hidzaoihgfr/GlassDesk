@@ -50,7 +50,7 @@ pub enum Start {
     /// Une fenêtre finit de se fermer : à redemander un peu plus tard.
     Later,
 }
-/// Essai : regarder sans arrêt. 1, attente simple ; 2, sans barrière ; 3, la boucle de WinUI.
+/// Essai : 3, regarder sans arrêt ; 0, comme chez les gens.
 pub fn variant() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::fs::read_to_string("C:\\Users\\Public\\variante.txt").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
@@ -59,16 +59,14 @@ pub static STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 pub fn stage(n: u32) {
     STAGE.store(n, std::sync::atomic::Ordering::SeqCst);
 }
+pub static LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn begin() -> Start {
     let mut g = gate();
-    if g.looking.is_some() {
+    // Au-delà, plus personne ne viendra dire qu'il est fini.
+    if g.looking.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
         return Start::Already;
     }
     let now = Instant::now();
-    if variant() == 2 {
-        g.looking = Some(now);
-        return Start::Go;
-    }
     let open = fenetres::open();
     open.iter().for_each(|o| g.meet(o.thread));
     // Encore là bien après qu'on lui a demandé de se fermer ? Elle a refusé, et reste.
@@ -103,17 +101,18 @@ pub fn end() {
     let t = gate().looking.take();
     FREE.notify_all();
     #[cfg(feature = "essai")]
-    if t.is_some_and(|t| t.elapsed().as_millis() > 150) {
-        crate::say(&format!("regard : {:.0?}", t.map(|t| t.elapsed()).unwrap_or_default()));
+    {
+        let n = LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let long = t.map(|t| t.elapsed()).unwrap_or_default();
+        if long.as_millis() > 300 || n % 500 == 0 || variant() == 0 {
+            crate::say(&format!("regard {n} de {} : {long:.0?}", std::process::id()));
+        }
     }
     let _ = t;
 }
 
 /// Cette fenêtre peut-elle se fermer tout de suite ? Sinon, elle le fera dès la fin du regard.
 pub fn may_close(h: HWND) -> bool {
-    if variant() == 2 {
-        return true;
-    }
     let mut g = gate();
     let at = h.0 as isize;
     if g.looking.is_some_and(|t| t.elapsed() < MOST) {
@@ -134,9 +133,6 @@ pub fn may_close(h: HWND) -> bool {
 /// Elle se cache : avec Ctrl + W ou la croix d'un onglet, c'est le premier signe qu'elle se ferme. Ses morceaux sont encore tous là. Si un
 /// regard est en cours, il se termine ici, et la fenêtre continue. Windows a besoin de ce fil pour finir : il répond en attendant.
 pub fn hides(h: HWND) {
-    if variant() == 2 {
-        return;
-    }
     closes(h);
     let looking = || gate().looking.is_some_and(|t| t.elapsed() < MOST);
     if !looking() {
@@ -145,8 +141,8 @@ pub fn hides(h: HWND) {
     let t = Instant::now();
     let from = STAGE.load(std::sync::atomic::Ordering::SeqCst);
     let since = gate().looking.map(|t| t.elapsed().as_millis());
-    if variant() == 3 {
-        let r = wait_inside();
+    let r = wait_inside();
+    if r.is_err() {
         crate::say(&format!("boucle : {r:?} en {} ms", t.elapsed().as_millis()));
     }
     while looking() && t.elapsed() < MOST {

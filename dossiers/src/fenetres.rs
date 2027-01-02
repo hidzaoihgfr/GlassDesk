@@ -82,9 +82,15 @@ fn hold(root: HWND) {
 unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     match msg {
         WM_CLOSE if !crate::attente::may_close(h) => return LRESULT(0),
+        // Cachée par l'explorateur, pas par une autre fenêtre qui la couvre.
+        WM_SHOWWINDOW if wp.0 == 0 && lp.0 == 0 => crate::safely(|| crate::attente::hides(h)),
         // Elle se ferme, et ses morceaux sont encore là : c'est le moment de les lâcher. Retenus, ils resteraient en mémoire pour toujours.
         WM_DESTROY => {
             let me = GetCurrentThreadId();
+            #[cfg(feature = "essai")]
+            if crate::attente::is_looking() {
+                crate::say("fermeture : pendant un regard");
+            }
             crate::attente::closes(h);
             with(|a| a.entry(h.0 as isize).or_default().closing = true);
             if with(|a| !a.values().any(|f| f.thread == me && !f.closing)) {

@@ -112,15 +112,41 @@ pub fn may_close(h: HWND) -> bool {
     g.leaving.push((at, Instant::now()));
     true
 }
+/// Elle se cache : avec Ctrl + W ou la croix d'un onglet, c'est le premier signe qu'elle se ferme. Ses morceaux sont encore tous là. Si un
+/// regard est en cours, il se termine ici, et la fenêtre continue. Windows a besoin de ce fil pour finir : il répond en attendant.
+pub fn hides(h: HWND) {
+    closes(h);
+    let looking = || gate().looking.is_some_and(|t| t.elapsed() < MOST);
+    if !looking() {
+        return;
+    }
+    let t = Instant::now();
+    while looking() && t.elapsed() < MOST {
+        let mut m = MSG::default();
+        unsafe {
+            // Ni la souris ni le clavier : seulement ce que Windows se dit à lui-même.
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE).as_bool() {
+                if m.message == WM_QUIT {
+                    PostQuitMessage(m.wParam.0 as i32);
+                    return;
+                }
+                DispatchMessageW(&m);
+            }
+            MsgWaitForMultipleObjects(None, false, 10, QS_POSTMESSAGE | QS_SENDMESSAGE);
+        }
+    }
+    #[cfg(feature = "essai")]
+    crate::say(&format!("cachée : a attendu le regard {} ms", t.elapsed().as_millis()));
+}
 /// Elle se ferme, qu'on le lui ait demandé ou non.
 pub fn closes(h: HWND) {
     let mut g = gate();
-    #[cfg(feature = "essai")]
-    if g.looking.is_some() {
-        crate::say("fermeture : pendant un regard");
-    }
     let at = h.0 as isize;
     if !g.leaving.iter().any(|l| l.0 == at) {
         g.leaving.push((at, Instant::now()));
     }
+}
+#[cfg(feature = "essai")]
+pub fn is_looking() -> bool {
+    gate().looking.is_some()
 }

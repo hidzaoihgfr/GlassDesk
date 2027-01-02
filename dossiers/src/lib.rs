@@ -150,7 +150,7 @@ mod entree {
     fn glance() {
         TRIES.store(0, SeqCst);
         // La toute première fenêtre est à trouver. Les suivantes s'annoncent d'elles-mêmes : ce n'est plus qu'une vérification.
-        let wait = if morceaux::follows() { 2500 } else { 15 };
+        let wait = if morceaux::follows() && attente::variant() == 0 { 2500 } else { 15 };
         let _ = unsafe { SetTimer(Some(HWND(DOOR.load(SeqCst) as *mut _)), 1, wait, None) };
     }
 
@@ -182,7 +182,7 @@ mod entree {
             }
             WM_TIMER => {
                 let _ = KillTimer(Some(h), 1);
-                if is_on() && morceaux::known() < fenetres::parts() {
+                if is_on() && (attente::variant() > 0 || morceaux::known() < fenetres::parts()) {
                     safely(|| {
                         if !morceaux::glance(h, SEEN) {
                             let _ = SetTimer(Some(h), 1, 200, None);
@@ -191,6 +191,9 @@ mod entree {
                 }
             }
             // Il en manque encore ? Windows n'a pas toujours fini de les dessiner.
+            SEEN if attente::variant() > 0 => {
+                let _ = SetTimer(Some(h), 1, 20, None);
+            }
             SEEN => {
                 const LATER: [u32; 8] = [60, 90, 120, 180, 300, 500, 900, 1500];
                 let n = TRIES.fetch_add(1, SeqCst) as usize;

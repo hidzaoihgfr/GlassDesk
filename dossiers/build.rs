@@ -35,6 +35,14 @@ Windows.Win32.System.Threading.WaitForSingleObject
 Windows.Win32.Foundation.WAIT_OBJECT_0
 Windows.Win32.UI.WindowsAndMessaging.IsWindow
 Windows.Win32.UI.WindowsAndMessaging.WM_CLOSE
+Windows.Win32.UI.WindowsAndMessaging.WM_QUIT
+Windows.Win32.UI.WindowsAndMessaging.QS_SENDMESSAGE
+Windows.Win32.UI.WindowsAndMessaging.QS_POSTMESSAGE
+Windows.Win32.UI.WindowsAndMessaging.MsgWaitForMultipleObjects
+Windows.Win32.UI.WindowsAndMessaging.PM_QS_SENDMESSAGE
+Windows.Win32.UI.WindowsAndMessaging.PM_QS_POSTMESSAGE
+Windows.Win32.UI.WindowsAndMessaging.PM_REMOVE
+Windows.Win32.UI.WindowsAndMessaging.PeekMessageW
 Windows.Win32.System.Threading.PROCESS_SYNCHRONIZE
 Windows.Win32.System.Threading.RegisterWaitForSingleObject
 Windows.Win32.System.Threading.WT_EXECUTEONLYONCE

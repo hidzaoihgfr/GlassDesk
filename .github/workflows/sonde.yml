@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-11-arm, windows-latest]
-        partie: [facons]
-        tour: [1]
+        partie: [rafale]
+        tour: [1, 2, 3]
     name: ${{ matrix.os }} ${{ matrix.partie }}${{ matrix.tour }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -69,6 +69,7 @@ jobs:
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Set-Content C:\Users\Public\variante.txt "${{ matrix.tour == 3 && 2 || 1 }}"
           target\release\sonde.exe ${{ matrix.partie }}
           "code $LASTEXITCODE"
       - name: Ce que la bibliothèque a vu

@@ -24,8 +24,6 @@ const AGAIN: u32 = WM_APP + 1;
 const GIVE: u32 = WM_APP + 2;
 /// Tout rendre, et ne plus rien suivre.
 const FORGET: u32 = WM_APP + 3;
-/// Lâcher ce qui a servi à regarder.
-const RELEASE: u32 = WM_APP + 4;
 #[cfg(feature = "essai")]
 const DUMP: u32 = WM_APP + 30;
 
@@ -428,7 +426,6 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         GIVE => safely(give_back),
         FORGET => safely(let_go),
-        RELEASE => safely(|| release(h)),
         #[cfg(feature = "essai")]
         DUMP => safely(dump),
         WM_NCDESTROY => {
@@ -510,8 +507,6 @@ pub fn let_go() {
     let (w, _tops) = HERE.with(|h| h.try_borrow_mut().map(|mut h| (std::mem::take(&mut h.window), std::mem::take(&mut h.tops))).unwrap_or_default());
     if !w.0.is_null() {
         let _ = unsafe { DestroyWindow(w) };
-        // Après : un regard qui vient de finir n'a plus personne à qui le dire.
-        release(w);
     }
 }
 /// Chaque morceau de ce fil redevient comme Windows l'avait fait.
@@ -560,7 +555,7 @@ impl Watcher_Impl {
         let Ok(host) = unsafe { self.tools.GetIInspectableFromHandle(e.Handle) }.and_then(|i: IInspectable| i.cast::<DesktopWindowXamlSource>()) else { return };
         follow(&host);
         if crate::fenetres::has_folder() {
-            VISITED.lock().unwrap_or_else(|e| e.into_inner()).push(unsafe { GetCurrentThreadId() });
+            VISITED.store(unsafe { GetCurrentThreadId() }, SeqCst);
         }
         if let (Ok(c), true) = (host.Content().and_then(|c| c.cast()), crate::fenetres::is_mine()) {
             welcome(&c);
@@ -650,63 +645,47 @@ unsafe extern "system" fn set_content(host: *mut c_void, what: *mut c_void) -> H
 
 struct Shared<T>(T);
 unsafe impl<T> Send for Shared<T> {}
-type Used = (isize, Shared<(IVisualTreeService3, IVisualTreeServiceCallback)>);
-/// Ce qui a servi à regarder, et le fil qui doit le lâcher.
-static USED: Mutex<Vec<Used>> = Mutex::new(vec![]);
-fn release(h: HWND) {
-    let mine: Vec<Used> = {
-        let mut all = USED.lock().unwrap_or_else(|e| e.into_inner());
-        let (mine, rest) = std::mem::take(&mut *all).into_iter().partition(|u| u.0 == h.0 as isize);
-        *all = rest;
-        mine
-    };
-    if mine.is_empty() {
-        return;
-    }
-    for (_, Shared((service, w))) in &mine {
-        let _ = unsafe { service.UnadviseVisualTreeChange(w) };
-    }
-    drop(mine);
-    finish();
+type Used = (IVisualTreeService3, IVisualTreeServiceCallback);
+/// Ce qui sert à regarder.
+static USED: Mutex<Option<Shared<Used>>> = Mutex::new(None);
+/// Le dernier fil vu pendant ce regard.
+static VISITED: AtomicU32 = AtomicU32::new(0);
+fn used() -> Option<Shared<Used>> {
+    USED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
-/// Les fils vus pendant ce regard.
-static VISITED: Mutex<Vec<u32>> = Mutex::new(vec![]);
-/// Se débranche, et lâche ce qui a servi à regarder. C'est le fil de la fenêtre qui le fait : d'ailleurs, Windows pourrait être justement en
-/// train de nous annoncer un morceau, et ne supporte pas que plus personne n'écoute. Et si une partie s'est fermée pendant ce temps, ses
-/// derniers morceaux ne tiennent plus que par là, et ne peuvent être détruits que sur leur fil.
-fn part_ways(used: (IVisualTreeService3, IVisualTreeServiceCallback)) {
-    let seen = std::mem::take(&mut *VISITED.lock().unwrap_or_else(|e| e.into_inner()));
-    let alone = |used: &(IVisualTreeService3, IVisualTreeServiceCallback)| {
-        let _ = unsafe { used.0.UnadviseVisualTreeChange(&used.1) };
-    };
-    // Rien n'était encore dessiné ainsi : rien n'est retenu.
-    if seen.is_empty() {
-        alone(&used);
-        return finish();
+/// Cesse d'écouter, et lâche ce qui a servi à regarder. Seulement depuis le fil d'une fenêtre, quand toutes sont arrêtées : Windows
+/// pourrait être justement en train de nous annoncer un morceau. Et si l'un d'eux a disparu pendant ce temps, il ne tient plus que par là,
+/// et ne peut être détruit que sur son fil.
+pub fn part_ways() {
+    if let Some(Shared((service, w))) = used() {
+        let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
     }
-    let here: Vec<(u32, isize, usize)> = threads().into_iter().map(|(w, n)| (unsafe { GetWindowThreadProcessId(HWND(w as *mut _), None) }, w, n)).collect();
-    let whole = seen.iter().all(|t| here.iter().any(|h| h.0 == *t));
-    match here.iter().filter(|h| seen.contains(&h.0)).max_by_key(|h| h.2) {
-        Some((_, w, _)) if whole => {
-            USED.lock().unwrap_or_else(|e| e.into_inner()).push((*w, Shared(used)));
-            if unsafe { PostMessageW(Some(HWND(*w as *mut _)), RELEASE, WPARAM(0), LPARAM(0)) }.is_err() {
-                // Fermé à l'instant, sans avoir pu le faire.
-                let lost: Vec<Used> = std::mem::take(&mut *USED.lock().unwrap_or_else(|e| e.into_inner()));
-                lost.iter().for_each(|(_, Shared(u))| alone(u));
-                if !lost.is_empty() {
-                    std::mem::forget(lost);
-                    finish();
+}
+/// Le regard est fini : réunit les fenêtres pour se débrancher. Depuis un fil à part, qui peut attendre.
+fn wind_up() {
+    for n in 0..12 {
+        let r = attente::gather(VISITED.load(SeqCst));
+        #[cfg(feature = "essai")]
+        if n > 0 || r != attente::Gathered::Done {
+            crate::say(&format!("rendez-vous {n} : {r:?}"));
+        }
+        match r {
+            attente::Gathered::Done => return,
+            attente::Gathered::Missed => std::thread::sleep(Duration::from_millis(60 + 60 * n)),
+            attente::Gathered::Nobody => {
+                // Plus rien n'est dessiné : personne n'annonce rien. Mais ces objets ne peuvent plus être détruits par leur fil.
+                if let Some(Shared((service, w))) = used() {
+                    let _ = unsafe { service.UnadviseVisualTreeChange(&w) };
+                    std::mem::forget((service, w));
                 }
+                return;
             }
         }
-        // Un de ces fils n'est plus là pour le faire : mieux vaut un peu de mémoire retenue qu'un explorateur qui tombe.
-        _ => {
-            alone(&used);
-            std::mem::forget(used);
-            finish();
-        }
     }
+    // Une fenêtre ne répond plus depuis longtemps. Mieux vaut un peu de mémoire retenue qu'un explorateur qui tombe.
+    std::mem::forget(used());
 }
+
 /// Demande à Windows ce qu'il dessine, le temps d'un regard. `done` : prévenu quand c'est fini.
 ///
 /// Jamais plus : tant que quelqu'un l'écoute, Windows garde en mémoire tout ce que contenait chaque fenêtre fermée, une vingtaine de
@@ -775,10 +754,10 @@ impl IObjectWithSite_Impl for Entry_Impl {
             if let Ok(w) = w.cast::<IVisualTreeServiceCallback>() {
                 // Windows annonce tout ce qui est déjà là avant de rendre la main.
                 let _ = unsafe { service.AdviseVisualTreeChange(&w) };
-                part_ways((service, w));
-            } else {
-                finish();
+                *USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Shared((service, w)));
+                wind_up();
             }
+            finish();
         });
         Ok(())
     }

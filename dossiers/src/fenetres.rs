@@ -64,6 +64,14 @@ fn tend_message() -> u32 {
     static M: OnceLock<u32> = OnceLock::new();
     *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("GlassDeskDossier")) })
 }
+/// Notre autre message : toutes les fenêtres s'arrêtent un instant.
+fn call_message() -> u32 {
+    static M: OnceLock<u32> = OnceLock::new();
+    *M.get_or_init(|| unsafe { RegisterWindowMessageW(w!("GlassDeskRendezVous")) })
+}
+pub fn call(h: HWND, turn: usize) -> bool {
+    unsafe { PostMessageW(Some(h), call_message(), WPARAM(turn), LPARAM(0)) }.is_ok()
+}
 /// Prend place dans les messages de cette fenêtre. Seulement depuis son propre fil.
 fn hold(root: HWND) {
     unsafe {
@@ -112,6 +120,10 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
         // Les boutons de la fenêtre changent quand elle s'agrandit.
         WM_SIZE if with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.glass)) => {
             let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE);
+        }
+        m if m == call_message() => {
+            crate::safely(|| crate::attente::come(h, wp.0, crate::morceaux::part_ways));
+            return LRESULT(0);
         }
         m if m == tend_message() => {
             crate::safely(|| tend(h));
@@ -294,7 +306,6 @@ pub struct Open {
 pub fn open() -> Vec<Open> {
     all()
         .into_iter()
-        .filter(|h| unsafe { FindWindowExW(Some(*h), None, w!("Microsoft.UI.Content.DesktopChildSiteBridge"), PCWSTR::null()) }.is_ok_and(|p| !p.0.is_null()))
         .map(|h| Open { window: h.0 as isize, thread: unsafe { GetWindowThreadProcessId(h, None) }, held: with(|a| a.get(&(h.0 as isize)).is_some_and(|f| f.held)) })
         .collect()
 }

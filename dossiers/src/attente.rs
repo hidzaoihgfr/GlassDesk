@@ -52,7 +52,8 @@ pub enum Start {
 }
 pub fn begin() -> Start {
     let mut g = gate();
-    if g.looking.is_some() {
+    // Au-delà, plus personne ne viendra dire qu'il est fini.
+    if g.looking.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
         return Start::Already;
     }
     let now = Instant::now();
